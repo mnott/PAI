@@ -59,6 +59,16 @@ export interface HarvestResult {
   notified: boolean;
 }
 
+/** Non-empty lines under the "## Now" heading, up to the next "##" line; [] without a Now heading. */
+export function nowItems(synthesis: string): string[] {
+  const lines = synthesis.split("\n");
+  const at = lines.findIndex((l) => /^##\s*Now/i.test(l));
+  if (at < 0) return [];
+  const rest = lines.slice(at + 1);
+  const end = rest.findIndex((l) => l.startsWith("##"));
+  return (end < 0 ? rest : rest.slice(0, end)).filter((l) => l.trim());
+}
+
 export async function harvest(id: string, deps: { send?: SendFn; root?: string } = {}): Promise<HarvestResult> {
   const root = deps.root ?? brainstormRoot();
   const idx = loadIndex(id, root);
@@ -90,7 +100,7 @@ export async function harvest(id: string, deps: { send?: SendFn; root?: string }
   let notified = false;
   const caller = meta?.caller;
   if (caller) {
-    const nowList = synthesis.split("\n").slice(synthesis.split("\n").findIndex((l) => /^##\s*Now/i.test(l)) + 1).filter((l) => l.trim());
+    const nowList = nowItems(synthesis);
     const head = nowList.slice(0, 3).join(" | ").slice(0, 400);
     const text = `Brainstorm ${id} closed. Result: ${path}${head ? ` Now: ${head}` : ""}`;
     try {

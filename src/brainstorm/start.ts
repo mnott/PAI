@@ -4,9 +4,9 @@
  */
 
 import { execFile } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { boardDir, brainstormRoot, createBoard, post } from "./board.js";
+import { boardDir, brainstormRoot, createBoard, loadIndex, post } from "./board.js";
 import type { BrainstormMeta } from "./harvest.js";
 
 export const DEFAULT_LENSES = [
@@ -249,4 +249,26 @@ export async function startBrainstorm(o: StartOpts, deps: StartDeps = {}): Promi
   }
   writeMeta();
   return { id, dir, deadlineMs, workers: meta.workers!, watch: `pai brainstorm watch ${id}` };
+}
+
+/**
+ * Wait for a board's result.md: until the board closes (or deadline + 4 min), then up to 15 s more
+ * for result.md, which harvest writes only after the closing post returns. null = none appeared.
+ */
+export async function awaitResult(
+  id: string,
+  dir: string,
+  deadlineMs: number,
+  seams: { sleep?: (ms: number) => Promise<void>; now?: () => number; root?: string } = {},
+): Promise<string | null> {
+  const sleep = seams.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = seams.now ?? Date.now;
+  const res = join(dir, "result.md");
+  while (!loadIndex(id, seams.root)?.closed) {
+    if (now() > deadlineMs + 4 * 60000) return existsSync(res) ? readFileSync(res, "utf8") : null;
+    await sleep(200);
+  }
+  const graceEnd = now() + 15000;
+  while (!existsSync(res) && now() < graceEnd) await sleep(200);
+  return existsSync(res) ? readFileSync(res, "utf8") : null;
 }

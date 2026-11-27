@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildModeratorPrompt, buildParticipantPrompt, startBrainstorm, type SpawnFn } from "./start.js";
-import { harvest } from "./harvest.js";
+import { awaitResult, buildModeratorPrompt, buildParticipantPrompt, startBrainstorm, type SpawnFn } from "./start.js";
+import { harvest, nowItems } from "./harvest.js";
 import { createBoard, post } from "./board.js";
 import { brainstormCommand } from "../cli/commands/brainstorm.js";
 import type { CommandDef, RunContext } from "../cli/define.js";
@@ -144,5 +144,51 @@ describe("CLI group", () => {
     r = await capture(() => sub("show").run!(ctx({ ID: "b3" }, { json: true })));
     expect(JSON.parse(r.out).state).toBe("closed");
     await expect(sub("wait").run!(ctx({ ID: "nope" }, {}))).rejects.toThrow(/no brainstorm board/);
+  });
+});
+
+describe("harvest nowItems", () => {
+  it("no Now heading -> []; stops at next heading", () => {
+    expect(nowItems("intro line\nmore")).toEqual([]);
+    expect(nowItems("## Now\n1. a\n\n## Next\n2. b\n## Park\nc")).toEqual(["1. a"]);
+  });
+  it("notification has no Now part without a Now heading", async () => {
+    createBoard("bh", "g", null, dir);
+    await post("bh", "moderator", "CLOSED\nsome summary line", dir);
+    writeFileSync(join(dir, "bh", "meta.json"), JSON.stringify({ id: "bh", goal: "g", participants: 0, rounds: 1, caller: "s", startedAt: "x", lenses: [] }));
+    const send = vi.fn(async () => {});
+    await harvest("bh", { send, root: dir });
+    expect(String((send.mock.calls[0] as unknown[])[1])).not.toContain(" Now:");
+  });
+});
+
+describe("awaitResult", () => {
+  const mk = (id: string) => {
+    createBoard(id, "g", null, dir);
+    return join(dir, id);
+  };
+  it("returns result.md that appears 2 polls after close", async () => {
+    const bd = mk("ar1");
+    await post("ar1", "moderator", "CLOSED\n## Now\n1. a", dir);
+    let polls = 0;
+    const sleep = async () => {
+      if (++polls === 2) writeFileSync(join(bd, "result.md"), "RESULT");
+    };
+    expect(await awaitResult("ar1", bd, Date.now() + 1e6, { sleep, root: dir })).toBe("RESULT");
+    expect(polls).toBe(2);
+  });
+  it("closed board whose result.md never appears returns null after the grace", async () => {
+    const bd = mk("ar2");
+    await post("ar2", "moderator", "CLOSED\n## Now\n1. a", dir);
+    let t = 0;
+    expect(await awaitResult("ar2", bd, Date.now() + 1e6, { sleep: async () => { t += 200; }, now: () => t, root: dir })).toBeNull();
+    expect(t).toBeLessThanOrEqual(15200);
+  });
+  it("board never closing returns null after deadline + 4 min on the injected clock", async () => {
+    const bd = mk("ar3");
+    let t = 0;
+    expect(await awaitResult("ar3", bd, 1000, { sleep: async () => { t += 200; }, now: () => t, root: dir })).toBeNull();
+    expect(t).toBeGreaterThan(1000 + 4 * 60000);
+    expect(t).toBeLessThan(1000 + 4 * 60000 + 1000);
   });
 });

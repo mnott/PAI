@@ -160,6 +160,8 @@ export interface WaitResult {
  * when the board closed meanwhile, so the closing synthesis is never lost.
  */
 export async function waitPosts(id: string, since: number, maxSec?: number, root = brainstormRoot(), pollMs = 250): Promise<WaitResult> {
+  if (!Number.isInteger(since) || since < 0) throw new Error("bad --since");
+  if (maxSec !== undefined && !(Number.isFinite(maxSec) && maxSec >= 0)) throw new Error("bad --max");
   const dir = boardDir(id, root);
   const start = Date.now();
   for (;;) {
