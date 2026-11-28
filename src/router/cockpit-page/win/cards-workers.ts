@@ -16,7 +16,9 @@ var WK_COLS=[["state","state",150],["session","session",130],["task","task","40%
 var WK_PTIP={low:"others go first",normal:"default",high:"ahead of normal","now":"front of the queue and pauses all other local jobs while it runs"};
 var WK_GROUPS=["running","waiting","paused"];
 var WK_BADGE={"running":"wq-run","waiting":"wq-wait","paused":"wq-pause","frozen":"wq-frozen","deep-frozen":"wq-deep"};
-var WK_FILTERS=[],WK_TF=[],WK_SORT=null,WK_MENU=null,WK_COPY=null;
+var WK_FILTERS=[],WK_TF=[],WK_SORT=null,WK_MENU=null,WK_COPY=null,WK_NW=false;
+/** Test seam: force narrow mode without a DOM (wkNarrow reads the html.narrow class in production). */
+function wkSetNarrow(v){WK_NW=!!v}
 /** Filters (session names), sort ({col,dir}) and the rows whose inline detail is open persist in localStorage. */
 function wkLoad(){try{var f=JSON.parse(localStorage.getItem("wqFilter")||"[]"),s=JSON.parse(localStorage.getItem("wqSort")||"null");if(Array.isArray(f))WK_FILTERS=f.filter(function(x){return typeof x==="string"});var tf=JSON.parse(localStorage.getItem("wqTopic")||"[]");if(Array.isArray(tf))WK_TF=tf.filter(function(x){return typeof x==="string"});if(s&&(s.col==="session"||s.col==="state"||s.col==="time"))WK_SORT={col:s.col,dir:s.dir==="desc"?"desc":"asc"};var o=JSON.parse(localStorage.getItem("wqOpen")||"{}");if(o&&typeof o==="object")for(var k in o)if(typeof k==="string")WK_OPEN[k]=1}catch(e){}}
 function wkSave(){try{localStorage.setItem("wqFilter",JSON.stringify(WK_FILTERS));localStorage.setItem("wqTopic",JSON.stringify(WK_TF));if(WK_SORT)localStorage.setItem("wqSort",JSON.stringify(WK_SORT));else localStorage.removeItem("wqSort");localStorage.setItem("wqOpen",JSON.stringify(WK_OPEN))}catch(e){}}
@@ -28,7 +30,7 @@ function wkOne(){return WK_FILTERS.length===1?WK_FILTERS[0]:null}
  *  WK_OPEN: the ids of the rows whose inline detail is open (a tap on a row or its ▸ opens it, a tap again closes). */
 var WK_OPEN={};
 /** Narrow mode (the html.narrow class, the 900 px break): the detail is its own full-width table row under the job row (the task cell is too narrow on a phone) and shows only there; in wide mode it is never drawn (the columns carry everything). */
-function wkNarrow(){return typeof document!=="undefined"&&!!document.documentElement&&document.documentElement.classList.contains("narrow")}
+function wkNarrow(){if(WK_NW)return true;return typeof document!=="undefined"&&!!document.documentElement&&document.documentElement.classList.contains("narrow")}
 function wkSid(r){r.sid=String(r.id).slice(String(r.id).lastIndexOf("-")+1);return r}
 /** "12m left" / "3m over" from the deadline (seconds to the stop; negative = past it); "" without one. */
 function wkLeft(s){if(typeof s!=="number"||!isFinite(s))return"";var x=Math.round(s);return wkDur(x)+(x<0?" over":" left")}
@@ -67,8 +69,13 @@ function wkTopic(r,on){if(!r.topic)return"";var t=r.topic,s=t.length>16?t.slice(
 /** One icon button of a row: data-qa = the action, data-id = the job; label in the tooltip and the aria-label. */
 /** Model as a chip: each local provider its own stable hue, cloud: violet (sonnet), amber (opus), other cloud families their own. */
 function wkModelHue(r){var m=r.model||"";if(r.local)return wkHue(m);return/opus/.test(m)?40:/sonnet/.test(m)?270:/haiku/.test(m)?200:/fable/.test(m)?320:290}
-/** A cloud job carries "↑" on its model chip and says why it is not local in the tooltip (cloudWhy: route / reroute / escalation fields). */
-function wkModel(r){if(!r.model)return'<span class="dim">–</span>';var up=!r.local&&r.cloudWhy;return'<span class="wq-chip wq-mc" style="--h:'+wkModelHue(r)+'" title="'+esc((up?r.cloudWhy+"\n":"")+(r.modelFull||r.model)+(r.instance&&r.instance!==r.model?" · instance "+r.instance:""))+'">'+(up?'↑ ':'')+esc(r.model)+'</span>'}
+/** The runtime an instance serves: the scheduler's engine key is "<provider>#<n>" (instance #2 of signal-2 runs signal-2b on its own port). */
+function wkRuntimeName(r){var s=String(r.instance||""),m=/^#(\d+)$/.exec(s);if(m)return (r.model||r.provider||"")+"-"+String.fromCharCode(96+Number(m[1]));var p=/^(.+)#(\d+)$/.exec(s);if(!p)return s;var base=p[1],n=Number(p[2]);return n>1?base+"-"+String.fromCharCode(96+n):base}
+/** A cloud job carries "↑" on its model chip and says why it is not local in the tooltip (cloudWhy: route / reroute / escalation fields).
+ *  Instance #2+ of a provider names its runtime on the chip itself (signal-2b): the phone row has no engine column to read it from. */
+function wkModel(r){if(!r.model)return'<span class="dim">–</span>';var up=!r.local&&r.cloudWhy;var rt=wkRuntimeName(r),named=rt&&rt!==r.model;return'<span class="wq-chip wq-mc" style="--h:'+wkModelHue(r)+'" title="'+esc((up?r.cloudWhy+"\n":"")+(r.modelFull||r.model)+(named?" · runtime "+rt:""))+'">'+(up?'↑ ':'')+esc(named?rt:r.model)+'</span>'}
+/** The same chip in narrow mode, next to the session and topic chips: every phone row names its model at a glance (the model column is hidden there). */
+function wkModelNarrow(r){if(!wkNarrow())return"";var c=wkModel(r);return c==='<span class="dim">–</span>'?"":" "+c}
 var WK_LTIP={0:"L0 the session that owns these jobs",1:"L1 coordinates: splits the work, starts L2 workers, checks their results",2:"L2 does the work"};
 /** The level badge before the task text. depth = how far this row hangs below its ancestor (1 = "└" one indent, 2 = two); the tree is built per session inside each state group. */
 function wkLevel(r,kid,depth){var d=depth||0,p="";for(var i=0;i<d;i++)p+='<span class="wq-kid" aria-hidden="true">└</span>';var lv=r.level===1?1:2;return p+'<span class="wq-lv wq-l'+lv+'" title="'+esc(WK_LTIP[lv])+'">L'+lv+'</span>'}
@@ -127,12 +134,12 @@ function wkTRow(r){
  tip+="\n\nmodel: "+(r.modelFull||r.model||"-")+(r.cloudWhy?" ("+r.cloudWhy+")":"")+"\npriority: "+r.priority+"\ntime: "+wkDur(r.seconds);
  var op=!!WK_OPEN[r.id];
  // the narrow second line (always there): the task ellipsised to one line, then the runtime "12m · own 8m · 32m left" and the short id
- var task='<button type="button" class="wq-cx" data-wqx="'+esc(r.id)+'" aria-expanded="'+(op?"true":"false")+'" title="'+esc("what this job is doing now")+'" aria-label="'+esc((op?"collapse ":"expand ")+r.task+' — what it is doing now')+'">'+(op?"▾":"▸")+'</button>'+wkLevel(r,false,typeof r.depth==="number"?r.depth:(r.level!==1&&!!r.parent&&((WQ&&WQ.table)||[]).some(function(x){return x.id===r.parent&&x.level===1})?1:0))+'<div class="wq-nl"><span class="wq-t" title="'+esc(tip)+'">'+esc(r.task)+(r.parentHint?' <span class="dim wq-phint">under '+esc(r.parentHint)+'</span>':"")+'</span><div class="wq-id" title="'+esc("worker id: "+r.id+" — ⋯ → copy id")+'">'+esc(wkRuntime(r))+" · "+esc(r.sid||r.id)+(r.instance?" · "+esc(r.instance):"")+'</div></div>'+(r.restarting?' <span class="wq-stale" title="the daemon restarts it on the new PAI version, keeping its place">restarting on new version</span>':"")+(r.specTip?' <span class="wq-q" tabindex="0" role="note" title="'+esc(r.specTip)+'" aria-label="'+esc(r.specTip)+'">?</span>':"");
+ var task='<button type="button" class="wq-cx" data-wqx="'+esc(r.id)+'" aria-expanded="'+(op?"true":"false")+'" title="'+esc("what this job is doing now")+'" aria-label="'+esc((op?"collapse ":"expand ")+r.task+' — what it is doing now')+'">'+(op?"▾":"▸")+'</button>'+wkLevel(r,false,typeof r.depth==="number"?r.depth:(r.level!==1&&!!r.parent&&((WQ&&WQ.table)||[]).some(function(x){return x.id===r.parent&&x.level===1})?1:0))+'<div class="wq-nl"><span class="wq-t" title="'+esc(tip)+'">'+esc(r.task)+(r.parentHint?' <span class="dim wq-phint">under '+esc(r.parentHint)+'</span>':"")+'</span><div class="wq-id" title="'+esc("worker id: "+r.id+" — ⋯ → copy id")+'">'+esc(wkRuntime(r))+" · "+esc(r.sid||r.id)+(wkNarrow()?"":" · "+esc(r.instance||""))+'</div></div>'+(r.restarting?' <span class="wq-stale" title="the daemon restarts it on the new PAI version, keeping its place">restarting on new version</span>':"")+(r.specTip?' <span class="wq-q" tabindex="0" role="note" title="'+esc(r.specTip)+'" aria-label="'+esc(r.specTip)+'">?</span>':"");
  // the tap detail: a compact panel directly below the row's first line (narrow mode only; wide mode hides it by CSS — the columns carry everything there)
  var dtl=op&&wkNarrow()?'<tr class="wq-xr" data-xr="'+esc(r.id)+'"><td colspan="'+WK_COLS.length+'">'+wkDetail(r).replace('class="wq-x"','class="wq-x on"')+'</td></tr>':"";
  if(r.waits&&r.waits.length)task+='<span class="wq-eye" aria-label="a session waits for this job" title="'+esc(r.waits.map(function(w){return"a session waits for this job: "+w.label}).join("\n"))+'">◙</span>';
  var pr='<select class="wq-sel" data-qp="'+esc(r.id)+'" aria-label="priority" title="'+esc("priority: "+WK_PTIP[r.priority])+'">'+["low","normal","high","now"].map(function(l){return'<option value="'+l+'" title="'+esc(WK_PTIP[l])+'"'+(r.priority===l?" selected":"")+'>'+l+'</option>'}).join("")+'</select>';
- return'<tr class="wq-r" data-id="'+esc(r.id)+'"><td>'+st+'</td><td>'+wkChip(r.session,WK_FILTERS.indexOf(r.session)>=0)+wkTopic(r,WK_TF.indexOf(r.topic?wkTk(r):"")>=0)+'</td><td class="wq-tc">'+task+'</td><td class="wq-m">'+wkModel(r)+'</td><td class="wq-p">'+pr+'</td><td class="r wq-tm">'+wkDur(r.seconds)+'</td><td class="wq-ac">'+acts+'</td></tr>'+dtl;
+ return'<tr class="wq-r" data-id="'+esc(r.id)+'"><td>'+st+'</td><td>'+wkChip(r.session,WK_FILTERS.indexOf(r.session)>=0)+wkTopic(r,WK_TF.indexOf(r.topic?wkTk(r):"")>=0)+wkModelNarrow(r)+'</td><td class="wq-tc">'+task+'</td><td class="wq-m">'+wkModel(r)+'</td><td class="wq-p">'+pr+'</td><td class="r wq-tm">'+wkDur(r.seconds)+'</td><td class="wq-ac">'+acts+'</td></tr>'+dtl;
 }
 /** Interactive local sessions: state (generating / idle Nm) + failover badge, session chip, engine, last request age, tokens served; the second line (narrow pattern) carries tokens and request age. */
 function wkTok(n){n=n||0;return n<1000?String(n):n<1e6?(n/1000).toFixed(1)+"k":(n/1e6).toFixed(1)+"M"}

@@ -462,6 +462,40 @@ describe("cockpit page script", () => {
     expect(page).toMatch(/@media\(max-width:900px\)\{table\.wq\{min-width:0\}[^}]*nth-child\(5\)/);
     expect(page).toMatch(/@media\(max-width:760px\)\{table\.wq col:nth-child\(4\)/);
   });
+  it("narrow rows name their model in the chip cell; wide rows keep the model column; instance #2 names its runtime", async () => {
+    const vm = await import("node:vm");
+    const { WIN_WORKERS_JS } = await import("./cockpit-page/win/cards-workers.js");
+    const ctx = vm.createContext({});
+    vm.runInContext(`function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}\n` + WIN_WORKERS_JS, ctx);
+    const mk = (id: string, o: object) => ({ slot: 1, kind: "job", id, sid: id, state: "running", stateText: "running", priority: "normal", session: "mdf", model: "signal-2", modelFull: "local: signal-2", local: true, task: "t " + id, seconds: 5, activity: "", now: "", detail: "", actions: ["pause"], ...o });
+    const local = mk("a", { instance: "signal-2" });
+    const cloud = mk("b", { model: "cloud: opus", modelFull: "cloud: anthropic claude-opus", local: false, cloudWhy: "moved by operator", instance: "" });
+    const handedOff = mk("c", { task: "(handed off) fix the queue", route: "rerouted (continued locally (local-only): handoff after 45 min)", model: "signal-2", local: true, instance: "signal-2" });
+    const inst2 = mk("d", { instance: "signal-2#2" });
+    for (const [n, r] of [["a", local], ["b", cloud], ["c", handedOff], ["d", inst2]]) (ctx as Record<string, unknown>)[`__${n}`] = r;
+    // narrow: the chip rides next to the session chip, inside the chip cell (the model column is hidden there by CSS)
+    vm.runInContext("wkSetNarrow(true)", ctx);
+    const nA = vm.runInContext("wkTRow(__a)", ctx) as string;
+    expect(nA).toMatch(/<td><button[^>]*class="wq-chip"[^>]*>mdf<\/button> <span class="wq-chip wq-mc"[^>]*>signal-2<\/span><\/td>/);
+    const nB = vm.runInContext("wkTRow(__b)", ctx) as string;
+    expect(nB).toContain('<span class="wq-chip wq-mc"');
+    expect(nB).toContain("↑ cloud: opus"); // cloud jobs keep the ↑ marker in narrow mode too
+    const nC = vm.runInContext("wkTRow(__c)", ctx) as string;
+    expect(nC).toMatch(/<td><button[^>]*class="wq-chip"[^>]*>mdf<\/button> <span class="wq-chip wq-mc"[^>]*>signal-2<\/span><\/td>/); // a handed-off job continued locally shows its local model, no ↑
+    expect(nC).not.toContain("↑ signal-2");
+    const nD = vm.runInContext("wkTRow(__d)", ctx) as string;
+    expect(nD).toContain(">signal-2b</span>"); // instance #2 of signal-2 is the runtime signal-2b (port 8045): named on the chip itself
+    expect(nD).toContain(" · runtime signal-2b"); // and spelled out in the tooltip
+    vm.runInContext("wkSetNarrow(false)", ctx);
+    // wide: unchanged — the model column keeps the chip, the chip cell stays clean, the grey line still names the instance
+    const wA = vm.runInContext("wkTRow(__a)", ctx) as string;
+    expect(wA).toContain('<td class="wq-m"><span class="wq-chip wq-mc"');
+    expect(wA).toMatch(/<td><button[^>]*class="wq-chip"[^>]*>mdf<\/button><\/td>/);
+    expect(wA).toContain(" · signal-2</div>");
+    const wD = vm.runInContext("wkTRow(__d)", ctx) as string;
+    expect(wD).toContain(">signal-2b</span>");
+    expect(wD).toContain(" · runtime signal-2b");
+  });
 });
 
 describe("no sampler is spawned by any source file", () => {
