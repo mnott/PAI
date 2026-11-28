@@ -84,6 +84,25 @@ export function adoptTree(logDir: string, oldId: string): (WorktreeInfo & { cwd:
   return { dir: t.dir, branch: t.branch, base: old.worktreeBase ?? "", snapshot: !!old.worktreeSnapshot, cwd: old.cwd };
 }
 
+/**
+ * Follow the resume chain (`resumedBy`) from `id` to its last id — the one that
+ * owns the tree now. Returns `{ id, chain }`; `chain` is the ids it followed.
+ * Throws on a cycle (a corrupt chain must never loop an entry point).
+ */
+export function followSupersedeChain(logDir: string, id: string): { id: string; chain: string[] } {
+  const seen = new Set<string>();
+  let cur = id;
+  const chain: string[] = [];
+  while (true) {
+    if (seen.has(cur)) throw new Error(`worker ${id}: resume chain cycles through ${cur}`);
+    seen.add(cur);
+    const st = loadStatus(logDir, cur);
+    if (!st?.resumedBy) return { id: cur, chain };
+    chain.push(cur);
+    cur = st.resumedBy;
+  }
+}
+
 /** Hand the old id's tree over: it records `resumedBy` and no longer owns anything. */
 export function markResumed(logDir: string, oldId: string, newId: string): void {
   const old = loadStatus(logDir, oldId);
@@ -2193,6 +2212,15 @@ export class RelatedTestsFailedError extends Error {}
  * merge commit makes its branch look landed. The marker goes before the worktree is removed.
  */
 export async function mergeWorker(logDir: string, id: string, opts: Parameters<typeof mergeWorkerInner>[2] = {}): Promise<string> {
+  // a resumed-away id no longer owns anything: follow the resume chain to the id that does.
+  // The operator/L0 naturally uses the id it started with; refusing it here only made it retry by hand.
+  const followed = followSupersedeChain(logDir, id);
+  if (followed.chain.length) {
+    const end = followed.id;
+    if (liveWorker(logDir, end)) throw new WorkerRunningError(`worker ${end} is still running (the chain from ${id} ends there); wait with \`pai worker wait ${end}\` or stop it with \`pai worker kill ${end}\` first`);
+    console.log(`following ${followed.chain[0]} -> ${end} (resumed continuation)`);
+    id = end;
+  }
   const st0 = loadStatus(logDir, id);
   const dir = st0?.worktreeDir;
   const mark = !!dir && !opts.noCommit && !opts.force && !isSlotWorktree(dir);
