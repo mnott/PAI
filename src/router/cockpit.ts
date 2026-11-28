@@ -34,7 +34,7 @@ import { buildSlots, testSlots } from "../builds/config.js";
 import { WORKER_ID_RE, ledgerPath, workersLogDir } from "../workers/paths.js";
 import { sharedPoolPanel } from "./pool-panel.js";
 import { currentInventory, readInventory, readInventoryInput } from "../workers/model-inventory.js";
-import { readRuntimeCommands, embeddingRuntimeName } from "../workers/model-runtimes.js";
+import { readRuntimeCommands, embeddingRuntimeName, runtimeAtPort } from "../workers/model-runtimes.js";
 import { localStartView, readLocalStarts, type LocalStartView } from "../workers/local-start.js";
 import { registryModels, type RegistryModel } from "./cockpit-registry-models.js";
 import { readLocalConfig, tierButtons, type LocalTier } from "../workers/local-tiers.js";
@@ -1305,9 +1305,16 @@ export function cockpitQueue(
     }
   }
   // which instance serves each running job (the ticket's engine), and busy/cap per instance in its provider's line
+  const portOfEngine = new Map<string, number>();
+  const runtimeCmds = runtimeCommandsFor();
+  for (const i of readLiveInstances(logDir)) portOfEngine.set(instanceEngineKey(i), i.port);
   for (const r of table) {
     const eng = snap?.workers[r.id]?.engine;
-    if (eng) r.instance = instanceLabel(eng, snap);
+    if (!eng) continue;
+    r.instance = instanceLabel(eng, snap);
+    const port = portOfEngine.get(eng);
+    const rt = port ? runtimeAtPort(runtimeCmds, port) : undefined;
+    if (rt) r.runtime = rt;
   }
   for (const [eng, e] of Object.entries(snap?.engines ?? {})) {
     const prov = eng.split("#")[0]!;

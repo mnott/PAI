@@ -93,6 +93,8 @@ export interface TableRow {
   model: string;
   /** The instance serving this running job (the router ticket's engine: "signal-2", "signal-2#2"); set by the cockpit from the scheduler snapshot. */
   instance?: string;
+  /** The `models.runtimes` key of the runtime serving this job ("signal-2b" for instance #2 of signal-2), found by the instance's port; set by the cockpit. */
+  runtime?: string;
   /** Full "local: <model id>" / "cloud: <provider> <model id>" for a tooltip. */
   modelFull?: string;
   local: boolean;

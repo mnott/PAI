@@ -305,3 +305,17 @@ export function writeSwitchParked(home: string, parked: Record<string, string[]>
   mkdirSync(dirname(switchParkedFile(home)), { recursive: true });
   writeFileSync(switchParkedFile(home), JSON.stringify(live) + "\n");
 }
+
+/** The `models.runtimes` key whose ready URL listens on this port ("signal-2" for :8044, "signal-2b" for :8045); undefined when none declares it.
+ *  The name is read from the config, never derived from an instance number. */
+export function runtimeAtPort(commands: Record<string, RuntimeCommands>, port: number): string | undefined {
+  for (const [name, c] of Object.entries(commands)) {
+    if (!c.ready || !/^https?:\/\//.test(c.ready)) continue;
+    try {
+      if (Number(new URL(c.ready).port) === port) return name;
+    } catch {
+      /* not a URL */
+    }
+  }
+  return undefined;
+}
