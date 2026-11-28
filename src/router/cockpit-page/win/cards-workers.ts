@@ -69,11 +69,9 @@ function wkTopic(r,on){if(!r.topic)return"";var t=r.topic,s=t.length>16?t.slice(
 /** One icon button of a row: data-qa = the action, data-id = the job; label in the tooltip and the aria-label. */
 /** Model as a chip: each local provider its own stable hue, cloud: violet (sonnet), amber (opus), other cloud families their own. */
 function wkModelHue(r){var m=r.model||"";if(r.local)return wkHue(m);return/opus/.test(m)?40:/sonnet/.test(m)?270:/haiku/.test(m)?200:/fable/.test(m)?320:290}
-/** The runtime an instance serves: the scheduler's engine key is "<provider>#<n>" (instance #2 of signal-2 runs signal-2b on its own port). */
-function wkRuntimeName(r){var s=String(r.instance||""),m=/^#(\d+)$/.exec(s);if(m)return (r.model||r.provider||"")+String.fromCharCode(96+Number(m[1]));var p=/^(.+)#(\d+)$/.exec(s);if(!p)return s;var base=p[1],n=Number(p[2]);return n>1?base+String.fromCharCode(96+n):base}
 /** A cloud job carries "↑" on its model chip and says why it is not local in the tooltip (cloudWhy: route / reroute / escalation fields).
- *  Instance #2+ of a provider names its runtime on the chip itself (signal-2b): the phone row has no engine column to read it from. */
-function wkModel(r){if(!r.model)return'<span class="dim">–</span>';var up=!r.local&&r.cloudWhy;var rt=wkRuntimeName(r),named=rt&&rt!==r.model;return'<span class="wq-chip wq-mc" style="--h:'+wkModelHue(r)+'" title="'+esc((up?r.cloudWhy+"\n":"")+(r.modelFull||r.model)+(named?" · runtime "+rt:""))+'">'+(up?'↑ ':'')+esc(named?rt:r.model)+'</span>'}
+ *  A job on instance #2+ names its runtime on the chip itself (r.runtime = the models.runtimes key the server found, e.g. signal-2b): the phone row has no engine column to read it from. */
+function wkModel(r){if(!r.model)return'<span class="dim">–</span>';var up=!r.local&&r.cloudWhy;var rt=r.runtime||"",named=rt&&rt!==r.model;return'<span class="wq-chip wq-mc" style="--h:'+wkModelHue(r)+'" title="'+esc((up?r.cloudWhy+"\n":"")+(r.modelFull||r.model)+(named?" · runtime "+rt:""))+'">'+(up?'↑ ':'')+esc(named?rt:r.model)+'</span>'}
 /** The same chip in narrow mode, next to the session and topic chips: every phone row names its model at a glance (the model column is hidden there). */
 function wkModelNarrow(r){if(!wkNarrow())return"";var c=wkModel(r);return c==='<span class="dim">–</span>'?"":" "+c}
 var WK_LTIP={0:"L0 the session that owns these jobs",1:"L1 coordinates: splits the work, starts L2 workers, checks their results",2:"L2 does the work"};

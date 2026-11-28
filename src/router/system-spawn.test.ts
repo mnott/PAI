@@ -386,7 +386,7 @@ describe("cockpit page script", () => {
     const { WIN_WORKERS_JS } = await import("./cockpit-page/win/cards-workers.js");
     const ctx = vm.createContext({ document: { documentElement: { classList: { contains: () => true } } }, Date, setTimeout, clearTimeout, WQ: { table: [], sessions: [] }, localStorage: { getItem: () => null, setItem: () => {} } });
     vm.runInContext(`function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}\nfunction fitTables(){}\n` + WIN_WORKERS_JS, ctx);
-    const mk = (id: string, session: string) => ({ slot: "running", kind: "job", id: `w-1-${id}`, sid: id, state: "running", stateText: "running", priority: "normal", session, model: "signal-2", local: true, level: 2, task: "t" + id, seconds: 5, turns: 1, tools: 2, activity: "", now: "", detail: "", actions: ["pause", "stop"], instance: "signal-2#2" });
+    const mk = (id: string, session: string) => ({ slot: "running", kind: "job", id: `w-1-${id}`, sid: id, state: "running", stateText: "running", priority: "normal", session, model: "signal-2", local: true, level: 2, task: "t" + id, seconds: 5, turns: 1, tools: 2, activity: "", now: "", detail: "", actions: ["pause", "stop"], instance: "signal-2#2", runtime: "signal-2b" });
     (ctx as Record<string, unknown>).__rows = [mk("1", "PAI"), mk("2", "other"), mk("3", "PAI"), mk("4", "Paperfull")];
     vm.runInContext("WK_OPEN[__rows[0].id]=1", ctx);
     const t = vm.runInContext("wkQTable(wkView(__rows))", ctx) as string;
@@ -471,7 +471,7 @@ describe("cockpit page script", () => {
     const local = mk("a", { instance: "signal-2" });
     const cloud = mk("b", { model: "cloud: opus", modelFull: "cloud: anthropic claude-opus", local: false, cloudWhy: "moved by operator", instance: "" });
     const handedOff = mk("c", { task: "(handed off) fix the queue", route: "rerouted (continued locally (local-only): handoff after 45 min)", model: "signal-2", local: true, instance: "signal-2" });
-    const inst2 = mk("d", { instance: "signal-2#2" });
+    const inst2 = mk("d", { instance: "signal-2#2", runtime: "signal-2b" });
     for (const [n, r] of [["a", local], ["b", cloud], ["c", handedOff], ["d", inst2]]) (ctx as Record<string, unknown>)[`__${n}`] = r;
     // narrow: the chip rides next to the session chip, inside the chip cell (the model column is hidden there by CSS)
     vm.runInContext("wkSetNarrow(true)", ctx);
@@ -507,5 +507,19 @@ describe("no sampler is spawned by any source file", () => {
       .filter((f) => f.endsWith(".ts") && !/\.test\.ts$/.test(f) && !f.endsWith("hooks/ts/lib/sampler-gate.ts"))
       .filter((f) => spawnRe.test(readFileSync(f, "utf8")));
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("runtime of a queue row's instance", () => {
+  it("the engine instance's port resolves to its models.runtimes key from the config (signal-2b for instance #2), never a derived name", async () => {
+    const { runtimeAtPort } = await import("../workers/model-runtimes.js");
+    const cmds = {
+      "signal-2": { ready: "http://127.0.0.1:8044/v1/models" },
+      "signal-2b": { ready: "http://127.0.0.1:8045/v1/models" },
+      "docker-model-runner": { ready: "docker model status" },
+    };
+    expect(runtimeAtPort(cmds, 8044)).toBe("signal-2");
+    expect(runtimeAtPort(cmds, 8045)).toBe("signal-2b");
+    expect(runtimeAtPort(cmds, 9999)).toBeUndefined();
   });
 });
