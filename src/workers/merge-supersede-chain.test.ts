@@ -149,6 +149,35 @@ describe("merge follows the supersede chain", () => {
     expect(out).toContain("merged worker/plain");
   });
 
+  it("a handoff/fall-through continuation is followed and its branch merged", async () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "origin", { file: "origin.txt" });
+    makeWorker(repo, logDir, "handoff", { from: "worker/origin", file: "handoff.txt" });
+    // the continuation records only the back-link (rerunOn writes fallThroughOf on itself)
+    saveStatus(logDir, { ...loadStatus(logDir, "handoff")!, fallThroughOf: "origin" });
+    expect(followSupersedeChain(logDir, "origin")).toEqual({ id: "handoff", chain: ["origin"] });
+    const out = await mergeWorker(logDir, "origin", { verifyTests: false, rebuild: false, cliRoot: null });
+    expect(out).toContain("following origin -> handoff");
+    expect(out).toContain("merged worker/handoff");
+    expect(existsSync(join(repo, "origin.txt"))).toBe(true);
+    expect(existsSync(join(repo, "handoff.txt"))).toBe(true);
+  });
+
+  it("a fall-through that was then resumed merges the resume's branch", async () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "local", { file: "local.txt" });
+    makeWorker(repo, logDir, "cloud", { from: "worker/local", file: "cloud.txt" });
+    makeWorker(repo, logDir, "resumed", { from: "worker/cloud", file: "resumed.txt" });
+    // local -> cloud was a handoff (back-link on cloud); L0 then resumed cloud as resumed
+    saveStatus(logDir, { ...loadStatus(logDir, "cloud")!, fallThroughOf: "local" });
+    markResumed(logDir, "cloud", "resumed");
+    expect(followSupersedeChain(logDir, "local")).toEqual({ id: "resumed", chain: ["local", "cloud"] });
+    const out = await mergeWorker(logDir, "local", { verifyTests: false, rebuild: false, cliRoot: null });
+    expect(out).toContain("following local -> resumed");
+    expect(out).toContain("merged worker/resumed");
+    for (const f of ["local.txt", "cloud.txt", "resumed.txt"]) expect(existsSync(join(repo, f))).toBe(true);
+  });
+
   it("markResumed leaves the tree owned by the new id only", () => {
     const { repo, logDir } = fixture();
     makeWorker(repo, logDir, "src");

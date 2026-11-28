@@ -85,9 +85,13 @@ export function adoptTree(logDir: string, oldId: string): (WorktreeInfo & { cwd:
 }
 
 /**
- * Follow the resume chain (`resumedBy`) from `id` to its last id — the one that
- * owns the tree now. Returns `{ id, chain }`; `chain` is the ids it followed.
- * Throws on a cycle (a corrupt chain must never loop an entry point).
+ * Follow every continuation link from `id` to the last run of its chain — the one that
+ * owns the tree and holds the newest commits now. Links, in order: `resumedBy` (a resume
+ * adopted the tree), then a handoff/fall-through/reroute continuation, found through the
+ * continuation's back-links (`fallThroughOf` / `resumedFrom`, the same lookup deepfreeze's
+ * `resumeSkip` uses) because a restart records only the backward link on its own status.
+ * Returns `{ id, chain }`; `chain` is the ids it followed. Throws on a cycle (a corrupt
+ * chain must never loop an entry point).
  */
 export function followSupersedeChain(logDir: string, id: string): { id: string; chain: string[] } {
   const seen = new Set<string>();
@@ -97,9 +101,17 @@ export function followSupersedeChain(logDir: string, id: string): { id: string; 
     if (seen.has(cur)) throw new Error(`worker ${id}: resume chain cycles through ${cur}`);
     seen.add(cur);
     const st = loadStatus(logDir, cur);
-    if (!st?.resumedBy) return { id: cur, chain };
+    if (!st) return { id: cur, chain };
+    let next = st.resumedBy;
+    if (!next) {
+      // a handoff/fall-through continuation carries fallThroughOf=<this id> (or resumedFrom,
+      // for a restart that adopted the tree); follow it forward to the run that continues this one.
+      const all = loadStatuses(logDir);
+      next = all.find((s) => s.id !== cur && (s.fallThroughOf === cur || s.resumedFrom === cur))?.id;
+    }
+    if (!next) return { id: cur, chain };
     chain.push(cur);
-    cur = st.resumedBy;
+    cur = next;
   }
 }
 
@@ -2215,17 +2227,22 @@ export async function mergeWorker(logDir: string, id: string, opts: Parameters<t
   // a resumed-away id no longer owns anything: follow the resume chain to the id that does.
   // The operator/L0 naturally uses the id it started with; refusing it here only made it retry by hand.
   const followed = followSupersedeChain(logDir, id);
+  let followLine = "";
   if (followed.chain.length) {
     const end = followed.id;
     if (liveWorker(logDir, end)) throw new WorkerRunningError(`worker ${end} is still running (the chain from ${id} ends there); wait with \`pai worker wait ${end}\` or stop it with \`pai worker kill ${end}\` first`);
-    console.log(`following ${followed.chain[0]} -> ${end} (resumed continuation)`);
+    // the follow line goes into the returned text too: a caller that captures mergeWorker's
+    // return (the CLI, tests) sees which id was actually merged, not just the console.
+    followLine = `following ${followed.chain[0]} -> ${end} (continuation chain end)`;
+    console.log(followLine);
     id = end;
   }
   const st0 = loadStatus(logDir, id);
   const dir = st0?.worktreeDir;
   const mark = !!dir && !opts.noCommit && !opts.force && !isSlotWorktree(dir);
   try {
-    return await mergeWorkerInner(logDir, id, opts);
+    const merged = await mergeWorkerInner(logDir, id, opts);
+    return followLine ? `${followLine}\n${merged}` : merged;
   } catch (e) {
     // a gate step that reverted the merge must not read as success: the reason goes out with the revert line LAST,
     // never followed by ok-looking lines (merge 2026-11-19 14:31: a smoke revert printed "build: ok … restart
