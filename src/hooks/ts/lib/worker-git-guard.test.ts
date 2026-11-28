@@ -210,6 +210,26 @@ describe("worktree escape", () => {
     expect(deny("git clone --separate-git-dir /main/.git https://github.com/o/r /tmp/r")).toBe(true);
     expect(deny("cd /tmp/x && git -C /main commit -m x")).toBe(true);
   });
+  it("allows read-only tag queries aimed at another repo; tag writes there stay blocked", () => {
+    const outside = "/Users/x/Daten/Cloud/Development/apps/PAILot";
+    expect(deny(`git -C ${outside} tag --points-at 3222992`)).toBe(false);
+    expect(deny(`git -C ${outside} rev-parse v1.1.25^{}`)).toBe(false);
+    expect(deny(`git -C ${outside} log --oneline -1 HEAD`)).toBe(false);
+    expect(deny(`git -C ${outside} tag`)).toBe(false);
+    expect(deny(`git -C ${outside} tag -l 'v1.*'`)).toBe(false);
+    expect(deny(`git -C ${outside} tag --contains 3222992`)).toBe(false);
+    expect(deny(`git -C ${outside} tag -l`)).toBe(false);
+    expect(deny(`git -C ${outside} tag --list`)).toBe(false);
+    expect(deny(`git -C ${outside} tag --sort=-v:refname`)).toBe(false);
+    expect(deny(`git -C ${outside} tag -n`)).toBe(false);
+    expect(deny(`git -C ${outside} tag --points-at=HEAD`)).toBe(false);
+    expect(deny(`git -C ${outside} tag --contains=abc`)).toBe(false);
+    expect(deny(`git -C ${outside} tag v9`)).toBe(true);
+    expect(deny(`git -C ${outside} tag -d v9`)).toBe(true);
+    expect(deny(`git -C ${outside} tag -a v9 -m msg`)).toBe(true);
+    expect(deny(`git -C ${outside} tag -f v9`)).toBe(true);
+  });
+
   it("blocks relative and env/flag retargeting", () => {
     expect(deny("git -C ../../main commit -am x")).toBe(true);
     expect(deny("cd ../../main && git commit -am x")).toBe(true);
@@ -280,5 +300,8 @@ describe("nested fixture repo inside the worker's worktree", () => {
     const wr = join(nlog, "worktrees");
     expect(decideWorkerGitGuard("git commit -qm x", true, fixture, wr).blocked).toBe(false);
     expect(decideWorkerGitGuard(`git -C ${nmain} commit -qm x`, true, fixture, wr).blocked).toBe(true);
+    // Relative paths resolve against the hook's cwd; an absolute scratch path is the worker's own.
+    expect(decideWorkerGitGuard("git add .pai-scratch/fixture/a.txt && git commit -m y", true, W, wr).blocked).toBe(false);
+    expect(decideWorkerGitGuard(`git add ${fixture}/a.txt && git commit -m y`, true, W, wr).blocked).toBe(false);
   });
 });
