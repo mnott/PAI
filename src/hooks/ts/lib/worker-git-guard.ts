@@ -145,15 +145,17 @@ function segmentWritesGit(segment: string, rest: string[]): boolean {
       // `git tag <name>` creates; `-d` deletes; `-a`/`-s`/`-m`/`-F` annotate.
       // Everything else — bare, or any listing flag (`-l`, `--points-at`,
       // `--contains`, …) possibly with pattern positionals — only reads refs.
-      const writeFlag = (a: string) => a === "-d" || a === "--delete" || a === "-a" || a === "-s" || a === "-u" || a === "-f" || a === "--force" || a === "-m" || a === "-F";
+      const writeFlag = (a: string) => ["-d", "--delete", "-a", "-s", "-u", "-f", "--force", "-m", "-F"].some((w) => a === w || a.startsWith(`${w}=`));
       if (args.some(writeFlag)) return true;
       // Any listing option makes the positionals patterns: `--points-at <ref>`,
       // `--contains <commit>`, `--merged`, `--sort …` all read without touching refs.
       const listOpts = ["-l", "--list", "--sort", "--contains", "--no-contains", "--points-at", "--merged", "--no-merged", "-n", "--format"];
+      const isListOpt = (a: string) => listOpts.some((s) => a === s || a.startsWith(`${s}=`));
       if (args.length === 0) return false;
-      if (args.every((a) => a.startsWith("-"))) return true; // flags only: no name given, so nothing is created
+      // Flags only and no write flag: no tag name was given, so nothing is created — a read.
+      if (args.every((a) => a.startsWith("-"))) return false;
       // Positionals present: a write unless a listing flag says they are patterns.
-      return !args.some((a) => listOpts.includes(a));
+      return !args.some(isListOpt);
     }
     case "branch":
       if (listOnly(["-l", "--list"], ["-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-u", "--set-upstream-to", "--unset-upstream", "-f", "--force", "--edit-description"])) return false;

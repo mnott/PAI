@@ -218,6 +218,12 @@ describe("worktree escape", () => {
     expect(deny(`git -C ${outside} tag`)).toBe(false);
     expect(deny(`git -C ${outside} tag -l 'v1.*'`)).toBe(false);
     expect(deny(`git -C ${outside} tag --contains 3222992`)).toBe(false);
+    expect(deny(`git -C ${outside} tag -l`)).toBe(false);
+    expect(deny(`git -C ${outside} tag --list`)).toBe(false);
+    expect(deny(`git -C ${outside} tag --sort=-v:refname`)).toBe(false);
+    expect(deny(`git -C ${outside} tag -n`)).toBe(false);
+    expect(deny(`git -C ${outside} tag --points-at=HEAD`)).toBe(false);
+    expect(deny(`git -C ${outside} tag --contains=abc`)).toBe(false);
     expect(deny(`git -C ${outside} tag v9`)).toBe(true);
     expect(deny(`git -C ${outside} tag -d v9`)).toBe(true);
     expect(deny(`git -C ${outside} tag -a v9 -m msg`)).toBe(true);
