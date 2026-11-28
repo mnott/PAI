@@ -9,6 +9,7 @@ pai setup [options]
 ```
 
 Walks through everything PAI needs: where data is stored, search embeddings, Claude Code hooks and settings, the background daemon, the router and cockpit (port, reach), the dictation model on macOS (change later with `pai setup --dictation-model ID`; never downloaded), AIBroker (messaging; installed automatically) and the first index.
+AIBroker's text-to-speech languages and voices are chosen by `aibroker setup` itself when it runs interactively; with flags they are passed through: `--tts-langs en,de,fr,pl` (English always included) and `--tts-voice-en|de|fr|pl NAME` (curated voices per language, default first; full Piper names like de_DE-kerstin-low are accepted). With --yes these take defaults without asking.
 Safe to run again. With --yes it takes every default and asks nothing; every question has a flag, so `pai setup --yes <flags>` can express any answer. `pai setup --questions [--json]` lists the questions with their flags, defaults and current values (for callers without a terminal).
 
 | Flag | Type | Default | Description |
@@ -26,6 +27,11 @@ Safe to run again. With --yes it takes every default and asks nothing; every que
 | `--router-bind SCOPE` | string | — | Who reaches the cockpit: loopback (default), tailscale or an IPv4 address |
 | `--dictation-model ID` | string | — | Dictation transcription model (macOS): large-v3-turbo-q5_0 (default), medium, small or base; rerun with it to change later. Never downloads: prints the curl command when missing |
 | `--no-aibroker` | flag | — | Do not install AIBroker (the messaging layer) |
+| `--tts-langs LIST` | string | — | AIBroker voice languages: comma list of en,de,fr,pl (English always included); passed to `aibroker setup` |
+| `--tts-voice-en NAME` | string | — | Voice for en: one of bm_fable (default bm_fable); full Piper names accepted |
+| `--tts-voice-de NAME` | string | — | Voice for de: one of thorsten-high, thorsten-medium, thorsten_emotional-medium, kerstin-low, ramona-low, eva_k-x_low, karlsson-low, pavoque-low (default thorsten-high); full Piper names accepted |
+| `--tts-voice-fr NAME` | string | — | Voice for fr: one of ff_siwis, siwis-medium, tom-medium, gilles-low, upmc-medium (default ff_siwis); full Piper names accepted |
+| `--tts-voice-pl NAME` | string | — | Voice for pl: one of darkman-medium, gosia-medium, mc_speech-medium (default darkman-medium); full Piper names accepted |
 | `--no-claude-md` | flag | — | Skip: Write ~/.claude/CLAUDE.md from the PAI template? |
 | `--no-skill` | flag | — | Skip: Install the PAI skill? |
 | `--no-steering-rules` | flag | — | Skip: Install the AI steering rules? |
@@ -45,6 +51,7 @@ pai setup
 pai setup --yes --storage sqlite
 pai setup --questions --json
 pai setup --yes --storage sqlite --embedding none --router-port 9000 --router-bind tailscale --no-hooks
+pai setup --yes --tts-langs en,de --tts-voice-de kerstin-low
 ```
 
 See also: `pai update`, `pai daemon status`

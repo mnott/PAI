@@ -5,9 +5,12 @@
  * `pai setup --yes <flags>`.
  */
 
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { loadConfig } from "../../../daemon/config.js";
 import { DEFAULT_DICTATION_MODEL, DICTATION_MODELS, readDictationModelId } from "./dictation-models.js";
 import { readConfigRaw } from "./utils.js";
+import { TTS_LANGS, TTS_VOICES, defaultTtsLangs, ttsDefaultVoice } from "./tts-voices.js";
 
 export interface SetupQuestion {
   id: string;
@@ -87,7 +90,28 @@ export function setupQuestions(): SetupQuestion[] {
     });
   };
   const daName = () => q.push({ id: "da-name", step: "Settings", question: "What should your assistant be called?", type: "string", flag: "--da-name", default: "PAI" });
-  const aibroker = () => q.push({ id: "aibroker", step: "AIBroker", question: "Install AIBroker (messaging)?", type: "bool", flag: "--no-aibroker", default: true });
+  const aibroker = () => {
+    q.push({ id: "aibroker", step: "AIBroker", question: "Install AIBroker (messaging)?", type: "bool", flag: "--no-aibroker", default: true });
+    // Current choices live in ~/.aibroker/tts.json (may be missing or broken).
+    let current: { languages?: unknown; voices?: unknown } = {};
+    const ttsPath = join(process.env.HOME ?? "", ".aibroker", "tts.json");
+    if (existsSync(ttsPath)) {
+      try { current = JSON.parse(readFileSync(ttsPath, "utf8")) as typeof current; } catch { /* unreadable: show defaults */ }
+    }
+    const curLangs = Array.isArray(current.languages) ? (current.languages as string[]).join(",") : undefined;
+    q.push({
+      id: "tts-langs", step: "AIBroker", question: "Which voice languages for text-to-speech?", type: "choice",
+      flag: "--tts-langs", default: defaultTtsLangs(), allowed: [...TTS_LANGS], ...cur(curLangs),
+      note: "English is always included; the flags are passed through to `aibroker setup`.",
+    });
+    for (const lang of TTS_LANGS) {
+      const voices = (current.voices ?? {}) as Record<string, unknown>;
+      q.push({
+        id: `tts-voice-${lang}`, step: "AIBroker", question: `Which voice for ${lang}?`, type: "choice",
+        flag: `--tts-voice-${lang}`, default: ttsDefaultVoice(lang), allowed: [...TTS_VOICES[lang]], ...cur(typeof voices[lang] === "string" ? voices[lang] : undefined),
+      });
+    }
+  };
   q.push({
     id: "dictation-model", step: "Dictation", question: "Which transcription model for dictation (macOS menu bar app)?", type: "choice",
     flag: "--dictation-model", default: DEFAULT_DICTATION_MODEL, allowed: DICTATION_MODELS.map((m) => m.id), ...cur(readDictationModelId()),
