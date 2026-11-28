@@ -23,7 +23,7 @@ function makeRepo(opts: { pubspec?: boolean; packageJson?: boolean }): string {
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "x", version: "1.0.0" }));
   }
   git(dir, "add", "-A");
-  git(dir, "commit", "-q", "-m", "init");
+  git(dir, "commit", "-q", "--allow-empty", "-m", "init");
   return dir;
 }
 
@@ -37,7 +37,7 @@ describe("pubspec release", () => {
     expect(res.ok).toBe(true);
     expect(lines.some((l) => l.includes("bump: 1.1.24+42 -> 1.1.25+43"))).toBe(true);
     expect(lines.some((l) => l.includes('commit: git add -A; git commit -m "chore: release v1.1.25+43"'))).toBe(true);
-    expect(lines.some((l) => l.includes("tag: annotated v1.1.25+43"))).toBe(true);
+    expect(lines.some((l) => l.includes("tag: annotated v1.1.25"))).toBe(true);
     expect(lines.some((l) => l.includes("push: git push origin main --tags"))).toBe(true);
     // no npm pack, no gh release, no mirror — a forge-only Flutter repo has none of them
     expect(lines.some((l) => l.includes("pack"))).toBe(false);
@@ -61,7 +61,9 @@ describe("pubspec release", () => {
 
   it("a real run bumps, changelogs, commits and annotates the tag", async () => {
     const repo = makeRepo({ pubspec: true });
-    git(repo, "remote", "add", "origin", "https://forge.example.com/dev/pailot.git");
+    const bare = mkdtempSync(join(tmpdir(), "pai-release-bare-"));
+    git(bare, "init", "-q", "--bare");
+    git(repo, "remote", "add", "origin", bare);
     const res = await runRelease({ repo }, { out: () => {} });
     expect(res.ok).toBe(true);
     expect(res.state.bumped && res.state.committed && res.state.tagged && res.state.pushed).toBe(true);
@@ -71,8 +73,8 @@ describe("pubspec release", () => {
     expect(changelog.indexOf("## 1.1.25 (43)")).toBeLessThan(changelog.indexOf("## 1.1.24 (42)"));
     expect(execFileSync("git", ["log", "-1", "--pretty=%s"], { cwd: repo, encoding: "utf8" }).trim()).toBe("chore: release v1.1.25+43");
     // the tag is annotated and carries "<name> <version>"
-    expect(execFileSync("git", ["cat-file", "-t", "v1.1.25+43"], { cwd: repo, encoding: "utf8" }).trim()).toBe("tag");
-    expect(execFileSync("git", ["tag", "-n", "v1.1.25+43"], { cwd: repo, encoding: "utf8" })).toContain("pailot 1.1.25+43");
+    expect(execFileSync("git", ["cat-file", "-t", "v1.1.25"], { cwd: repo, encoding: "utf8" }).trim()).toBe("tag");
+    expect(execFileSync("git", ["tag", "-n", "v1.1.25"], { cwd: repo, encoding: "utf8" })).toContain("pailot 1.1.25 (43)");
     rmSync(repo, { recursive: true, force: true });
   });
 
@@ -110,7 +112,7 @@ describe("pubspec release", () => {
     expect(bumpPubspec("1.1.24", "patch")).toBe("1.1.25");
     expect(() => bumpPubspec("1.1.24+42", "weird")).toThrow();
     expect(changelogEntry("1.1.25+43", "body")).toBe("## 1.1.25 (43) — body");
-    expect(prependChangelog("# Changelog\n\n## old\n", "## new").split("\n")).toEqual(["# Changelog", "", "## new", "", "## old"]);
+    expect(prependChangelog("# Changelog\n\n## old\n", "## new").split("\n")).toEqual(["# Changelog", "", "## new", "", "## old", ""]);
     const content = `name: pailot\nversion: 1.1.24+42\nenv:\n  sdk: ^3.5.0\n`;
     expect(writePubspecVersion(content, "1.1.25+43")).toBe(`name: pailot\nversion: 1.1.25+43\nenv:\n  sdk: ^3.5.0\n`);
     const repo = makeRepo({ pubspec: true });

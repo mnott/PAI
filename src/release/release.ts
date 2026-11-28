@@ -208,6 +208,12 @@ export function changelogSection(changelog: string, version: string): string | n
   return body || null;
 }
 
+/** Tag message body: "x.y.z (build)". */
+function tagMsg(v: string): string {
+  const [x, b] = v.split("+");
+  return b ? `${x} (${b})` : x;
+}
+
 /** The ordered plan for a pubspec (Flutter/Dart) repo: bump + changelog + commit + annotated tag + push. No pack, no GitHub Release. */
 export function planPubspecRelease(repo: string, ps: PubspecFacts, opts: { bump?: string; from?: Step; skip?: Step[]; version?: string } = {}): string[] {
   const next = opts.version ?? bumpPubspec(ps.raw, opts.bump ?? "patch");
@@ -216,7 +222,7 @@ export function planPubspecRelease(repo: string, ps: PubspecFacts, opts: { bump?
     `bump: ${ps.raw} -> ${next} (pubspec.yaml version:)`,
     `changelog: prepend "## ${next}" to CHANGELOG.md`,
     `commit: git add -A; git commit -m "chore: release v${next}"`,
-    `tag: annotated v${next} — "${ps.name} ${next}"`,
+    `tag: annotated v${next.split("+")[0]} — "${ps.name} ${tagMsg(next)}"`,
     `push: git push origin main --tags`,
   ];
   return opts.from ? plan.slice(STEPS.indexOf(opts.from)) : plan;
@@ -306,7 +312,7 @@ async function runPubspecRelease(opts: ReleaseOptions, deps: ReleaseDeps, print:
       const branch = (await sh("git", ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
       if (branch !== "main") throw new StepFailed(`on branch "${branch}", releases are cut from main`);
     }
-    const tag = resume ? await headTag() : `v${fromIdx > STEPS.indexOf("bump") ? ps.raw : bumpPubspec(ps.raw, opts.bump ?? "patch")}`;
+    const tag = resume ? await headTag() : `v${(fromIdx > STEPS.indexOf("bump") ? ps.raw : bumpPubspec(ps.raw, opts.bump ?? "patch")).split("+")[0]}`;
     const version = tag.slice(1);
     if (!resume && (await sh("git", ["tag", "--list", tag])).trim()) throw new StepFailed(`tag ${tag} already exists`);
     state.version = version;
@@ -327,18 +333,19 @@ async function runPubspecRelease(opts: ReleaseOptions, deps: ReleaseDeps, print:
     if (at("commit")) {
       step = "commit";
       const body = `Release ${version}`;
+      const rawVersion = state.version ?? version;
       if (existsSync(changelogFile)) {
-        writeFileSync(changelogFile, prependChangelog(readFileSync(changelogFile, "utf8"), changelogEntry(version, body)));
+        writeFileSync(changelogFile, prependChangelog(readFileSync(changelogFile, "utf8"), changelogEntry(rawVersion, body)));
       }
       await sh("git", ["add", "-A"]);
-      await sh("git", ["commit", "-m", `chore: release v${version}`]);
+      await sh("git", ["commit", "-m", `chore: release v${rawVersion}`]);
       state.committed = true;
-      print(`commit: chore: release v${version}`);
+      print(`commit: chore: release v${rawVersion}`);
     }
 
     if (at("tag")) {
       step = "tag";
-      await sh("git", ["tag", "-a", tag, "-m", `${ps.name} ${version}`]);
+      await sh("git", ["tag", "-a", tag, "-m", `${ps.name} ${tagMsg(state.version ?? version)}`]);
       state.tagged = true;
       print(`tag: ${tag} (annotated)`);
     }
@@ -371,7 +378,7 @@ export async function runRelease(opts: ReleaseOptions, deps: ReleaseDeps = {}): 
 
   // A pubspec.yaml project (Flutter/Dart) has its own flow: bump + changelog +
   // commit + annotated tag + push. No npm pack, no GitHub Release, no mirror.
-  const ps = readPubspec(repo);
+  const ps = existsSync(join(repo, "package.json")) ? null : readPubspec(repo);
   if (ps) {
     return runPubspecRelease(opts, deps, print, state, run);
   }
@@ -380,7 +387,9 @@ export async function runRelease(opts: ReleaseOptions, deps: ReleaseDeps = {}): 
   try {
     pkg = readPkg(repo);
   } catch (e) {
-    return { ok: false, failedStep: "check", message: `no package.json and no pubspec.yaml in ${repo}: unsupported project type`, state, lines: [`check: FAILED — no package.json and no pubspec.yaml in ${repo}: unsupported project type`] };
+    const message = `no package.json and no pubspec.yaml in ${repo}: unsupported project type`;
+    print(`check: FAILED — ${message}`);
+    return { ok: false, failedStep: "check", message, state, lines: [] };
   }
 
   const fromIdx = opts.from ? STEPS.indexOf(opts.from) : 0;
