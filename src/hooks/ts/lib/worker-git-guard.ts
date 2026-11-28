@@ -141,9 +141,20 @@ function segmentWritesGit(segment: string, rest: string[]): boolean {
   const listOnly = (listFlags: string[], writeFlags: string[]) =>
     args.some((a) => listFlags.includes(a)) && !args.some((a) => writeFlags.some((w) => a === w || a.startsWith(`${w}=`)));
   switch (sub) {
-    case "tag":
-      if (listOnly(["-l", "--list"], ["-d", "--delete", "-a", "-s", "-u", "-f", "--force", "-m", "-F"])) return false;
-      return !(args.length === 0 || (noPositional && opts(["-l", "--list", "--sort", "--contains", "--points-at", "--merged", "--no-merged", "-n", "--format"])));
+    case "tag": {
+      // `git tag <name>` creates; `-d` deletes; `-a`/`-s`/`-m`/`-F` annotate.
+      // Everything else — bare, or any listing flag (`-l`, `--points-at`,
+      // `--contains`, …) possibly with pattern positionals — only reads refs.
+      const writeFlag = (a: string) => a === "-d" || a === "--delete" || a === "-a" || a === "-s" || a === "-u" || a === "-f" || a === "--force" || a === "-m" || a === "-F";
+      if (args.some(writeFlag)) return true;
+      // Any listing option makes the positionals patterns: `--points-at <ref>`,
+      // `--contains <commit>`, `--merged`, `--sort …` all read without touching refs.
+      const listOpts = ["-l", "--list", "--sort", "--contains", "--no-contains", "--points-at", "--merged", "--no-merged", "-n", "--format"];
+      if (args.length === 0) return false;
+      if (args.every((a) => a.startsWith("-"))) return true; // flags only: no name given, so nothing is created
+      // Positionals present: a write unless a listing flag says they are patterns.
+      return !args.some((a) => listOpts.includes(a));
+    }
     case "branch":
       if (listOnly(["-l", "--list"], ["-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-u", "--set-upstream-to", "--unset-upstream", "-f", "--force", "--edit-description"])) return false;
       return !(args.length === 0 || (noPositional && opts(["--list", "-l", "-a", "-r", "--all", "--remotes", "--show-current", "--contains", "--merged", "--no-merged", "-v", "-vv", "--sort", "--format", "--points-at"])));
