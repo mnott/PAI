@@ -104,3 +104,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/hang-probe-classify.test.ts | a | regression: ps|grep "vitest" line was wrapped in test-run and waited for the test slot |
 | src/release/pubspec.test.ts | a | pubspec (Flutter) release flow: silent exit 1 on repos without package.json is a real product bug; this test pins the reason message and the bump+changelog+annotated-tag flow (1.1.24+42 -> 1.1.25+43) |
 | src/workers/merge-supersede-chain.test.ts | a | supersedes chain-follow at merge root: superseded id merges chain end, running chain end refused naming it (2026-11-28 evidence: three 'is superseded by' refusals today) |
+| src/cli/commands/setup/tts-voices.test.ts | c | pins the pass-through contract with AIBroker setup: --tts-langs/--tts-voice-<lang> validation, aibrokerPlan flag order and --yes, and the questions surface (parallel package adds these flags to aibroker setup) |

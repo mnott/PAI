@@ -78,6 +78,10 @@ aibroker doctor     # every check green, or it says exactly what to fix
 | Cockpit port | `--router-port` | `router.port` (8790); a port that is in use is refused and its holder shown | 1024 to 65535 |
 | Who can reach the cockpit | `--router-bind` | `loopback` | `loopback`, `tailscale`, an IPv4 address (never 0.0.0.0) |
 | AIBroker | `--no-aibroker` | installed | |
+| Voice languages (AIBroker text-to-speech) | `--tts-langs` | `en` plus your system locale language when it is German, French or Polish | `en`, `de`, `fr`, `pl` (comma list; English always included) |
+| Voice per language | `--tts-voice-en`, `--tts-voice-de`, `--tts-voice-fr`, `--tts-voice-pl` | default voice of each language (`bm_fable`, `thorsten-high`, `ff_siwis`, `darkman-medium`) | the curated voices listed by `pai setup --questions`; full Piper names like `de_DE-kerstin-low` are accepted |
+
+These flags are passed through to `aibroker setup` (`--tts-langs …`, `--tts-voice-<lang> …`); with `--yes` AIBroker takes them non-interactively, otherwise it asks its own voice questions in the terminal. Current choices are read back from `~/.aibroker/tts.json` and shown as defaults on a re-run. Example: `pai setup --yes --tts-langs en,de --tts-voice-de kerstin-low`.
 
 The router answers land in `config.yaml` as `router.enabled`, `router.port` and `router.bind` (see [config](../config.md)). Beyond `loopback` the cockpit is reachable from other devices, behind the token in `~/.pai/router-cockpit.token`.
 

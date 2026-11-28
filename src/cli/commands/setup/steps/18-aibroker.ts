@@ -2,6 +2,7 @@
 
 import { spawnSync } from "node:child_process";
 import { c, line, section, setupOptions } from "../utils.js";
+import { TTS_LANGS, localeTtsLang, ttsDefaultVoice } from "../tts-voices.js";
 
 export type AibrokerStatus = "ok" | "installed" | "skipped" | "failed";
 
@@ -24,6 +25,15 @@ export const AIBROKER_PACKAGE = "aibroker@^0.62.4";
 /** `aibroker` is not on PATH: spawn error (null) or the shell's "not found". */
 const isMissing = (r: CmdResult): boolean => r.status === null || r.status === 127;
 
+/** Voice flags for `aibroker setup`, from setupOptions (only what the user gave). */
+export function ttsSetupArgs(): string[] {
+  const args: string[] = [];
+  if (setupOptions.ttsLangs) args.push("--tts-langs", setupOptions.ttsLangs);
+  for (const [lang, voice] of Object.entries(setupOptions.ttsVoices ?? {})) args.push(`--tts-voice-${lang}`, voice);
+  if (setupOptions.yes) args.push("--yes");
+  return args;
+}
+
 /** The commands the step runs when AIBroker is missing or unhealthy, in order. */
 export const AIBROKER_COMMANDS: ReadonlyArray<readonly [string, string[]]> = [
   ["npm", ["install", "-g", AIBROKER_PACKAGE]],
@@ -33,8 +43,9 @@ export const AIBROKER_COMMANDS: ReadonlyArray<readonly [string, string[]]> = [
 
 const show = ([cmd, args]: readonly [string, string[]]) => [cmd, ...args].join(" ");
 
+/** The plan as it would run now: `aibroker setup` carries the voice flags and --yes. */
 export function aibrokerPlan(): string[] {
-  return AIBROKER_COMMANDS.map(show);
+  return AIBROKER_COMMANDS.map(([cmd, args]) => show([cmd, cmd === "aibroker" && args[0] === "setup" ? [...args, ...ttsSetupArgs()] : args]));
 }
 
 export function stepAibroker(
@@ -52,6 +63,11 @@ export function stepAibroker(
     return "skipped";
   }
   if (opts.dryRun) {
+    line(`  Voice languages: ${setupOptions.ttsLangs ?? `defaults: English plus system locale language if German/French/Polish (${localeTtsLang() ?? "none"})`}`);
+    for (const lang of TTS_LANGS) {
+      const v = setupOptions.ttsVoices?.[lang];
+      line(`  Voice ${lang}: ${v ? `${v} (given)` : `${ttsDefaultVoice(lang)} (default)`}`);
+    }
     line("  Would run (if AIBroker is missing or `aibroker doctor` fails):");
     for (const p of aibrokerPlan()) line(`    ${p}`);
     return "skipped";
@@ -64,7 +80,7 @@ export function stepAibroker(
   }
 
   // Install only when the binary is missing; an unhealthy install just gets `setup` and `doctor` again.
-  const steps = isMissing(present) ? AIBROKER_COMMANDS : AIBROKER_COMMANDS.slice(1);
+  const steps = (isMissing(present) ? AIBROKER_COMMANDS : AIBROKER_COMMANDS.slice(1)).map(([cmd, args]) => [cmd, cmd === "aibroker" && args[0] === "setup" ? [...args, ...ttsSetupArgs()] : args] as readonly [string, string[]]);
   for (const step of steps) {
     const r = run(step[0], step[1]);
     if (r.status !== 0) {

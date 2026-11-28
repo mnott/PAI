@@ -76,6 +76,10 @@ export interface SetupOptions {
   dictationModel?: string;
   noAibroker?: boolean;
   dryRun?: boolean;
+  /** Voice languages for `aibroker setup` (comma list, English implied). */
+  ttsLangs?: string;
+  /** Voice per language (`--tts-voice-<lang>`), short names. */
+  ttsVoices?: Record<string, string>;
   /** yes/no components by key (see questions.ts): true/false forced, absent = ask / default. */
   answers: Record<string, boolean>;
 }
