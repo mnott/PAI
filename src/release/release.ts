@@ -9,11 +9,12 @@
  * effect goes through the injected `run` (git, npm, gh) and `syncMirrors`.
  */
 
-import { existsSync, mkdtempSync, readFileSync, copyFileSync, rmSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, copyFileSync, rmSync, readdirSync, realpathSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bumpVersion, detectGithubRepo, githubRepoOf, isGithubUrl, parseGithubRepo, remoteUrl, stableAssetName, versionedAssetName } from "./repo-facts.js";
+import { readPubspec, bumpPubspec, writePubspecVersion, changelogEntry, prependChangelog, hasChangelogSection, type PubspecFacts } from "./pubspec.js";
 import { deriveForge, syncMirrors as realSyncMirrors, formatMirror, type MirrorSyncResult } from "../builds/mirror-sync.js";
 
 export interface RunResult {
@@ -207,6 +208,26 @@ export function changelogSection(changelog: string, version: string): string | n
   return body || null;
 }
 
+/** Tag message body: "x.y.z (build)". */
+function tagMsg(v: string): string {
+  const [x, b] = v.split("+");
+  return b ? `${x} (${b})` : x;
+}
+
+/** The ordered plan for a pubspec (Flutter/Dart) repo: bump + changelog + commit + annotated tag + push. No pack, no GitHub Release. */
+export function planPubspecRelease(repo: string, ps: PubspecFacts, opts: { bump?: string; from?: Step; skip?: Step[]; version?: string } = {}): string[] {
+  const next = opts.version ?? bumpPubspec(ps.raw, opts.bump ?? "patch");
+  const plan = [
+    `check: clean tree, branch main`,
+    `bump: ${ps.raw} -> ${next} (pubspec.yaml version:)`,
+    `changelog: prepend "## ${next}" to CHANGELOG.md`,
+    `commit: git add -A; git commit -m "chore: release v${next}"`,
+    `tag: annotated v${next.split("+")[0]} — "${ps.name} ${tagMsg(next)}"`,
+    `push: git push origin main --tags`,
+  ];
+  return opts.from ? plan.slice(STEPS.indexOf(opts.from)) : plan;
+}
+
 /** The ordered plan for a repo: what `--dry-run` prints and what a run follows. */
 export function planRelease(repo: string, opts: { bump?: string; from?: Step; skip?: Step[]; version?: string } = {}): string[] {
   const pkg = readPkg(repo);
@@ -247,6 +268,105 @@ export function stateLine(s: ReleaseState): string {
   return `state: ${parts.join("; ")}`;
 }
 
+/** The pubspec (Flutter/Dart) release flow: bump + changelog + commit + annotated tag + push. */
+async function runPubspecRelease(opts: ReleaseOptions, deps: ReleaseDeps, print: (l: string) => void, state: ReleaseState, run: RunFn): Promise<ReleaseResult> {
+  const repo = opts.repo;
+  const ps = readPubspec(repo)!;
+  const fromIdx = opts.from ? STEPS.indexOf(opts.from) : 0;
+  const resume = fromIdx > STEPS.indexOf("tag");
+
+  /** The v* tag on HEAD, for steps after `tag`. */
+  const headTag = async (): Promise<string> => {
+    const r = await run("git", ["tag", "--points-at", "HEAD"], { cwd: repo });
+    const t = r.stdout.split("\n").map((x) => x.trim()).filter((x) => /^v\d/.test(x)).sort().pop();
+    if (r.code !== 0 || !t) throw new StepFailed(`--from ${opts.from}: HEAD has no v* tag; resume from a step up to tag, or check out the tagged commit`);
+    return t;
+  };
+
+  const sh = async (cmd: string, args: string[]): Promise<string> => {
+    const r = await run(cmd, args, { cwd: repo });
+    if (r.code !== 0) throw new StepFailed(`${[cmd, ...args].join(" ")} exited ${r.code}: ${tail(r.stderr || r.stdout)}`);
+    return r.stdout;
+  };
+
+  const pubspecFile = join(repo, "pubspec.yaml");
+  const changelogFile = join(repo, "CHANGELOG.md");
+
+  if (opts.dryRun) {
+    try {
+      const version = resume ? (await headTag()).slice(1) : undefined;
+      for (const l of planPubspecRelease(repo, ps, { bump: opts.bump, from: opts.from, skip: opts.skip, version })) print(`plan ${l}`);
+      return { ok: true, state, lines: [] };
+    } catch (e) {
+      print(`check: FAILED — ${(e as Error).message}`);
+      return { ok: false, failedStep: "check", message: (e as Error).message, state, lines: [] };
+    }
+  }
+
+  const at = (s: Step): boolean => STEPS.indexOf(s) >= fromIdx;
+  let step: Step = "check";
+  try {
+    if (!resume) {
+      const dirty = (await sh("git", ["status", "--porcelain"])).trim();
+      if (dirty) throw new StepFailed(`working tree is not clean (${dirty.split("\n").length} changed path(s)); commit or stash first`);
+      const branch = (await sh("git", ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+      if (branch !== "main") throw new StepFailed(`on branch "${branch}", releases are cut from main`);
+    }
+    const tag = resume ? await headTag() : `v${(fromIdx > STEPS.indexOf("bump") ? ps.raw : bumpPubspec(ps.raw, opts.bump ?? "patch")).split("+")[0]}`;
+    const version = tag.slice(1);
+    if (!resume && (await sh("git", ["tag", "--list", tag])).trim()) throw new StepFailed(`tag ${tag} already exists`);
+    state.version = version;
+    if (resume) {
+      Object.assign(state, { version, bumped: true, committed: true, tagged: true, pushed: fromIdx > STEPS.indexOf("push") });
+      print(`check: resuming from ${opts.from} on ${tag}`);
+    } else print(`check: ok (main, clean; pubspec project "${ps.name}")`);
+
+    if (at("bump")) {
+      step = "bump";
+      const next = bumpPubspec(ps.raw, opts.bump ?? "patch");
+      state.version = next;
+      writeFileSync(pubspecFile, writePubspecVersion(readFileSync(pubspecFile, "utf8"), next));
+      state.bumped = true;
+      print(`bump: ${ps.raw} -> ${next}`);
+    }
+
+    if (at("commit")) {
+      step = "commit";
+      const body = `Release ${version}`;
+      const rawVersion = state.version ?? version;
+      if (existsSync(changelogFile)) {
+        const cl = readFileSync(changelogFile, "utf8");
+        if (!hasChangelogSection(cl, rawVersion)) writeFileSync(changelogFile, prependChangelog(cl, changelogEntry(rawVersion, body)));
+      }
+      await sh("git", ["add", "-A"]);
+      await sh("git", ["commit", "-m", `chore: release v${rawVersion}`]);
+      state.committed = true;
+      print(`commit: chore: release v${rawVersion}`);
+    }
+
+    if (at("tag")) {
+      step = "tag";
+      await sh("git", ["tag", "-a", tag, "-m", `${ps.name} ${tagMsg(state.version ?? version)}`]);
+      state.tagged = true;
+      print(`tag: ${tag} (annotated)`);
+    }
+
+    if (at("push")) {
+      step = "push";
+      await sh("git", ["push", "origin", "main", "--tags"]);
+      state.pushed = true;
+      print("push: origin main + tags");
+    }
+
+    return { ok: true, state, lines: [] };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    print(`${step}: FAILED — ${message}`);
+    print(stateLine(state));
+    return { ok: false, failedStep: step, message, state, lines: [] };
+  }
+}
+
 export async function runRelease(opts: ReleaseOptions, deps: ReleaseDeps = {}): Promise<ReleaseResult> {
   const run = deps.run ?? realRun;
   const lines: string[] = [];
@@ -257,11 +377,20 @@ export async function runRelease(opts: ReleaseOptions, deps: ReleaseDeps = {}): 
   const state: ReleaseState = { bumped: false, committed: false, tagged: false, pushed: false, mirrored: false, released: false };
   const repo = opts.repo;
 
+  // A pubspec.yaml project (Flutter/Dart) has its own flow: bump + changelog +
+  // commit + annotated tag + push. No npm pack, no GitHub Release, no mirror.
+  const ps = existsSync(join(repo, "package.json")) ? null : readPubspec(repo);
+  if (ps) {
+    return runPubspecRelease(opts, deps, print, state, run);
+  }
+
   let pkg: Pkg;
   try {
     pkg = readPkg(repo);
   } catch (e) {
-    return { ok: false, failedStep: "check", message: (e as Error).message, state, lines: [`check: FAILED — ${(e as Error).message}`] };
+    const message = `no package.json and no pubspec.yaml in ${repo}: unsupported project type`;
+    print(`check: FAILED — ${message}`);
+    return { ok: false, failedStep: "check", message, state, lines: [] };
   }
 
   const fromIdx = opts.from ? STEPS.indexOf(opts.from) : 0;

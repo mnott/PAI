@@ -102,3 +102,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | apps/menubar/Tests/PAIMenuBarTests/SpeakerTests.swift | c | pins speaker-label turn parsing, max-overlap assignment and merge for dictation (PAI#33) |
 | src/daemon-mcp/skill.test.ts | c | external contract: pai MCP server ships skills/PAI/SKILL.md as resource skill://pai/SKILL.md and prompt pai-skill over real stdio; short instructions name both (harness-agnostic skill delivery) |
 | src/workers/hang-probe-classify.test.ts | a | regression: ps|grep "vitest" line was wrapped in test-run and waited for the test slot |
+| src/release/pubspec.test.ts | a | pubspec (Flutter) release flow: silent exit 1 on repos without package.json is a real product bug; this test pins the reason message and the bump+changelog+annotated-tag flow (1.1.24+42 -> 1.1.25+43) |
