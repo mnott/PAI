@@ -14,7 +14,7 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { bumpVersion, detectGithubRepo, githubRepoOf, isGithubUrl, parseGithubRepo, remoteUrl, stableAssetName, versionedAssetName } from "./repo-facts.js";
-import { readPubspec, bumpPubspec, writePubspecVersion, changelogEntry, prependChangelog, type PubspecFacts } from "./pubspec.js";
+import { readPubspec, bumpPubspec, writePubspecVersion, changelogEntry, prependChangelog, hasChangelogSection, type PubspecFacts } from "./pubspec.js";
 import { deriveForge, syncMirrors as realSyncMirrors, formatMirror, type MirrorSyncResult } from "../builds/mirror-sync.js";
 
 export interface RunResult {
@@ -335,7 +335,8 @@ async function runPubspecRelease(opts: ReleaseOptions, deps: ReleaseDeps, print:
       const body = `Release ${version}`;
       const rawVersion = state.version ?? version;
       if (existsSync(changelogFile)) {
-        writeFileSync(changelogFile, prependChangelog(readFileSync(changelogFile, "utf8"), changelogEntry(rawVersion, body)));
+        const cl = readFileSync(changelogFile, "utf8");
+        if (!hasChangelogSection(cl, rawVersion)) writeFileSync(changelogFile, prependChangelog(cl, changelogEntry(rawVersion, body)));
       }
       await sh("git", ["add", "-A"]);
       await sh("git", ["commit", "-m", `chore: release v${rawVersion}`]);

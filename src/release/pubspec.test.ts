@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { runRelease, type RunResult } from "./release.js";
-import { bumpPubspec, changelogEntry, parsePubspecVersion, prependChangelog, readPubspec, writePubspecVersion } from "./pubspec.js";
+import { hasChangelogSection, bumpPubspec, changelogEntry, parsePubspecVersion, prependChangelog, readPubspec, writePubspecVersion } from "./pubspec.js";
 
 function git(repo: string, ...args: string[]): void {
   execFileSync("git", args, { cwd: repo, stdio: "ignore" });
@@ -99,6 +99,33 @@ describe("pubspec release", () => {
     expect(res.ok).toBe(true);
     expect(lines.some((l) => l.includes("npm version"))).toBe(true);
     rmSync(repo, { recursive: true, force: true });
+  });
+
+  it("an existing changelog section for the version is kept, no generic entry added", async () => {
+    const repo = makeRepo({ pubspec: true });
+    writeFileSync(join(repo, "CHANGELOG.md"), "# Changelog\n\n## 1.1.25 (43) — hand written\n\n## 1.1.24 (42) — old entry\n");
+    git(repo, "commit", "-qam", "notes");
+    const bare = mkdtempSync(join(tmpdir(), "pai-release-bare-"));
+    git(bare, "init", "-q", "--bare");
+    git(repo, "remote", "add", "origin", bare);
+    const res = await runRelease({ repo }, { out: () => {} });
+    expect(res.ok).toBe(true);
+    const cl = readFileSync(join(repo, "CHANGELOG.md"), "utf8");
+    expect(cl).toContain("hand written");
+    expect(cl).not.toContain("Release 1.1.25");
+    expect(cl.match(/^## 1\.1\.25/gm)?.length).toBe(1);
+    expect(hasChangelogSection("## 1.1.25+43\n", "1.1.25+43")).toBe(true);
+    expect(hasChangelogSection("## 1.1.250 (43)\n", "1.1.25+43")).toBe(false);
+    rmSync(repo, { recursive: true, force: true });
+  });
+
+  it("neither package.json nor pubspec.yaml: reason reaches deps.out", async () => {
+    const dir = mkdtempSync(join(process.cwd(), ".pai-scratch-rel-"));
+    const lines: string[] = [];
+    const res = await runRelease({ repo: dir }, { out: (l) => lines.push(l) });
+    expect(res.ok).toBe(false);
+    expect(lines.join("\n")).toContain("unsupported project type");
+    rmSync(dir, { recursive: true, force: true });
   });
 
   it("pubspec helpers", () => {

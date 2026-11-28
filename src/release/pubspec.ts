@@ -73,3 +73,11 @@ export function prependChangelog(changelog: string, entry: string): string {
   if (lines[0]?.startsWith("# ")) return [lines[0], "", entry, ...lines.slice(1)].join("\n");
   return `# Changelog\n\n${entry}\n\n${changelog}`;
 }
+
+/** True when the changelog already has a heading for this version: "## x.y.z (build)", "## x.y.z+build" or "## x.y.z". */
+export function hasChangelogSection(changelog: string, rawVersion: string): boolean {
+  const [x, b] = rawVersion.split("+");
+  const esc = (t: string): string => t.replace(/[.+]/g, "\\$&");
+  const alt = b !== undefined ? `(?:\\s*\\(${esc(b)}\\)|\\+${esc(b)})` : "";
+  return new RegExp(`^##\\s+v?${esc(x)}${alt}(?![\\w.+])`, "m").test(changelog);
+}
