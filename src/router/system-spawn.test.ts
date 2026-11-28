@@ -395,7 +395,7 @@ describe("cockpit page script", () => {
     // the row (first tr) carries the pause button only in the hidden actions cell; the detail carries the spaced buttons and the instance
     expect(t).toContain('class="wq-da"');
     expect(t).toContain("instance: signal-2#2");
-    expect(t).toContain("· signal-2#2</div>");
+    expect(t).toContain(">signal-2b</span>"); // narrow: the instance rides on the model chip, not the grey line
     const css = readFileSync("src/router/cockpit-page/css.ts", "utf8");
     expect(css).toContain("table.wq td.wq-ac{display:none}}");
     // pause asks a second tap on a phone
