@@ -22,11 +22,18 @@ import {
   type TriggerEventRecord,
 } from "./triggers.js";
 
+import { mkdtempSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const DIR = mkdtempSync(join(tmpdir(), "trig-"));
+mkdirSync(join(DIR, ".git"));
+
 const rule = (over: Partial<TriggerRule> = {}): TriggerRule => ({
   id: "ci-fix",
   source: "pr-watch",
   event: "ci_failed",
-  action: { prompt: "fix the failing check", repo: "/repo/app", class: "implement", local: true },
+  action: { prompt: "fix the failing check", repo: "o/app", dir: DIR, class: "implement", local: true },
   ...over,
 });
 
@@ -50,9 +57,14 @@ describe("trigger rule validation", () => {
   });
 
   it("requires exactly one of prompt/spec and a repo", () => {
-    expect(() => assertTriggerRules([{ ...rule(), action: { repo: "/r", class: "implement" } }])).toThrow(/exactly one of prompt or spec/);
-    expect(() => assertTriggerRules([{ ...rule(), action: { prompt: "a", spec: "b", repo: "/r", class: "implement" } }])).toThrow(/exactly one of prompt or spec/);
-    expect(() => assertTriggerRules([{ ...rule(), action: { prompt: "a", repo: "", class: "implement" } }])).toThrow(/repo is required/);
+    expect(() => assertTriggerRules([{ ...rule(), action: { repo: "o/r", dir: DIR, class: "implement" } }])).toThrow(/exactly one of prompt or spec/);
+    expect(() => assertTriggerRules([{ ...rule(), action: { prompt: "a", spec: "b", repo: "o/r", dir: DIR, class: "implement" } }])).toThrow(/exactly one of prompt or spec/);
+    expect(() => assertTriggerRules([{ ...rule(), action: { prompt: "a", repo: "", dir: DIR, class: "implement" } }])).toThrow(/repo is required/);
+  });
+
+  it("rejects a missing or non-git dir at load", () => {
+    expect(() => assertTriggerRules([rule({ action: { prompt: "a", repo: "o/r", dir: "/nonexistent/x", class: "implement" } })])).toThrow(/does not exist or is not a git repo/);
+    expect(() => assertTriggerRules([rule({ action: { prompt: "a", repo: "o/r", class: "implement" } as never })])).toThrow(/action.dir is required/);
   });
 
   it("parseTriggerRules loads from config shape and rejects duplicates", () => {
@@ -73,7 +85,7 @@ describe("trigger rule validation", () => {
 
   it("workerArgs builds a local pai worker run", () => {
     expect(workerArgs(rule())).toEqual(["worker", "run", "--class", "implement", "--local", "-p", "fix the failing check"]);
-    expect(workerArgs(rule({ action: { spec: "/specs/x.md", repo: "/r", class: "orchestrate" } }))).toContain("--spec");
+    expect(workerArgs(rule({ action: { spec: "/specs/x.md", repo: "o/r", dir: DIR, class: "orchestrate" } }))).toContain("--spec");
   });
 });
 
@@ -106,6 +118,12 @@ describe("firing (sqlite store)", () => {
     const r3 = await fireTrigger(store, rule(), ev({ eventId: "e3" }), { launch, isRunning: () => false });
     expect(r3.outcome).toBe("fired");
     expect(launches).toBe(2);
+  });
+
+  it("passes the rule dir as cwd to the launcher", async () => {
+    let seen: string | undefined;
+    await fireTrigger(store, rule(), ev({ eventId: "cwd1" }), { launch: async (_a, cwd) => { seen = cwd; return { ok: true }; } });
+    expect(seen).toBe(DIR);
   });
 
   it("filter mismatch does not fire", async () => {

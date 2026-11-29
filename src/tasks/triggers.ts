@@ -25,6 +25,8 @@
  * the two-implementation pattern of src/workers/pr-watch-store.ts.
  */
 
+import { existsSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import type { Database } from "better-sqlite3";
 import type { Pool } from "pg";
 
@@ -55,8 +57,10 @@ export interface TriggerAction {
   prompt?: string;
   /** Path to a spec file passed to the worker run instead of a prompt. */
   spec?: string;
-  /** Repo root the worker runs in (absolute path). */
+  /** Forge repo `owner/repo` that is polled for events. */
   repo: string;
+  /** Absolute path of the local checkout the worker runs in (its cwd). Must exist and be a git repo. */
+  dir: string;
   /** Worker class, as `pai worker run --class`. */
   class: "implement" | "orchestrate";
   /** Run locally (default true); reserved for future remote placement. */
@@ -101,6 +105,13 @@ export function assertFilters(rule: TriggerRule): void {
   }
 }
 
+/** action.dir must be an absolute path to an existing git checkout. */
+function assertDir(rule: TriggerRule): void {
+  const dir = rule.action.dir;
+  if (typeof dir !== "string" || !isAbsolute(dir)) throw new Error(`trigger "${rule.id}": action.dir is required and must be an absolute path`);
+  if (!existsSync(dir) || !existsSync(join(dir, ".git"))) throw new Error(`trigger "${rule.id}": action.dir "${dir}" does not exist or is not a git repo`);
+}
+
 /** Validate a whole rule list; throws on the first invalid rule. */
 export function assertTriggerRules(rules: TriggerRule[]): void {
   for (const rule of rules) {
@@ -111,6 +122,7 @@ export function assertTriggerRules(rules: TriggerRule[]): void {
     const hasSpec = typeof rule.action?.spec === "string" && rule.action.spec.length > 0;
     if (hasPrompt === hasSpec) throw new Error(`trigger "${rule.id}": action needs exactly one of prompt or spec`);
     if (!rule.action?.repo) throw new Error(`trigger "${rule.id}": action.repo is required`);
+    assertDir(rule);
     if (rule.action.class !== "implement" && rule.action.class !== "orchestrate") {
       throw new Error(`trigger "${rule.id}": action.class must be implement or orchestrate`);
     }
@@ -266,7 +278,7 @@ export class PostgresTriggerStore implements TriggerStore {
 // ---------------------------------------------------------------------------
 
 /** Spawn a worker run for a rule's action. Injectable so tests never spawn. */
-export type WorkerLauncher = (args: string[]) => Promise<{ ok: boolean; workerId?: string; error?: string }>;
+export type WorkerLauncher = (args: string[], cwd: string) => Promise<{ ok: boolean; workerId?: string; error?: string }>;
 
 /** `pai worker run` argv for a rule's action. */
 export function workerArgs(rule: TriggerRule): string[] {
@@ -314,7 +326,7 @@ export async function fireTrigger(
   if (!claimed) return { ruleId: rule.id, eventId, outcome: "duplicate" };
 
   const launch = opts.launch ?? (async () => ({ ok: false, error: "no launcher configured" }));
-  const res = await launch(workerArgs(rule));
+  const res = await launch(workerArgs(rule), rule.action.dir);
   if (!res.ok) {
     // Record the failure so it is visible; the event stays consumed.
     return { ruleId: rule.id, eventId, outcome: "failed", error: res.error ?? "launch failed" };

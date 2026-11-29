@@ -149,7 +149,7 @@ const taskSubcommands: CommandDef[] = [
   {
     name: "triggers",
     summary: "List event-trigger rules and their last fires",
-    description: "List event-trigger rules and their last fires.\n\nRules come from tasks.triggers in config.yaml; a rule starts a worker run when a PR, CI or issue event matches",
+    description: "List event-trigger rules and their last fires.\n\nRules come from tasks.triggers in config.yaml (action.repo is the forge owner/repo polled; action.dir is the absolute local git checkout the worker runs in); a rule starts a worker run when a PR, CI or issue event matches",
     args: [],
     options: [],
     examples: ["pai tasks triggers"],

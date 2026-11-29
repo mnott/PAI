@@ -35,9 +35,9 @@ export async function triggerStore(): Promise<TriggerStore> {
 }
 
 /** Launch a worker run detached; resolves once the process is spawned. */
-async function launchWorker(args: string[]): Promise<{ ok: boolean; error?: string }> {
+async function launchWorker(args: string[], cwd: string): Promise<{ ok: boolean; error?: string }> {
   return await new Promise((resolve) => {
-    const child = spawn("pai", args, { cwd: process.cwd(), stdio: "ignore", detached: true });
+    const child = spawn("pai", args, { cwd, stdio: "ignore", detached: true });
     child.on("error", (e) => resolve({ ok: false, error: e.message }));
     child.unref();
     resolve({ ok: true });
@@ -46,7 +46,7 @@ async function launchWorker(args: string[]): Promise<{ ok: boolean; error?: stri
 
 /** One pass: collect events from both sources, fire matching rules. Returns fired count. */
 export async function runEventTriggerPass(
-  deps: { prProvider?: PrProvider; lister?: ForgeLister; launch?: (args: string[]) => Promise<{ ok: boolean; error?: string }> } = {},
+  deps: { prProvider?: PrProvider; lister?: ForgeLister; launch?: (args: string[], cwd: string) => Promise<{ ok: boolean; error?: string }> } = {},
   now = Date.now(),
 ): Promise<number> {
   if (!eventTriggerTickDue(now)) return 0;
@@ -81,7 +81,7 @@ export async function runEventTriggerPass(
 
   // Forge listing events (issue_opened / pr_opened / labeled).
   if (deps.lister) {
-    const repos = new Set(rules.map((r) => r.action.repo.split("/").slice(-2).join("/") ?? "").filter(Boolean));
+    const repos = new Set(rules.map((r) => r.action.repo).filter(Boolean));
     for (const repo of repos) {
       try {
         const items = await deps.lister.list(repo);
