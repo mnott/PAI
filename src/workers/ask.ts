@@ -109,7 +109,7 @@ export async function askFromInside(
   logDir: string,
   env: NodeJS.ProcessEnv,
   question: string,
-  deps: { say?: (id: string, text: string) => Promise<string>; now?: Date } = {},
+  deps: { say?: (id: string, text: string) => Promise<string>; send?: AskSend; now?: Date } = {},
 ): Promise<{ record: AskRecord; to: string | null; marker: string }> {
   const mine = currentWorkerId(env, logDir);
   if (!mine) throw new Error('not inside a worker — ask is sent by workers (PAI_WORKER_ID unset). Use: pai worker answer <id> "<text>" to answer one');
@@ -129,6 +129,16 @@ export async function askFromInside(
     const h: Handoff = { from: mine, to: parent, kind: "question", text: `ask: ${escapeOneLine(text)}` };
     await deliverHandoff(logDir, h, deps.say ? { say: deps.say } : {}, deps.now ?? new Date());
     to = parent;
+  } else if (sessionTarget(st)) {
+    // parentless = started by a session: its mailbox is the parent
+    const target = sessionTarget(st)!;
+    try {
+      const r = await (deps.send ?? defaultSend)(target, sessionAskText({ ...st, id: mine }, text, false));
+      if (r.ok) to = target;
+      else appendLedger(ledgerPath(logDir), "ASK-SEND-FAILED", { worker: mine, session: target, error: String(r.error ?? "unknown").slice(0, 120) }, deps.now ?? new Date());
+    } catch (e) {
+      appendLedger(ledgerPath(logDir), "ASK-SEND-FAILED", { worker: mine, session: target, error: String((e as Error).message).slice(0, 120) }, deps.now ?? new Date());
+    }
   } else {
     appendLedger(ledgerPath(logDir), "ASK-ORPHAN", { worker: mine, question: text.slice(0, 120) }, deps.now ?? new Date());
   }
@@ -198,7 +208,7 @@ export function askTimeoutMinutes(): number {
  * with a grandparent — append it to the grandparent's inbox and stamp
  * `escalatedAt`. One level, once. Returns the escalated ids.
  */
-export function escalateIfDue(logDir: string, now: Date = new Date(), timeoutMs?: number): string[] {
+export async function escalateIfDue(logDir: string, now: Date = new Date(), timeoutMs?: number, send: AskSend = defaultSend): Promise<string[]> {
   const limit = timeoutMs ?? askTimeoutMinutes() * 60_000;
   const out: string[] = [];
   for (const s of loadStatusesSafe(logDir)) {
@@ -211,15 +221,44 @@ export function escalateIfDue(logDir: string, now: Date = new Date(), timeoutMs?
     const parent = parentId ? loadStatus(logDir, parentId) : null;
     const grandId = parent && typeof parent.parent === "string" && parent.parent ? parent.parent : null;
     const grand = grandId ? loadStatus(logDir, grandId) : null;
-    if (!grand) continue;
-    appendHandoff(logDir, { from: s.id, to: grandId!, kind: "question", text: `ask (escalated): ${escapeOneLine(q.question)}` }, now);
+    // no grandparent worker: the parent's own owning session is one level up
+    const sess = grand ? null : sessionTarget(parent);
+    if (!grand && !sess) continue;
+    if (grand) {
+      appendHandoff(logDir, { from: s.id, to: grandId!, kind: "question", text: `ask (escalated): ${escapeOneLine(q.question)}` }, now);
+    } else {
+      try {
+        const r = await send(sess!, sessionAskText(s, q.question, true));
+        if (!r.ok) continue; // retry on the next pass
+      } catch {
+        continue;
+      }
+    }
     const recs = readAsks(logDir, s.id);
     for (const r of recs) if (r.id === q.id) r.escalatedAt = nowStamp(now);
     writeAsks(logDir, s.id, recs);
-    appendLedger(ledgerPath(logDir), "ASK-ESCALATED", { worker: s.id, to: grandId, question: q.question.slice(0, 120) }, now);
+    appendLedger(ledgerPath(logDir), "ASK-ESCALATED", { worker: s.id, to: grandId ?? sess, question: q.question.slice(0, 120) }, now);
     out.push(s.id);
   }
   return out;
+}
+
+/** Session mailbox deposit; defaults to AIBroker send_to_session (mailboxOnly, noReply) like pr-watch. Tests inject a fake. */
+export type AskSend = (session: string, text: string) => Promise<{ ok: boolean; error?: string }>;
+
+const defaultSend: AskSend = async (session, text) => {
+  const { sendToSession } = await import("../cli/lib/aibroker-client.js");
+  return sendToSession(session, text, undefined, { mailboxOnly: true, noReply: true });
+};
+
+/** The mailbox target of the session that started a worker (name, else iTerm id), or null. */
+function sessionTarget(s: WorkerStatus | null | undefined): string | null {
+  return s?.session?.name || s?.session?.id || null;
+}
+
+/** The text a session mailbox receives: worker, label, question and the exact answer command. */
+export function sessionAskText(s: WorkerStatus, question: string, escalated: boolean): string {
+  return `Worker ${s.id} (${s.label || "-"}) ${escalated ? "has an unanswered question (escalated)" : "asks"}: ${escapeOneLine(question)}\nAnswer with: pai worker answer ${s.id} "<text>"`;
 }
 
 /** loadStatuses that never throws on a missing log dir. */

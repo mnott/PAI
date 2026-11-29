@@ -164,15 +164,15 @@ describe("escalateIfDue", () => {
     await ask(dir, "fresh", "q of fresh", T0);
 
     // before the timeout: nothing
-    expect(escalateIfDue(dir, new Date("2026-11-29T00:19:59Z"), 20 * 60_000)).toEqual([]);
+    expect(await escalateIfDue(dir, new Date("2026-11-29T00:19:59Z"), 20 * 60_000)).toEqual([]);
     // after: c escalates to gp (its grandparent)
-    const ids = escalateIfDue(dir, new Date("2026-11-29T00:20:01Z"), 20 * 60_000);
+    const ids = await escalateIfDue(dir, new Date("2026-11-29T00:20:01Z"), 20 * 60_000);
     expect(ids).toEqual(["c"]);
     const inbox = readInbox(dir, "gp");
     expect(inbox.some((h) => h.kind === "question" && h.from === "c" && h.text.startsWith("ask (escalated):"))).toBe(true);
     expect(openAsk(dir, "c")?.escalatedAt).toBeDefined();
     // a second pass does not escalate again
-    expect(escalateIfDue(dir, new Date("2026-11-29T01:00:00Z"), 20 * 60_000)).toEqual([]);
+    expect(await escalateIfDue(dir, new Date("2026-11-29T01:00:00Z"), 20 * 60_000)).toEqual([]);
     // fresh has no grandparent — never escalates
     expect(openAsk(dir, "fresh")?.escalatedAt).toBeUndefined();
   });
@@ -184,7 +184,7 @@ describe("escalateIfDue", () => {
     makeWorker(dir, "c", { parent: "p" });
     await ask(dir, "c", "q of c", T0);
     await answerWorker(dir, "c", "done", new Date(), async () => "n");
-    expect(escalateIfDue(dir, new Date("2026-11-29T05:00:00Z"), 20 * 60_000)).toEqual([]);
+    expect(await escalateIfDue(dir, new Date("2026-11-29T05:00:00Z"), 20 * 60_000)).toEqual([]);
   });
 });
 
@@ -201,5 +201,38 @@ describe("ps line", () => {
     expect(text).toContain(`asking: ${q.slice(0, 60)}`);
     expect(text).not.toContain(`asking: ${q.slice(0, 61)}`);
     expect(text).not.toContain("failed");
+  });
+});
+
+describe("session mailbox delivery", () => {
+  it("a parentless worker's question goes to its owning session's mailbox", async () => {
+    const dir = logDir();
+    makeWorker(dir, "top", { label: "fix-bug", session: { id: "iterm-uuid", name: "sess-a" } });
+    const sent: { session: string; text: string }[] = [];
+    const send = async (session: string, text: string) => (sent.push({ session, text }), { ok: true });
+    const res = await askFromInside(dir, { PAI_WORKER_ID: "top" }, "Which port?", { now: T0, send });
+    expect(res.to).toBe("sess-a");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].session).toBe("sess-a");
+    expect(sent[0].text).toContain("top");
+    expect(sent[0].text).toContain("fix-bug");
+    expect(sent[0].text).toContain("Which port?");
+    expect(sent[0].text).toContain('pai worker answer top "<text>"');
+  });
+
+  it("an L2 under a session-owned L1 escalates to that session once", async () => {
+    const dir = logDir();
+    makeWorker(dir, "l1", { session: { id: "iterm-uuid", name: "sess-a" } });
+    makeWorker(dir, "l2", { parent: "l1", label: "sub" });
+    await ask(dir, "l2", "q of l2", T0);
+    const sent: { session: string; text: string }[] = [];
+    const send = async (session: string, text: string) => (sent.push({ session, text }), { ok: true });
+    expect(await escalateIfDue(dir, new Date("2026-11-29T00:19:00Z"), 20 * 60_000, send)).toEqual([]);
+    expect(await escalateIfDue(dir, new Date("2026-11-29T00:21:00Z"), 20 * 60_000, send)).toEqual(["l2"]);
+    expect(await escalateIfDue(dir, new Date("2026-11-29T02:00:00Z"), 20 * 60_000, send)).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].session).toBe("sess-a");
+    expect(sent[0].text).toContain("escalated");
+    expect(sent[0].text).toContain('pai worker answer l2 "<text>"');
   });
 });

@@ -841,7 +841,7 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
 
   // unanswered worker questions (pai worker ask) escalate one level up after workers.ask.timeoutMinutes, once (ask.ts)
   try {
-    escalateIfDue(logDir, now);
+    await escalateIfDue(logDir, now);
   } catch {
     // a damaged ask record never stops the supervision pass
   }
