@@ -86,7 +86,7 @@ public struct SystemResponse: Codable {
 }
 
 public struct QueueResponse: Codable {
-    public struct Row: Codable {
+    public struct Row: Codable, Identifiable {
         public var slot: String?
         public var kind: String?
         public var id: String?
@@ -105,6 +105,10 @@ public struct QueueResponse: Codable {
         public var topic: String?
         public var level: Int?
         public var local: Bool?
+
+        /// Identifiable for SwiftUI Table: the router's id when present, else a
+        /// stable synthetic key from task/slot so rows never collide.
+        public var identifiableID: String { id ?? "row-\(task ?? "")-\(slot ?? "")" }
 
         enum CodingKeys: String, CodingKey {
             case slot, kind, id, state, stateText, priority, session, model, instance
@@ -133,6 +137,21 @@ public struct QueueResponse: Codable {
             topic = try? c.decodeIfPresent(String.self, forKey: .topic)
             level = try? c.decodeIfPresent(Int.self, forKey: .level)
             local = try? c.decodeIfPresent(Bool.self, forKey: .local)
+        }
+
+        /// Memberwise init for tests and callers that build rows directly.
+        public init(slot: String? = nil, kind: String? = nil, id: String? = nil, state: String? = nil,
+                    stateText: String? = nil, priority: String? = nil, session: String? = nil,
+                    model: String? = nil, instance: String? = nil, task: String? = nil,
+                    activity: String? = nil, now: String? = nil, seconds: Double? = nil,
+                    summary: String? = nil, actions: [String]? = nil, topic: String? = nil,
+                    level: Int? = nil, local: Bool? = nil) {
+            self.slot = slot; self.kind = kind; self.id = id; self.state = state
+            self.stateText = stateText; self.priority = priority; self.session = session
+            self.model = model; self.instance = instance; self.task = task
+            self.activity = activity; self.now = now; self.seconds = seconds
+            self.summary = summary; self.actions = actions; self.topic = topic
+            self.level = level; self.local = local
         }
     }
     public struct Inst: Codable {

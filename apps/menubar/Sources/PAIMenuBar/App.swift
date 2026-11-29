@@ -68,12 +68,15 @@ struct SettingsView: View {
     }
 }
 
-/// Drives refresh cadence (1 s while the popover is open, 15 s while closed)
-/// and the menu bar title.
+/// Drives refresh cadence (1 s while the popover or the main window is open,
+/// 15 s while neither is) and the menu bar title.
 @MainActor
 final class Poller: ObservableObject {
     @Published var title = "PAI"
+    /// Popover open.
     @Published var visible = false
+    /// Main window open (drives fast polling too).
+    @Published var mainWindowOpen = false
     private var started = false
 
     func start() {
@@ -90,9 +93,9 @@ final class Poller: ObservableObject {
                 case .transcribing: title = "… " + title
                 default: break
                 }
-                // 1 s while the popover is open, 15 s while closed; sliced so open/close takes effect at once
+                // 1 s while the popover or main window is open, 15 s otherwise; sliced so open/close takes effect at once
                 let began = Date()
-                while Date().timeIntervalSince(began) < (visible ? Store.openInterval : Store.closedInterval) {
+                while Date().timeIntervalSince(began) < ((visible || mainWindowOpen) ? Store.openInterval : Store.closedInterval) {
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
             }
@@ -100,11 +103,40 @@ final class Poller: ObservableObject {
     }
 }
 
+/// Renders a SwiftUI view offscreen to a PNG (no window, no screen capture).
+/// WKWebView content is blank in this mode — live proof uses --show-main.
+@MainActor
+func renderSnapshot<V: View>(_ view: V, size: CGSize, to url: URL) -> Bool {
+    let host = NSHostingView(rootView: AnyView(view))
+    host.frame = CGRect(origin: .zero, size: size)
+    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
+    host.cacheDisplay(in: host.bounds, to: rep)
+    guard let data = rep.representation(using: .png, properties: [:]) else { return false }
+    do { try data.write(to: url); return true } catch { return false }
+}
+
+/// Debug hook: `--snapshot <path>` renders the main window content offscreen and exits.
+func maybeSnapshotAndExit() {
+    guard let idx = CommandLine.arguments.firstIndex(of: "--snapshot") else { return }
+    guard idx + 1 < CommandLine.arguments.count else { exit(2) }
+    let path = CommandLine.arguments[idx + 1]
+    let ok = DispatchQueue.main.sync { renderSnapshot(MainRootView(store: Store.shared, endpoints: EndpointManager.shared), size: CGSize(width: 1000, height: 700), to: URL(fileURLWithPath: path)) }
+    exit(ok ? 0 : 1)
+}
+
 @main
 struct PAIApp: App {
     @StateObject private var poller = Poller()
 
-    init() { LoginItem.registerOnFirstRun() }
+    init() {
+        LoginItem.registerOnFirstRun()
+        maybeSnapshotAndExit()
+        // Headless proof hooks: open the main window at startup (--show-main or PAI_SHOW_MAIN=1).
+        let wantsMain = CommandLine.arguments.contains("--show-main") || ProcessInfo.processInfo.environment["PAI_SHOW_MAIN"] == "1"
+        if wantsMain {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { openMainWindow() }
+        }
+    }
 
     var body: some Scene {
         MenuBarExtra {
@@ -115,7 +147,7 @@ struct PAIApp: App {
             PopoverRoot(store: Store.shared, endpoints: EndpointManager.shared, visible: $poller.visible)
         } label: {
             Image(nsImage: makeMenuBarIcon())
-            Text(poller.title).task { poller.start(); DictationController.shared.start(); MainWindowController.shared.show() }
+            Text(poller.title).task { poller.start(); DictationController.shared.start(); MainWindowController.onVisibilityChange = { [poller] open in poller.mainWindowOpen = open } }
         }
         .menuBarExtraStyle(.window)
     }
