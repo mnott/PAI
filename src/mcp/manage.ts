@@ -159,11 +159,10 @@ function entriesFrom(raw: unknown, scope: string): McpEntry[] {
     if (typeof cfg !== "object" || cfg === null) continue;
     const c = cfg as Record<string, unknown>;
     let transport: Transport = "unknown";
-    if (typeof c.url === "string") {
-      transport = /sse/i.test(c.url) ? "sse" : "http";
-    } else if (typeof c.command === "string") {
-      transport = "stdio";
-    }
+    if (c.type === "sse") transport = "sse";
+    else if (c.type === "http" || c.type === "streamableHttp") transport = "http";
+    else if (typeof c.url === "string") transport = /sse/i.test(c.url) ? "sse" : "http";
+    else if (typeof c.command === "string") transport = "stdio";
     out.push({
       name,
       scope,
@@ -273,7 +272,7 @@ export function probe(entry: McpEntry, deps: ManageDeps, timeoutMs = 10000): Pro
     }
 
     const timer = setTimeout(() => {
-      finish("error", firstLine(stderrLines) ?? `no initialize answer within ${Math.round(timeoutMs / 1000)}s`);
+      finish("error", firstLine(stderrLines) ?? `no initialize answer within ${Math.max(1, Math.round(timeoutMs / 1000))}s`);
     }, timeoutMs);
 
     child.on("spawn", () => {
@@ -431,7 +430,7 @@ export function applyFix(step: FixStep, deps: ManageDeps): { ok: boolean; output
 // ---------------------------------------------------------------------------
 
 /** Server name inside a tool name may itself contain underscores; split on the first `__` after `mcp__`. */
-const TOOL_RE = /"name"\s*:\s*"mcp__(.+?)__[^"_][^"]*"/g;
+const TOOL_RE = /"name"\s*:\s*"mcp__(.+?)__[A-Za-z0-9][^"]*"/g;
 
 function dayString(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
@@ -458,8 +457,9 @@ export function usage(deps: ManageDeps, days = 30, entries?: McpEntry[]): UsageR
       let text: string;
       try {
         text = deps.read(path);
-      } catch {
-        continue;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") continue; // removed between listing and reading
+        throw e;
       }
 
       for (const line of text.split("\n")) {
