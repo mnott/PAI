@@ -18,10 +18,11 @@
  */
 
 import type { WorkersTreeConfig } from "./config.js";
+import { shortText } from "./args.js";
+import { appendLedger } from "./ledger.js";
 import { RERUN_OF_ENV } from "./reroute.js";
 import { currentWorkerId } from "./worker-id.js";
 import { isLive, loadStatus, loadStatuses, saveStatus, type WorkerStatus } from "./status.js";
-
 /** The env var the runner sets in every worker's environment. */
 export const WORKER_ID_ENV = "PAI_WORKER_ID";
 
@@ -117,33 +118,67 @@ export function isWorkerId(logDir: string, id: string): boolean {
 }
 
 /**
- * A worker owns its children's results (the worker contract says so): if
- * `parent` exits leaving sub-workers unaccounted for, its own run must not
- * report success. Two shapes count, both read off `runningChildren` and the
- * raw statuses, never a second live-child lookup:
- *
- *   - still live: left running untouched (killing another process's work
- *     here would be its own bug) but named in the reason.
- *   - marked "running" with a dead pid (the child never got to write its own
- *     terminal state before its parent vanished from under it): finalised
- *     here as failed, so `ps` stops showing a corpse as live.
- *
- * Returns the reason string for the parent's own report, or null when every
- * child it started is accounted for.
+ * Hand `parent`'s live children over to the session owner: their `parent` is
+ * rewritten (null = top level) so the daemon reaper spares them — a child of a
+ * live ancestor is never an orphan — and their results land in pending as
+ * usual. Returns the ids handed over, oldest first; dead-pid children are left
+ * for checkOrphanedChildren to finalise. Never signals anything: handing over
+ * is not stopping.
  */
-export function checkOrphanedChildren(logDir: string, parent: string): string | null {
+export function handOverChildren(logDir: string, parent: string): string[] {
   const statuses = loadStatuses(logDir);
   const live = runningChildren(statuses, parent);
+  for (const child of live) {
+    saveStatus(logDir, { ...child, parent: null });
+  }
+  return live.map((s) => s.id);
+}
+
+/**
+ * Hand over and record it: rewrite the children's parent, write
+ * "children still running: <ids>" on `parent`'s status (so ps shows what is
+ * still in flight under this run) and append a HANDOVER ledger line telling the
+ * session to merge those branches. Returns the handed-over ids.
+ */
+export function handOverAndRecord(logDir: string, parent: string, ledger?: string): string[] {
+  const ids = handOverChildren(logDir, parent);
+  if (!ids.length) return ids;
+  const own = loadStatus(logDir, parent);
+  if (own) {
+    saveStatus(logDir, { ...own, childrenRunning: ids, last: shortText(`children still running: ${ids.join(", ")}`, 90) });
+  }
+  if (ledger) appendLedger(ledger, "WORKER-HANDOVER", { id: parent, children: ids.join(","), note: `handed to the session: merge branches of ${ids.join(", ")} when they finish` });
+  return ids;
+}
+
+/**
+ * A worker owns its children's results (the worker contract says so): a run
+ * that ends with sub-workers still running must not report success outright.
+ * Two shapes, read off `runningChildren` and the raw statuses, never a second
+ * live-child lookup:
+ *
+ *   - marked "running" with a dead pid (the child never got to write its own
+ *     terminal state before its parent vanished from under it): finalised here
+ *     as failed, so `ps` stops showing a corpse as live. This is the only
+ *     reaping this path does — a signal is never sent.
+ *   - still live: handed over, not killed. Their `parent` is rewritten to the
+ *     session owner (null = top level) so the daemon reaper spares them and
+ *     their results land in pending as usual; the ids are returned for the
+ *     parent's "children still running: <ids>" status line. Stopping a child is
+ *     only ever an explicit tree kill by L0/the operator or a freeze — never a
+ *     side effect of the parent ending.
+ *
+ * Returns the ids of the children handed over (empty when every child it
+ * started is accounted for). The caller marks the run partial (r=~): work in
+ * flight under a finished orchestrator is unfinished, not done.
+ */
+export function checkOrphanedChildren(logDir: string, parent: string): string[] {
+  const statuses = loadStatuses(logDir);
   const abandoned = statuses.filter(
     (s) => s.parent === parent && (s.state === "running" || s.state === "queued") && !isLive(s)
   );
   for (const child of abandoned) {
     saveStatus(logDir, { ...child, state: "failed", last: `parent ${parent} exited` });
   }
-  const ids = [...live, ...abandoned].map((s) => s.id);
-  if (!ids.length) return null;
-  return (
-    `exited with ${ids.length} sub-worker${ids.length === 1 ? "" : "s"} still running ` +
-    `(${ids.join(", ")}); they were not waited for — run children in the foreground or wait for them before finishing`
-  );
+  return handOverChildren(logDir, parent);
 }

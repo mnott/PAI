@@ -9,8 +9,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { isLive, loadStatuses } from "./status.js";
-import { scratchDir } from "./scratch.js";
+import { logDir } from "./paths.js";
+import { isLive, loadStatuses, type WorkerStatus } from "./status.js";import { scratchDir } from "./scratch.js";
 import { ownedTree, worktreesDir } from "./worktree.js";
 import { processTree } from "./wait-on.js";
 
@@ -165,11 +165,39 @@ export interface Reaped extends OrphanProc {
 }
 
 /**
+ * The ids of live workers whose parent chain runs through `id` — the children
+ * a run handed over (tree.ts) are spared by its teardown: a worker's exit must
+ * never stop another worker's work. Only an explicit tree kill or a freeze may
+ * stop them; after a hand-over their parent is rewritten to the session, so
+ * they no longer map here anyway.
+ */
+export function liveDescendantWorkerIds(statuses: WorkerStatus[], id: string): Set<string> {
+  const out = new Set<string>();
+  let frontier = [id];
+  const seen = new Set<string>([id]);
+  while (frontier.length) {
+    const next: string[] = [];
+    for (const p of frontier) {
+      for (const s of statuses) {
+        if (s.parent === p && isLive(s) && !seen.has(s.id)) {
+          seen.add(s.id);
+          out.add(s.id);
+          next.push(s.id);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+
+/**
  * Decide what of a worker is provably its own. Candidates: (a) descendants of rootPid, (b) members of the group rootPid led,
  * (c) orphans (ppid 1) matching the scratch dir / worktree by cwd or argv/env, or PAI_WORKER_ID=<id> exactly.
  * A look-alike with a live non-init parent is skipped (REAP-SKIP). Ancestors of this process, foreign claude CLIs and the protected set are never candidates.
+ * Live worker children of `opts.id` (its handed-over sub-workers) are spared: a parent's exit stops the parent, not its tree.
  */
-export function selectReapable(opts: { rootPid?: number; dir?: string; id?: string }, before?: Set<number>, among?: number[], log?: (line: string) => void): Reaped[] {
+export function selectReapable(opts: { rootPid?: number; dir?: string; id?: string }, before?: Set<number>, among?: number[], log?: (line: string) => void, spareIds?: Set<string>): Reaped[] {
   const table = procTable();
   const ancestors = new Set<number>();
   for (let p = process.pid; p > 1 && !ancestors.has(p); p = table.ppid.get(p) ?? 0) ancestors.add(p);
@@ -203,7 +231,9 @@ export function selectReapable(opts: { rootPid?: number; dir?: string; id?: stri
     if (pid === process.pid || pid === opts.rootPid) continue;
     const cmd = commandOf(pid);
     if (!cmd) continue; // gone already
-    if (ancestors.has(pid)) skip(pid, cmd, "ancestor of the reaper");
+    const envId = /(?:^|\s)PAI_WORKER_ID=(\S+)/.exec(cmd)?.[1];
+    if (envId && spareIds?.has(envId)) skip(pid, cmd, "live sub-worker handed over");
+    else if (ancestors.has(pid)) skip(pid, cmd, "ancestor of the reaper");
     else if (isProtectedCmd(cmd)) skip(pid, cmd, "protected process");
     else if (isClaudeCli(cmd) && !descendants.has(pid)) skip(pid, cmd, "claude CLI not started by this worker");
     else out.push({ pid, cmd, reason });
