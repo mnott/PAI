@@ -534,6 +534,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
         allowTests: opts.allowTests,
         allowDbWrites: opts.allowDbWrites,
         deliverable: opts.deliverable,
+        sandboxFlag: opts.sandboxFlag,
         pruneFiles: opts.pruneFiles,
         opts,
         ...(cloudApproved ? { cloudApproved: true } : {}),

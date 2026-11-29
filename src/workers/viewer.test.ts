@@ -14,7 +14,7 @@ import { Readable } from "node:stream";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { followWorkers, workerEnded } from "./viewer.js";
-import { loadStatus, reconcileStatusesAsync, reconcileStatuses, saveStatus, type WorkerStatus } from "./status.js";
+import { loadStatus, makeOwnsPid, pidAlive, reconcileStatusesAsync, reconcileStatuses, saveStatus, type ProcTable, type WorkerStatus } from "./status.js";
 
 let dir: string;
 
@@ -160,5 +160,81 @@ describe("reconcileStatusesAsync race with the runner's final write", () => {
     const after = loadStatus(dir, id);
     expect(after?.state).toBe("done");
     expect(after?.rc).toBe(0);
+  });
+});
+
+/**
+ * Guarded bug (2026-11-29 22:20): `pai worker ps` run inside a Seatbelt-sandboxed L2 rewrote two healthy workers
+ * to "lost". Inside the sandbox kill(pid,0) returns EPERM and `ps` cannot spawn, so every liveness probe read
+ * live processes as dead. Reconcile from a context that cannot see processes must be read-only.
+ */
+describe("liveness probes inside a sandbox", () => {
+  it("kill(pid,0) EPERM reads alive: a process we may not signal exists", () => {
+    // our own pid is signalable; a foreign one (launchd's) is not for us on some setups — assert the mapping directly
+    const err = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    const kill0 = process.kill.bind(process);
+    (process as unknown as { kill: (pid: number, sig?: number) => void }).kill = (_pid: number, _sig?: number) => {
+      throw err;
+    };
+    try {
+      expect(pidAlive(12345)).toBe(true); // EPERM by default means alive
+      expect(pidAlive(12345, { epermAlive: false })).toBe(false); // opt-out still honoured
+    } finally {
+      (process as unknown as { kill: typeof kill0 }).kill = kill0;
+    }
+    const esrch = Object.assign(new Error("no such process"), { code: "ESRCH" });
+    (process as unknown as { kill: (pid: number, sig?: number) => void }).kill = () => {
+      throw esrch;
+    };
+    try {
+      expect(pidAlive(12345)).toBe(false); // ESRCH is dead
+    } finally {
+      (process as unknown as { kill: typeof kill0 }).kill = kill0;
+    }
+  });
+
+  it("a denied `ps` (blind probe) never marks a worker lost", () => {
+    const id = "20261129-210010-64604";
+    const st: WorkerStatus = {
+      id, label: "healthy-worker", cwd: dir, provider: "test", state: "running", rc: null, last: "",
+      term: "", model: "", turns: 0, tools: 0, secs: null, pid: 64604,
+      started: "2026-11-29 21:00:10", updated: "2026-11-29 21:00:10", procStart: Date.parse("2026-11-29T21:00:10"),
+    };
+    saveStatus(dir, st);
+    // the sandbox denies kill(2) and `ps` spawn: alive() sees EPERM (now alive), startMs/command read nothing
+    const fake: ProcTable = {
+      alive: () => true, // EPERM from kill(pid,0): exists
+      startMs: () => undefined, // ps failed to run
+      command: () => "",
+      parentPid: () => undefined,
+      psError: () => true, // the probe itself is blind
+    };
+    const lost = reconcileStatuses(dir, new Date("2026-11-29T22:20:04"), 0, makeOwnsPid(fake));
+    expect(lost).toEqual([]);
+    expect(loadStatus(dir, id)?.state).toBe("running");
+  });
+
+  it("reconcile from inside a worker (PAI_WORKER_ID set) writes nothing", () => {
+    const id = "20261129-210011-65436";
+    const st: WorkerStatus = {
+      id, label: "other-worker", cwd: dir, provider: "test", state: "running", rc: null, last: "",
+      term: "", model: "", turns: 0, tools: 0, secs: null, pid: 999999, // genuinely dead: a real reconcile would mark it lost
+      started: "2026-11-29 21:00:11", updated: "2026-11-29 21:00:11", procStart: Date.parse("2026-11-29T21:00:11"),
+    };
+    saveStatus(dir, st);
+    const prev = process.env.PAI_WORKER_ID;
+    process.env.PAI_WORKER_ID = "20261129-220315-11880"; // this CLI is running inside a worker
+    try {
+      const lost = reconcileStatuses(dir, new Date("2026-11-29T22:20:04"), 0);
+      expect(lost).toEqual([]);
+      expect(loadStatus(dir, id)?.state).toBe("running"); // read-only: no status write from a worker context
+    } finally {
+      if (prev === undefined) delete process.env.PAI_WORKER_ID;
+      else process.env.PAI_WORKER_ID = prev;
+    }
+    // outside a worker the same dead pid is reconciled to lost as before
+    const lost = reconcileStatuses(dir, new Date("2026-11-29T22:20:04"), 0);
+    expect(lost).toEqual([id]);
+    expect(loadStatus(dir, id)?.state).toBe("lost");
   });
 });

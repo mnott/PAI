@@ -37,6 +37,16 @@ describe("worker sandbox", () => {
     expect(s.failIfUnavailable).toBe(true);
   });
 
+  it("--sandbox (PAI_WORKER_SANDBOX=1) forces the sandbox on despite workers.sandbox.enabled=false; NO_SANDBOX still wins", () => {
+    const o = { cwd: "/wt", logDir: "/l", gitDir: null };
+    // per-run override of the global switch, so a probe worker can be sandboxed without flipping it
+    const forced = sandboxSettings({ enabled: false, allowWrite: [] }, o, { PAI_WORKER_SANDBOX: "1" }) as Record<string, unknown>;
+    expect(forced.enabled).toBe(true);
+    expect(sandboxSettings({ enabled: false, allowWrite: [] }, o, { PAI_WORKER_SANDBOX: "1", PAI_WORKER_NO_SANDBOX: "1" })).toBeUndefined();
+    // an orchestrator class is never sandboxed, even forced
+    expect(sandboxSettings({ enabled: false, allowWrite: [] }, { ...o, className: "orchestrate" }, { PAI_WORKER_SANDBOX: "1" })).toBeUndefined();
+  });
+
   it("network block opens the sockets an L2 needs: pane-exec dir, log dir, tmp, daemon and AIBroker sockets, local binding", () => {
     const s = sandboxSettings({ enabled: true, allowWrite: [] }, { cwd: "/wt", logDir: "/logs/w", gitDir: null }, {}) as Record<string, unknown>;
     expect(s.enableWeakerNetworkIsolation).toBe(true);
