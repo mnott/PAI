@@ -52,14 +52,31 @@ export function versionCompare(installed: string | null, available: string | nul
   return 0;
 }
 
-/** True when a process named `PAI` is running (pgrep -x). */
-export function appRunning(): boolean {
+/** The process name the installed app runs as (CFBundleExecutable), or null when unreadable. */
+export function bundleExecutable(appPath = DEST_PATH): string | null {
   try {
-    execFileSync("/usr/bin/pgrep", ["-x", "PAI"], { stdio: "ignore", timeout: 5_000 });
+    const out = execFileSync("/usr/bin/plutil", ["-extract", "CFBundleExecutable", "raw", "-o", "-", join(appPath, "Contents", "Info.plist")], {
+      encoding: "utf8",
+      timeout: 10_000,
+    }).trim();
+    return /^[A-Za-z0-9_.-]+$/.test(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when the menu bar app's process is running (pgrep -x on its bundle executable). */
+export function appRunning(execName: string | null = bundleExecutable(), run: (cmd: string, args: string[]) => unknown = execIgnore): boolean {
+  try {
+    run("/usr/bin/pgrep", ["-x", execName ?? "PAIMenuBar"]);
     return true;
   } catch {
     return false;
   }
+}
+
+function execIgnore(cmd: string, args: string[]): unknown {
+  return execFileSync(cmd, args, { stdio: "ignore", timeout: 5_000 });
 }
 
 /** The app's own login-item registration (SMAppService.mainApp), read via `launchctl list`. */

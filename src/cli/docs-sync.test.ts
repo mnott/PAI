@@ -22,7 +22,7 @@ describe("docs/commands is in sync with the command definitions", () => {
   });
 });
 
-import { DEST_PATH, installApp, maybeUpdate, parseLoginItem, localBuildPath, type MenubarDeps } from "./commands/menubar.js";
+import { DEST_PATH, installApp, maybeUpdate, parseLoginItem, localBuildPath, appRunning, bundleExecutable, type MenubarDeps } from "./commands/menubar.js";
 
 describe("pai menubar", () => {
   function fake(versions: Record<string, string>, existing: string[]) {
@@ -60,5 +60,18 @@ describe("pai menubar", () => {
   it("status parses the login item from launchctl list", () => {
     expect(parseLoginItem("123\t0\tapplication.org.mnsoft.pai.menubar.1.2")).toBe(true);
     expect(parseLoginItem("123\t0\tcom.apple.Finder")).toBe(false);
+  });
+
+  it("status reports running when the process check sees the bundle executable", () => {
+    const seen: string[] = [];
+    const exec = (cmd: string, args: string[]) => { seen.push(args[args.length - 1]!); return ""; };
+    expect(appRunning(null, exec)).toBe(true);
+    expect(seen).toEqual(["PAIMenuBar"]); // read from the installed app's Info.plist, not hardcoded "PAI"
+    expect(appRunning(null, () => { throw new Error("no such process"); })).toBe(false);
+  });
+
+  it("bundleExecutable reads CFBundleExecutable from the installed app", () => {
+    expect(bundleExecutable()).toBe("PAIMenuBar");
+    expect(bundleExecutable("/nonexistent-app.app")).toBeNull();
   });
 });
