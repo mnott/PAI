@@ -36,20 +36,21 @@ function socketAnswering(path: string, timeoutMs = PROBE_MS): Promise<boolean> {
       resolve(v);
     };
     sock.setTimeout(timeoutMs, () => finish(true)); // accepted and silent: a live server
-    sock.once("error", (e: NodeJS.ErrnoException) => finish(e.code !== "ECONNREFUSED"));
+    sock.once("error", (e: NodeJS.ErrnoException) => finish(!["ECONNREFUSED", "ENOTSOCK", "ENOENT"].includes(e.code ?? "")));
     sock.once("connect", () => {}); // wait for data or the timeout
   });
 }
 
 /** Remove `path` only if nothing answers on it: a live runner's socket is never unlinked. */
-async function unlinkStaleSocket(path: string): Promise<void> {
-  if (!existsSync(path)) return;
-  if (await socketAnswering(path)) return; // live server owns it — leave it alone
+async function unlinkStaleSocket(path: string): Promise<boolean> {
+  if (!existsSync(path)) return false;
+  if (await socketAnswering(path)) return true; // live server owns it — leave it alone
   try {
     unlinkSync(path);
   } catch {
     // already gone
   }
+  return false;
 }
 
 export function operatorSocketPath(logDir: string, id: string): string {
@@ -75,7 +76,7 @@ export function createOperatorServer(
   // something still answers on belongs to a live runner and is never removed.
   // The probe is async (it waits for an answer), so the listen happens after it:
   // unlinking a file before listening would delete another runner's live socket.
-  const server = createServer((socket: Socket) => {
+  const onConn = (socket: Socket): void => {
     let buf = "";
     socket.on("error", () => {});
     socket.on("data", async (chunk: Buffer) => {
@@ -95,8 +96,11 @@ export function createOperatorServer(
         if (!socket.destroyed) socket.write(typeof failure === "string" && failure ? `err ${failure.replace(/\n/g, " ")}\n` : "ok\n");
       }
     });
-  });
+  };
+  const server = createServer(onConn);
+  const healed: import("node:net").Server[] = [];
   server.on("close", () => {
+    for (const h of healed) h.close();
     try {
       if (existsSync(path)) unlinkSync(path);
     } catch {
@@ -105,20 +109,22 @@ export function createOperatorServer(
   });
   // The listen is deferred until the stale probe settles: unlinking a file we do
   // not own would delete another runner's live socket (the 2026-11-29 incident).
-  void unlinkStaleSocket(path).then(() => {
-    if (!server.listening) server.listen(path);
+  // A live owner means this run is a duplicate: it never listens (no second server).
+  server.on("error", () => {});
+  void unlinkStaleSocket(path).then((owned) => {
+    if (!owned && !server.listening) server.listen(path);
   });
   // Self-heal: a socket FILE can vanish while the server lives (a stale-path
   // cleanup, an external rm). The listener's inode survives an unlink but no
   // new client can find it, so re-listen on the same path every few seconds —
-  // a cheap existsSync; listen() is a no-op once the file is back.
+  // a cheap existsSync; nothing happens once the file is back.
   const heal = setInterval(() => {
     if (server.listening && !existsSync(path)) {
-      try {
-        server.listen(path);
-      } catch {
-        // the next tick tries again
-      }
+      // a listening net.Server cannot listen twice: bind a sibling server to the path
+      const h = createServer(onConn);
+      h.on("error", () => {});
+      h.listen(path);
+      healed.push(h);
     }
   }, 5_000);
   heal.unref();
