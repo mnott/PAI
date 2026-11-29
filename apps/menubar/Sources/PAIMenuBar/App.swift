@@ -60,6 +60,7 @@ struct SettingsView: View {
                     endpoints.extras.append(newHost); newHost = ""; endpoints.extrasChanged()
                 }
             }
+            LoginItemToggle()
             DictationSettingsSection()
         }
         .padding(12)
@@ -102,6 +103,8 @@ final class Poller: ObservableObject {
 @main
 struct PAIApp: App {
     @StateObject private var poller = Poller()
+
+    init() { LoginItem.registerOnFirstRun() }
 
     var body: some Scene {
         MenuBarExtra {
