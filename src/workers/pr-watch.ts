@@ -25,7 +25,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type Database from "better-sqlite3";
+import type { Database } from "better-sqlite3";
 import { resolveForgeToken } from "../builds/forge-token.js";
 import { setWorkerNote } from "./status.js";
 
@@ -47,6 +47,8 @@ export interface PrSnapshot {
 /** One provider call set per PR; implemented by ForgejoProvider, GitHubProvider, and test fakes. */
 export interface PrProvider {
   fetch(key: string): Promise<PrSnapshot>;
+  /** Optional: is `sha` an ancestor of `head`? */
+  isAncestor?(key: string, sha: string, head: string): Promise<boolean>;
   /** Tail of the failing job's log, already capped to LOG_TAIL_CAP_BYTES. */
   logTail(key: string, checkName: string): Promise<string>;
 }
@@ -88,6 +90,8 @@ export interface PrRow {
   owner_session: string | null;
   owner_worker: string | null;
   closed: number;
+  seen_comments: string;
+  failed_checks: string;
 }
 
 const SCHEMA = `
@@ -336,7 +340,7 @@ export class ForgejoProvider implements PrProviderWithAncestor {
   async fetch(key: string): Promise<PrSnapshot> {
     const { number } = parsePrKey(key);
     const pr = this.get(`pulls/${number}`, key) as { head?: { sha?: string }; mergeable?: boolean | null; state?: string };
-    const status = this.get(`pulls/${number}/status`, key) as Array<{ status: string }> & { statuses?: Array<{ name: string; status: string }> };
+    const status = this.get(`pulls/${number}/status`, key) as { statuses?: Array<{ name: string; status: string }> } | Array<{ name: string; status: string }>;
     const raw = Array.isArray(status) ? status : (status.statuses ?? []);
     const checks: PrCheck[] = raw.map((s) => ({
       name: s.name ?? "unknown",
