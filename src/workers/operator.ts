@@ -71,9 +71,10 @@ export function createOperatorServer(
   onLine: (text: string) => unknown
 ): import("node:net").Server {
   const path = operatorSocketPath(logDir, id);
-  // a stale socket from a crashed run must not block the new one — but a socket
+  // A stale socket from a crashed run must not block the new one — but a socket
   // something still answers on belongs to a live runner and is never removed.
-  void unlinkStaleSocket(path);
+  // The probe is async (it waits for an answer), so the listen happens after it:
+  // unlinking a file before listening would delete another runner's live socket.
   const server = createServer((socket: Socket) => {
     let buf = "";
     socket.on("error", () => {});
@@ -95,13 +96,17 @@ export function createOperatorServer(
       }
     });
   });
-  server.listen(path);
   server.on("close", () => {
     try {
       if (existsSync(path)) unlinkSync(path);
     } catch {
       // already gone
     }
+  });
+  // The listen is deferred until the stale probe settles: unlinking a file we do
+  // not own would delete another runner's live socket (the 2026-11-29 incident).
+  void unlinkStaleSocket(path).then(() => {
+    if (!server.listening) server.listen(path);
   });
   // Self-heal: a socket FILE can vanish while the server lives (a stale-path
   // cleanup, an external rm). The listener's inode survives an unlink but no
