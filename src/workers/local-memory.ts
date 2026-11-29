@@ -9,6 +9,8 @@ import { createServer } from "node:net";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
+import { cpus, loadavg } from "node:os";
+import type { UtilSnapshot } from "./capacity.js";
 import { parseVmStat } from "../router/system.js";
 
 export const DEFAULT_RESERVE_GB = 4;
@@ -155,4 +157,32 @@ export async function allocatePort(
     if (await bindable(p)) return p;
   }
   throw new Error(`no free port in ${basePort}-${basePort + PORT_SPAN}`);
+}
+
+/**
+ * Reading for the capacity gate's utilization check: load5 vs the load-watch limit, wired + compressor memory vs the
+ * budget (memoryBudgetFraction x hw.memsize). Cached `ttlMs` (the gate polls every few seconds; vm_stat is a subprocess).
+ * Everything the machine answers is injected; when memory cannot be measured only the load half applies.
+ */
+export function utilizationReader(
+  o: { maxLoadPerCore: number; memoryBudgetFraction: number; ttlMs?: number },
+  deps: MemoryDeps = realMemoryDeps,
+  load5: () => number = () => loadavg()[1]!,
+  cores: () => number = () => cpus().length,
+  now: () => number = Date.now,
+): () => Promise<UtilSnapshot | undefined> {
+  let cached: { at: number; v: UtilSnapshot } | undefined;
+  return async () => {
+    if (cached && now() - cached.at < (o.ttlMs ?? 10_000)) return cached.v;
+    const [out, total] = await Promise.all([deps.vmStat(), deps.memTotal()]);
+    const vm = out && total !== undefined ? parseVmStat(out, total) : undefined;
+    const v: UtilSnapshot = {
+      load5: load5(),
+      loadLimit: o.maxLoadPerCore * cores(),
+      usedGb: vm ? (vm.wired + vm.compressed) / GB : 0,
+      budgetGb: vm && total !== undefined ? (total * o.memoryBudgetFraction) / GB : 0,
+    };
+    cached = { at: now(), v };
+    return v;
+  };
 }

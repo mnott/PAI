@@ -229,7 +229,7 @@ export interface StatusRow {
   /** set while the run waits in the stagger gate for a cache warm-up. */
   warmup?: { elapsedSec: number; limitSec: number } | null;
   /** set while the run waits behind the provider cap (capacity gate). */
-  capacity?: { provider: string; cap: number; total: number; position: number; elapsedSec: number; queued?: number; behind?: string; sinceMs?: number; held?: string } | null;
+  capacity?: { provider: string; cap: number; total: number; position: number; elapsedSec: number; queued?: number; behind?: string; sinceMs?: number; held?: string; gate?: string } | null;
 }
 
 export { fmtElapsed };
@@ -237,7 +237,7 @@ export { fmtElapsed };
 /** The queue wording of a waiting run: the full line when the gate recorded it, the older total/cap form otherwise. */
 function capacityText(cap: NonNullable<StatusRow["capacity"]>): string {
   return cap.queued !== undefined && cap.sinceMs !== undefined
-    ? queuedText({ provider: cap.provider, position: cap.position, queued: cap.queued, behind: cap.behind, sinceMs: cap.sinceMs, held: cap.held })
+    ? queuedText({ provider: cap.provider, position: cap.position, queued: cap.queued, behind: cap.behind, sinceMs: cap.sinceMs, held: cap.held, gate: cap.gate })
     : `queued: ${cap.total} on ${cap.provider}, cap ${cap.cap} (position ${cap.position})`;
 }
 

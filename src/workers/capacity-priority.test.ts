@@ -966,3 +966,50 @@ describe("session max_parallel gate", () => {
     expect(await runGate(sess("a1"))).toBe("ran");
   });
 });
+
+// Utilization gate: new local jobs start only below targetUtilization x the load limit / memory budget, and the slack slot is kept for priority work.
+describe("utilization gate (targetUtilization, slackSlots)", () => {
+  const run = (id: string): WorkerStatus => ({ ...st(id), state: "running", started: "2026-11-18 11:00:00" }) as WorkerStatus;
+  const calm = { load5: 20, loadLimit: 54, usedGb: 50, budgetGb: 128 };
+  const gateFor = (id: string, statuses: WorkerStatus[], o: { util: () => typeof calm; cap?: number; tier?: "high" | "normal"; priority?: "front"; waitMs?: number }) =>
+    Promise.race([
+      capacityGate({ logDir: mkdtempSync(join(dir, "u-")), self: { id, provider: "fakeA" }, cap: o.cap ?? 3, config: {}, isAlive: () => true, load: () => statuses, now: () => QNOW, sleep: () => new Promise((x) => setTimeout(x, 5)), utilization: async () => o.util(), tier: o.tier, priority: o.priority }).then(() => "admitted"),
+      new Promise((x) => setTimeout(() => x("waiting"), o.waitMs ?? 150)),
+    ]);
+  it("a normal job waits for the reserved slack slot (cap 3, 2 busy), a high job takes it", async () => {
+    expect(await gateFor("n1", [run("a"), run("b")], { util: () => calm })).toBe("waiting");
+    expect(await gateFor("h1", [run("a"), run("b")], { util: () => calm, tier: "high" })).toBe("admitted");
+    expect(await gateFor("f1", [run("a"), run("b")], { util: () => calm, priority: "front" })).toBe("admitted");
+    expect(await gateFor("n2", [run("a")], { util: () => calm })).toBe("admitted");
+  });
+  it("a cap of 1 keeps its one slot (the slack never leaves zero)", async () => {
+    expect(await gateFor("n1", [], { util: () => calm, cap: 1 })).toBe("admitted");
+  });
+  it("load above 0.8 x the limit holds a normal and a high job; --now passes", async () => {
+    const hot = { ...calm, load5: 0.8 * 54 + 1 };
+    expect(await gateFor("n1", [], { util: () => hot })).toBe("waiting");
+    expect(await gateFor("h1", [], { util: () => hot, tier: "high" })).toBe("waiting");
+    expect(await gateFor("f1", [], { util: () => hot, priority: "front" })).toBe("admitted");
+  });
+  it("memory above 0.8 x the budget holds the job", async () => {
+    expect(await gateFor("n1", [], { util: () => ({ ...calm, usedGb: 0.8 * 128 + 1 }) })).toBe("waiting");
+  });
+  it("gates release when the values drop", async () => {
+    let u = { ...calm, load5: 60 };
+    setTimeout(() => (u = calm), 60);
+    expect(await gateFor("n1", [], { util: () => u, waitMs: 1500 })).toBe("admitted");
+  });
+  it("the queue line says why: load / memory / slack slot", async () => {
+    const lines: string[] = [];
+    const run1 = (u: typeof calm, statuses: WorkerStatus[]) => {
+      void capacityGate({ logDir: mkdtempSync(join(dir, "u-")), self: { id: `w${lines.length}`, provider: "fakeA" }, cap: 3, config: {}, isAlive: () => true, load: () => statuses, now: () => QNOW, sleep: () => new Promise((x) => setTimeout(x, 5)), utilization: async () => u, log: (l) => lines.push(l) });
+      return new Promise((x) => setTimeout(x, 40));
+    };
+    await run1({ ...calm, load5: 58 }, []);
+    await run1({ ...calm, usedGb: 103 }, []);
+    await run1(calm, [run("a"), run("b")]);
+    expect(lines[0]).toContain("waiting: load 58/43");
+    expect(lines.find((l) => l.includes("memory"))).toContain("waiting: memory 103/102 GB");
+    expect(lines.find((l) => l.includes("slack"))).toContain("waiting: slack slot reserved");
+  });
+});
