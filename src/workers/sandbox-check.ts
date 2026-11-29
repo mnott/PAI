@@ -22,20 +22,22 @@ import { sandboxSettings } from "./sandbox.js";
 /** The probe script, run inside the sandbox exactly as a worker's Bash child would. */
 const PROBE = `
 const fs = require("node:fs"), net = require("node:net"), cp = require("node:child_process");
-const [home, wt, locks] = process.argv.slice(2);
+const [home, wt, locks, sockDir] = process.argv.slice(2);
 let failed = [];
 try { fs.writeFileSync(home + "/.pai-sbx-probe-should-fail", "x"); failed.push("home write was ALLOWED (must be denied)"); }
 catch (e) { if (!/EPERM|EACCES/.test(String(e.code ?? e))) failed.push("home write failed with " + e.code); }
 try { fs.writeFileSync(wt + "/probe-ok.txt", "ok"); } catch (e) { failed.push("worktree write denied: " + e.code); }
 try { fs.mkdirSync(locks, { recursive: true }); fs.writeFileSync(locks + "/pai-sbx-probe.lock", "x"); }
 catch (e) { failed.push("~/.pai/locks write denied: " + e.code); }
-const ps = cp.spawnSync("ps", ["-axo", "pid=,comm="], { encoding: "utf8" });
-if (ps.status !== 0) failed.push("ps denied inside the sandbox: " + (ps.stderr || ps.status));
-const sock = locks + "/pai-sbx-probe.sock";
+const ps = cp.spawnSync("/usr/bin/pgrep", ["-f", "."], { encoding: "utf8" });
+// pgrep lists processes through the same sysctl as ps; /bin/ps is setuid+restricted and sandbox-exec cannot exec it at all
+if (ps.status !== 0) failed.push("process listing denied inside the sandbox: " + (ps.stderr || ps.status || ps.signal || (ps.error && ps.error.message)));
+try { fs.mkdirSync(sockDir, { recursive: true }); } catch {}
+const sock = sockDir + "/pai-sbx-probe.sock";
 try { fs.unlinkSync(sock); } catch {}
 const srv = net.createServer();
-srv.listen(sock, () => { srv.close(() => process.exit(failed.length ? 1 : 0)); });
-srv.on("error", (e) => { console.error("socket listen failed: " + e.code); process.exit(1); });
+srv.listen(sock, () => { srv.close(() => { if (failed.length) console.error(failed.join("; ")); process.exit(failed.length ? 1 : 0); }); });
+srv.on("error", (e) => { console.error("socket listen failed: " + e.code + " " + sock); process.exit(1); });
 setTimeout(() => { console.error("socket listen timed out"); process.exit(1); }, 5000);
 `;
 
@@ -48,21 +50,36 @@ export interface SandboxCheckResult {
 /** Run the probe under a fresh sandbox profile built exactly like an L2's. */
 export function runSandboxCheck(env: NodeJS.ProcessEnv = process.env): SandboxCheckResult {
   const cfg = readWorkersSection().workers.sandbox;
-  if (!cfg.enabled || env.PAI_WORKER_NO_SANDBOX === "1") return { ok: true, failures: ["sandbox disabled — nothing to check"] };
+  // PAI_WORKER_SANDBOX=1 forces the sandbox on for this check only (never config.yaml): lets a machine
+  // with workers.sandbox.enabled=false prove an L2's socket/network grants still hold.
+  if (env.PAI_WORKER_SANDBOX === "1") cfg.enabled = true;
+  if (env.PAI_WORKER_NO_SANDBOX === "1") return { ok: true, failures: ["sandbox disabled — nothing to check"] };
+  // the probe is an L2, not an L1: PAI_WORKER_CLASS must not make it skip the sandbox (L1s get none)
+  const probeEnv = { ...env, PAI_WORKER_CLASS: "implement" };
   const home = env.HOME ?? process.env.HOME ?? "";
   const wt = mkdtempSync(join(tmpdir(), "pai-sbx-check-wt-"));
   const logDir = mkdtempSync(join(tmpdir(), "pai-sbx-check-log-"));
   try {
-    const block = sandboxSettings(cfg, { cwd: wt, logDir }, env);
+    const block = sandboxSettings(cfg, { cwd: wt, logDir }, probeEnv);
     if (!block) return { ok: false, failures: ["no sandbox block was produced for an L2"] };
     const allow = (block.filesystem as { allowWrite: string[] }).allowWrite;
-    // Seatbelt profile in the shape Claude Code's macOS sandbox applies
-    const lines = ["(version 1)", "(allow default)", `(deny file-write*) ${allow.map((p) => `(subpath "${p}")`).join(" ")}`];
+    const net = block.network as { allowUnixSockets: string[] };
+    // Seatbelt profile in the shape Claude Code's macOS sandbox applies: writes confined to the
+    // allowlist, unix-socket bind/listen denied everywhere except the allowed socket paths/dirs.
+    const lines = [
+      "(version 1)",
+      "(allow default)",
+      "(deny file-write*)",
+      `(allow file-write* (subpath "/dev") ${allow.map((p) => `(subpath "${p}")`).join(" ")})`,
+      "(deny network-bind (local unix-socket (subpath \"/\")))",
+      "(deny network-inbound (local unix-socket (subpath \"/\")))",
+      ...net.allowUnixSockets.flatMap((p) => [`(allow network-bind (local unix-socket (subpath "${p}")))`, `(allow network-inbound (local unix-socket (subpath "${p}")))`]),
+    ];
     const profileFile = join(logDir, "probe.sb");
     writeFileSync(profileFile, lines.join("\n") + "\n", { mode: 0o600 });
     const probeFile = join(logDir, "probe.js");
     writeFileSync(probeFile, PROBE);
-    const r = spawnSync("/usr/bin/sandbox-exec", ["-f", profileFile, process.execPath, probeFile, home, wt, paiHomePath("locks")], { encoding: "utf8", timeout: 15000 });
+    const r = spawnSync("/usr/bin/sandbox-exec", ["-f", profileFile, process.execPath, probeFile, home, wt, paiHomePath("locks"), paiHomePath("state", "pane-exec")], { encoding: "utf8", timeout: 15000 });
     if (r.error) return { ok: false, failures: [`sandbox-exec unavailable: ${r.error.message}`] };
     if (r.status === 0) return { ok: true, failures: [] };
     const detail = (r.stderr || r.stdout || "").trim();

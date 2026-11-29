@@ -26,6 +26,7 @@ import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
 import { paiHomePath } from "../config/pai-home.js";
+import { aibrokerSocketPath, paiSocketPath } from "../runtime-paths.js";
 
 /** Home-relative build/package caches a worker legitimately writes. */
 export const SANDBOX_HOME_CACHES = [
@@ -99,6 +100,22 @@ export function sandboxSettings(cfg: { enabled: boolean; allowWrite: string[] },
     allowUnsandboxedCommands: false,
     // macOS: lets Go binaries (gh) reach the trust service; without it TLS verification fails under the sandbox
     enableWeakerNetworkIsolation: true,
+    // Seatbelt blocks unix-socket bind/listen by default (EPERM): pane-exec sockets, the
+    // worker operator socket and the daemon/AIBroker sockets all died inside an L2
+    // (2026-11-29, `pai worker sandbox-check` FAILED "socket listen failed: EPERM").
+    // allowUnixSockets takes paths/dirs; allowLocalBinding opens TCP loopback binding.
+    network: {
+      allowUnixSockets: [
+        paiHomePath("state", "pane-exec"),
+        o.logDir,
+        paiHomePath("logs"),
+        "/tmp",
+        "/private/tmp",
+        paiSocketPath(),
+        aibrokerSocketPath(),
+      ],
+      allowLocalBinding: true,
+    },
     filesystem: { allowWrite: sandboxAllowWrite({ ...o, extra: cfg.allowWrite }) },
   };
 }

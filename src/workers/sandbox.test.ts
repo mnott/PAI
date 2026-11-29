@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { paiHomePath } from "../config/pai-home.js";
+import { aibrokerSocketPath, paiSocketPath } from "../runtime-paths.js";
 import { sandboxAllowWrite, sandboxSettings } from "./sandbox.js";
 import { slimProfileArgs } from "./slim-profile.js";
 
@@ -34,6 +35,15 @@ describe("worker sandbox", () => {
     expect(s.enabled).toBe(true);
     expect(s.allowUnsandboxedCommands).toBe(false);
     expect(s.failIfUnavailable).toBe(true);
+  });
+
+  it("network block opens the sockets an L2 needs: pane-exec dir, log dir, tmp, daemon and AIBroker sockets, local binding", () => {
+    const s = sandboxSettings({ enabled: true, allowWrite: [] }, { cwd: "/wt", logDir: "/logs/w", gitDir: null }, {}) as Record<string, unknown>;
+    expect(s.enableWeakerNetworkIsolation).toBe(true);
+    const net = s.network as { allowUnixSockets: string[]; allowLocalBinding: boolean };
+    expect(net.allowLocalBinding).toBe(true);
+    // the daemon/AIBroker sockets are read through runtime-paths (env-overridable; the test guard redirects them)
+    for (const p of [paiHomePath("state", "pane-exec"), "/logs/w", "/tmp", "/private/tmp", paiSocketPath(), aibrokerSocketPath()]) expect(net.allowUnixSockets).toContain(p);
   });
 
   it("orchestrate/plan (L1) gets no sandbox; implement does; an L2 born of an L1 stays sandboxed", () => {
