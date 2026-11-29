@@ -59,6 +59,25 @@ public enum Palette {
         }
     }
 
+    /// Workers-table dot colour by job state, mirroring the cockpit flow legend:
+    /// running blue, queued grey, done green, failed/lost/killed red,
+    /// review/asking amber; everything else (paused, frozen…) stays grey.
+    public static func workerState(_ s: String?) -> Pair {
+        switch s ?? "" {
+        case "running": return acc
+        case "queued", "waiting", "pending": return dim
+        case "done", "completed", "finished", "success": return ok
+        case "failed", "lost", "killed", "cancelled", "canceled", "error": return bad
+        case "review", "asking", "blocked", "needs-input": return warn
+        default: return dim
+        }
+    }
+
+    /// The legend's state→colour pairs, in display order (flow legend).
+    public static var workerLegend: [(label: String, pair: Pair)] {
+        [("running", acc), ("queued", dim), ("done", ok), ("failed", bad), ("review", warn)]
+    }
+
     /// Gauge fill by percent used.
     public static func gauge(percent: Double) -> Pair {
         percent >= 90 ? bad : percent >= 70 ? warn : ok

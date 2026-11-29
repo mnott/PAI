@@ -74,7 +74,17 @@ struct MainRootView: View {
     var body: some View {
         NavigationSplitView {
             List(MainTab.allCases, selection: Binding<MainTab?>(get: { tab }, set: { if let t = $0 { tab = t } })) { t in
-                Label(t.rawValue, systemImage: t.icon).tag(t)
+                HStack(spacing: 6) {
+                    Label(t.rawValue, systemImage: t.icon)
+                    Spacer()
+                    // live counter next to Workers: running / queued
+                    if t == .workers {
+                        Text(workerCounter(store.queue?.jobs() ?? []))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tag(t)
             }
             .navigationSplitViewColumnWidth(min: 150, ideal: 170, max: 220)
         } detail: {

@@ -3,12 +3,23 @@ import PAIMenuBarCore
 
 /// The main window's Workers tab: a native table over the same queue the
 /// popover reads (Store.shared.queue), sorted running → queued → finished,
-/// with the popover's actions per row.
+/// with the popover's actions per row. Actions are compact SF Symbol buttons
+/// (never wrapping); Job takes the flexible width with the full label and
+/// worker id in the tooltip; Session shows the project; the state dot follows
+/// the flow legend (`Palette.workerState`).
 struct WorkersView: View {
     @ObservedObject var store: Store
     @ObservedObject var endpoints: EndpointManager
     @State private var message: String?
     @State private var confirmStopId: String?
+
+    /// Fixed column widths; Job (the first column) absorbs the rest.
+    static let sessionWidth: CGFloat = 120
+    static let stateWidth: CGFloat = 92
+    static let modelWidth: CGFloat = 150
+    static let elapsedWidth: CGFloat = 64
+    static let tierWidth: CGFloat = 44
+    static let actionsWidth: CGFloat = 88
 
     var body: some View {
         let base = endpoints.baseURL
@@ -16,24 +27,53 @@ struct WorkersView: View {
             Table(sortWorkerRows(store.queue?.jobs() ?? []), selection: .constant(nil)) {
                 TableColumn("Job") { r in
                     HStack(spacing: 5) {
-                        Dot(pair: Palette.state(r.state))
-                        Text(r.task ?? r.id ?? "?").lineLimit(1).help(r.summary ?? "")
+                        Dot(pair: Palette.workerState(r.state))
+                        Text(r.task ?? r.id ?? "?").lineLimit(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(jobTooltip(r))
                 }
-                TableColumn("State") { r in Text(r.stateText ?? r.state ?? "?") }
-                TableColumn("Model") { r in Text(modelChipText(r)) }
-                TableColumn("Elapsed") { r in Text(elapsedText(r)).monospacedDigit() }
-                TableColumn("Tier") { r in Text(tierText(r)) }
+                TableColumn("Session") { r in
+                    Text(sessionText(r)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .frame(width: Self.sessionWidth, alignment: .leading)
+                        .help(r.session ?? "no session")
+                }
+                TableColumn("State") { r in
+                    Text(r.stateText ?? r.state ?? "?").font(.caption).lineLimit(1)
+                        .foregroundStyle(Color(Palette.workerState(r.state)))
+                        .frame(width: Self.stateWidth, alignment: .leading)
+                }
+                TableColumn("Model") { r in
+                    Text(modelChipText(r)).font(.caption).lineLimit(1)
+                        .frame(width: Self.modelWidth, alignment: .leading)
+                        .help(modelChipText(r))
+                }
+                TableColumn("Elapsed") { r in
+                    Text(elapsedText(r)).monospacedDigit().font(.caption).lineLimit(1)
+                        .frame(width: Self.elapsedWidth, alignment: .trailing)
+                }
+                TableColumn("Tier") { r in
+                    Text(tierText(r)).font(.caption).lineLimit(1)
+                        .frame(width: Self.tierWidth, alignment: .leading)
+                }
                 TableColumn("Actions") { r in
-                    HStack(spacing: 4) {
+                    HStack(spacing: 2) {
                         ForEach(workerActions(r), id: \.action) { act in
-                            Button(act.label) {
+                            Button {
                                 if act.confirm { confirmStopId = r.id }
                                 else { Task { message = await store.performAction(baseURL: base, id: r.id ?? "", action: act.action) } }
+                            } label: {
+                                Image(systemName: workerActionIcon(act))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(act.confirm ? Color(Palette.bad) : Color(Palette.dim))
                             }
-                            .controlSize(.small)
+                            .buttonStyle(.plain)
+                            .frame(width: 18, height: 18)
+                            .help(workerActionTooltip(act))
                         }
                     }
+                    .fixedSize()
+                    .frame(width: Self.actionsWidth, alignment: .leading)
                 }
             }
             .frame(minHeight: 300)

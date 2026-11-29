@@ -216,6 +216,55 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(workerActions(q2).map(\.label), ["start now", "low", "high"])
     }
 
+    // Workers table polish: flow-legend dot colours, session column, sidebar
+    // counter, job tooltip.
+    func testWorkerStateColoursFollowFlowLegend() {
+        XCTAssertEqual(Palette.workerState("running"), Palette.acc)   // blue
+        XCTAssertEqual(Palette.workerState("queued"), Palette.dim)    // grey
+        XCTAssertEqual(Palette.workerState("waiting"), Palette.dim)
+        XCTAssertEqual(Palette.workerState("done"), Palette.ok)       // green
+        XCTAssertEqual(Palette.workerState("failed"), Palette.bad)
+        XCTAssertEqual(Palette.workerState("lost"), Palette.bad)
+        XCTAssertEqual(Palette.workerState("killed"), Palette.bad)
+        XCTAssertEqual(Palette.workerState("review"), Palette.warn)   // amber
+        XCTAssertEqual(Palette.workerState("asking"), Palette.warn)
+        XCTAssertEqual(Palette.workerState("paused"), Palette.dim)    // everything else grey
+        XCTAssertEqual(Palette.workerState(nil), Palette.dim)
+        XCTAssertEqual(Palette.workerLegend.map(\.label), ["running", "queued", "done", "failed", "review"])
+    }
+
+    func testSessionTextAndCounter() throws {
+        let q = try queue()
+        let jobs = q.jobs()
+        XCTAssertEqual(sessionText(QueueResponse.Row(session: "Capgemini")), "Capgemini")
+        XCTAssertEqual(sessionText(QueueResponse.Row(session: "a-very-long-project-name-that-would-overrun")), "a-very-long-p…")
+        XCTAssertEqual(sessionText(QueueResponse.Row(session: "Capgemini-A-Slightly-Longer-Name")), "Capgemini-A-S…")
+        XCTAssertEqual(sessionText(QueueResponse.Row(session: nil)), "–")
+        XCTAssertEqual(sessionText(QueueResponse.Row(session: "unknown")), "–")
+        // fixture: 6 running, 1 waiting (the paused one is neither)
+        XCTAssertEqual(workerCounter(jobs), "6 / 1")
+        XCTAssertEqual(workerCounter([]), "0 / 0")
+    }
+
+    func testJobTooltipCarriesFullLabelAndId() {
+        let r = QueueResponse.Row(id: "20261129-224928", task: "sandboxed ps probe of the router", summary: "s")
+        XCTAssertEqual(jobTooltip(r), "sandboxed ps probe of the router · 20261129-224928 · s")
+        // no task: id alone; no id: task alone
+        XCTAssertEqual(jobTooltip(QueueResponse.Row(id: "abc")), "abc")
+        XCTAssertEqual(jobTooltip(QueueResponse.Row(task: "t", summary: nil)), "t")
+    }
+
+    func testWorkerActionIconsAndTooltips() {
+        XCTAssertEqual(workerActionIcon(.init(label: "pause", action: "pause", confirm: false)), "pause.circle.fill")
+        XCTAssertEqual(workerActionIcon(.init(label: "continue", action: "start-now", confirm: false)), "play.circle.fill")
+        XCTAssertEqual(workerActionIcon(.init(label: "start now", action: "start-now", confirm: false)), "arrow.right.circle.fill")
+        XCTAssertEqual(workerActionIcon(.init(label: "stop", action: "stop", confirm: true)), "stop.circle.fill")
+        XCTAssertEqual(workerActionIcon(.init(label: "low", action: "prio-low", confirm: false)), "arrow.down.circle.fill")
+        XCTAssertEqual(workerActionIcon(.init(label: "now", action: "prio-now", confirm: false)), "arrow.up.circle.fill")
+        XCTAssertTrue(workerActionTooltip(.init(label: "stop", action: "stop", confirm: true)).contains("Stop"))
+        XCTAssertTrue(workerActionTooltip(.init(label: "low", action: "prio-low", confirm: false)).contains("Lower"))
+    }
+
     func testMachineBadgeAndRequest() throws {
         XCTAssertEqual(machineBadge(nil), "normal")
         let tz = TimeZone(identifier: "UTC")!
