@@ -221,20 +221,21 @@ describe("liveness probes inside a sandbox", () => {
       term: "", model: "", turns: 0, tools: 0, secs: null, pid: 999999, // genuinely dead: a real reconcile would mark it lost
       started: "2026-11-29 21:00:11", updated: "2026-11-29 21:00:11", procStart: Date.parse("2026-11-29T21:00:11"),
     };
-    saveStatus(dir, st);
+    saveStatus(dir, st, new Date("2026-11-29T21:00:11"));
     const prev = process.env.PAI_WORKER_ID;
     process.env.PAI_WORKER_ID = "20261129-220315-11880"; // this CLI is running inside a worker
     try {
       const lost = reconcileStatuses(dir, new Date("2026-11-29T22:20:04"), 0);
       expect(lost).toEqual([]);
       expect(loadStatus(dir, id)?.state).toBe("running"); // read-only: no status write from a worker context
+      // outside a worker the same dead pid is reconciled to lost as before (the suite may itself run inside a worker)
+      delete process.env.PAI_WORKER_ID;
+      const outside = reconcileStatuses(dir, new Date("2026-11-29T22:20:04"), 0);
+      expect(outside).toEqual([id]);
+      expect(loadStatus(dir, id)?.state).toBe("lost");
     } finally {
       if (prev === undefined) delete process.env.PAI_WORKER_ID;
       else process.env.PAI_WORKER_ID = prev;
     }
-    // outside a worker the same dead pid is reconciled to lost as before
-    const lost = reconcileStatuses(dir, new Date("2026-11-29T22:20:04"), 0);
-    expect(lost).toEqual([id]);
-    expect(loadStatus(dir, id)?.state).toBe("lost");
   });
 });
