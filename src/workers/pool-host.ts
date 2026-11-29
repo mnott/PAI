@@ -587,7 +587,7 @@ export function createPoolHost(opts: PoolHostOptions = {}): PoolHost {
     // a slot is born like a bare headless worker: the default core grant,
     // narrowed schemas (headlessToolsFlag([]) names none) included
     cmd.push(...(headlessToolsFlag([]).length ? headlessToolsFlag([]) : ["--tools", DEFAULT_WORKER_TOOLS]));
-    const slim = slimProfileArgs(logDir, poolSlotSettingsId(providerName, model), [], env, undefined, provider, pinnedSettings(env, routerOn, claudeSettingsExtra(env)));
+    const slim = slimProfileArgs(logDir, poolSlotSettingsId(providerName, model), [], env, undefined, provider, pinnedSettings(env, routerOn, claudeSettingsExtra(env)), cwd);
     cmd.push(...slim);
     cmd.push("--output-format", "stream-json", "--verbose", "--input-format", "stream-json");
     // stream-json input is a print-mode feature: without -p the CLI would

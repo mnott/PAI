@@ -679,6 +679,8 @@ export interface WorkersConfig {
   waitAlarmMinutes: number;
   /** Milliseconds the end-of-run rule scan may take before it is skipped (workers.scanBudgetMs); default 5000. */
   scanBudgetMs?: number;
+  /** OS write sandbox for a worker's Bash (workers.sandbox, sandbox.ts): on by default; allowWrite extends the built-in write allowlist. */
+  sandbox: { enabled: boolean; allowWrite: string[] };
   /** Start gate for same-provider runs (workers.stagger); see stagger.ts. */
   stagger: StaggerConfig;
   /** Per-provider concurrency cap (workers.capacity); see capacity.ts. */
@@ -814,6 +816,10 @@ export function defaultWorkersConfig(): WorkersConfig {
     timeBudget: { ...DEFAULT_TIME_BUDGET, ...obj(w.timeBudget) },
     waitAlarmMinutes: num(w.waitAlarmMinutes, 120),
     scanBudgetMs: num(w.scanBudgetMs, 5000),
+    sandbox: {
+      enabled: bool(obj(w.sandbox).enabled, true),
+      allowWrite: Array.isArray(obj(w.sandbox).allowWrite) ? (obj(w.sandbox).allowWrite as unknown[]).filter((x): x is string => typeof x === "string") : [],
+    },
     stagger: {
       enabled: bool(stagger.enabled, true),
       localDefaultSec: num(stagger.localDefaultSec, 20),
@@ -1629,6 +1635,19 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     }
     scanBudgetMs = w.scanBudgetMs;
   }
+  const sandbox = { enabled: d.sandbox?.enabled ?? true, allowWrite: [...(d.sandbox?.allowWrite ?? [])] };
+  if (w.sandbox !== undefined) {
+    if (typeof w.sandbox !== "object" || w.sandbox === null || Array.isArray(w.sandbox)) bad(".sandbox", "must be an object {enabled, allowWrite}");
+    const sb = w.sandbox as Record<string, unknown>;
+    if (sb.enabled !== undefined) {
+      if (typeof sb.enabled !== "boolean") bad(".sandbox.enabled", "must be true or false");
+      sandbox.enabled = sb.enabled as boolean;
+    }
+    if (sb.allowWrite !== undefined) {
+      if (!Array.isArray(sb.allowWrite) || sb.allowWrite.some((x) => typeof x !== "string" || !x)) bad(".sandbox.allowWrite", "must be a list of paths");
+      sandbox.allowWrite = [...(sb.allowWrite as string[])];
+    }
+  }
   const stagger = { ...d.stagger };
   if (w.stagger !== undefined) {
     if (typeof w.stagger !== "object" || w.stagger === null || Array.isArray(w.stagger)) {
@@ -1846,6 +1865,7 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     timeBudget,
     waitAlarmMinutes,
     scanBudgetMs,
+    sandbox,
     stagger,
     capacity,
     priority,
@@ -2074,6 +2094,7 @@ export function writeWorkersSection(
         timeBudget: workers.timeBudget,
         waitAlarmMinutes: workers.waitAlarmMinutes,
         scanBudgetMs: workers.scanBudgetMs,
+        sandbox: workers.sandbox,
         stagger: workers.stagger,
         capacity: workers.capacity,
         priority: workers.priority,
