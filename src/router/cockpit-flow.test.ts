@@ -150,7 +150,8 @@ describe("layoutFlow", () => {
     const long = lay.nodes.find((n) => n.id === "long")!;
     const short = lay.nodes.find((n) => n.id === "short")!;
     expect(long.w).toBeGreaterThan(short.w);
-    expect(short.w).toBeGreaterThanOrEqual(96);
+    // a 10-minute run is at least 60 px wide
+    expect(short.w).toBeGreaterThanOrEqual(60);
     expect(long.x + long.w).toBeLessThanOrEqual(lay.width);
   });
 
@@ -193,5 +194,58 @@ describe("layoutFlow", () => {
     const g = buildFlowGraph([mk("a", { started: "2026-11-29 10:00:00", updated: "2026-11-29 11:00:00" }), mk("b", { started: "2026-11-29 10:15:00", updated: "2026-11-29 11:15:00" }), mk("c", { started: "2026-11-29 10:30:00", updated: "2026-11-29 11:30:00" })], NOW);
     const lay = layoutFlow(g);
     for (const n of lay.nodes) expect(n.y + 52).toBeLessThanOrEqual(lay.height);
+  });
+
+  it("a busy day spreads across the axis: no rect intersections, ticks ≥ 60 px apart, width > viewport", () => {
+    // ~40 workers spread over 20 hours, in overlapping bursts across 8 sessions
+    const statuses: WorkerStatus[] = [];
+    for (let i = 0; i < 40; i++) {
+      const h = 4 + Math.floor(i * 20 / 40); // 04:00 → 23:59
+      const m = (i * 7) % 60;
+      const durMin = 8 + ((i * 13) % 40);
+      const endH = h + Math.floor((m + durMin) / 60);
+      const endM = (m + durMin) % 60;
+      statuses.push(mk(`w${i}`, {
+        session: { id: `s${i % 8}`, name: `sess ${i % 8}` },
+        started: `2026-11-29 ${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00`,
+        updated: `2026-11-29 ${String(Math.min(endH, 23)).padStart(2, "0")}:${String(endM).padStart(2, "0")}:00`,
+      }));
+    }
+    const lay = layoutFlow(buildFlowGraph(statuses, NOW));
+    expect(lay.nodes.filter((n) => n.kind === "worker")).toHaveLength(40);
+
+    // no two node rects intersect (strict overlap, not touching)
+    let intersections = 0;
+    for (let i = 0; i < lay.nodes.length; i++) {
+      for (let j = i + 1; j < lay.nodes.length; j++) {
+        const a = lay.nodes[i], b = lay.nodes[j];
+        if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + 52 && b.y < a.y + 52) intersections++;
+      }
+    }
+    expect(intersections).toBe(0);
+
+    // axis ticks never closer than 60 px apart, and they cover the range
+    expect(lay.ticks.length).toBeGreaterThan(1);
+    for (let i = 1; i < lay.ticks.length; i++) {
+      const dx = (lay.ticks[i]!.ms - lay.ticks[i - 1]!.ms) * lay.pxPerMs;
+      expect(dx).toBeGreaterThanOrEqual(60);
+    }
+    expect(lay.ticks[0]!.ms).toBeLessThan(lay.t0 + 3_600_000);
+
+    // the day is not squeezed into a viewport: it grows horizontally (scroll)
+    const VIEWPORT = 1400;
+    expect(lay.width).toBeGreaterThan(VIEWPORT);
+    // a 10-minute run renders ≥ 60 px wide
+    for (const n of lay.nodes.filter((n) => n.kind === "worker")) {
+      expect(n.w).toBeGreaterThanOrEqual(60);
+    }
+  });
+
+  it("today's default view starts at the first event, not midnight", () => {
+    const g = buildFlowGraph([mk("late", { started: "2026-11-29 09:30:00" })], NOW);
+    const lay = layoutFlow(g);
+    expect(lay.t0).toBe(g.nodes.find((n) => n.id === "late")!.startedAt);
+    // the first tick is at or before t0, so the view opens with real data
+    expect(lay.ticks[0]!.ms).toBeLessThanOrEqual(lay.t0);
   });
 });

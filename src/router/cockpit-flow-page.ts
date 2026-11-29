@@ -57,7 +57,7 @@ h1{font-size:15px;margin:0;font-weight:600}
 var NOW=Date.now();
 var STATE_COLOR={"running":"#6b95f5","queued":"#8b93a7","done":"#46c47a","failed":"#ef6b6b","lost":"#ef6b6b","killed":"#ef6b6b","review":"#e8a43a","asking":"#e8a43a","deepfrozen":"#9a6bd8","live":"#6b95f5"};
 var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6"};
-var GUTTER=210,MIN_W=96,NODE_H=52,ROW_H=74,LIVE_SPAN_MS=30*60000;
+var GUTTER=210,MIN_W=48,TARGET_MINUTES=10,TARGET_MIN_W=60,MIN_TICK_GAP=60,NODE_H=52,ROW_H=74,LIVE_SPAN_MS=30*60000,HOUR=3600000;
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
 var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
 
@@ -76,11 +76,20 @@ function buildLegend(){
 /** Map ms → x on the axis; the axis spans [t0,t1] right of the label gutter. */
 function axisX(ms,t0,pxPerMs){return GUTTER+Math.max(0,ms-t0)*pxPerMs;}
 
-function axisTicks(t0,t1,W){
-  var t=[];var hour=3600000,start=Math.floor(t0/hour)*hour,end=t1;
-  if(end<=start)return t;
-  var n=Math.max(1,Math.round((end-start)/hour));
-  for(var i=0;i<=n;i++){var ms=start+(end-start)*(i/n);t.push({x:axisX(ms,t0,(W-GUTTER-40)/(t1-t0)),label:new Date(ms).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})});}
+/** Scale: a 10-minute run is at least 60 px wide; the SVG grows to fit. */
+function scaleFor(spanMs){return Math.max(TARGET_MIN_W/(TARGET_MINUTES*60000),MIN_W/LIVE_SPAN_MS);}
+
+/** Hour ticks by default; finer steps when zoomed in, never closer than MIN_TICK_GAP px. */
+function axisTicks(t0,t1,pxPerMs){
+  var minStep=Math.ceil((MIN_TICK_GAP/pxPerMs)/HOUR)*HOUR;
+  var span=t1-t0,step=HOUR;
+  if(span<4*HOUR&&minStep<=15*60000)step=15*60000;
+  else if(span<8*HOUR&&minStep<=30*60000)step=30*60000;
+  step=Math.max(minStep,step);
+  var t=[];
+  for(var ms=Math.floor(t0/step)*step;ms<=t1;ms+=step){
+    t.push({x:axisX(ms,t0,pxPerMs),label:new Date(ms).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})});
+  }
   return t;
 }
 
@@ -88,12 +97,12 @@ function axisTicks(t0,t1,W){
 function timeline(nodes){
   var t0=Infinity,t1=-Infinity;
   for(var i=0;i<nodes.length;i++){var n=nodes[i];if(n.startedAt<t0)t0=n.startedAt;var e=n.endedAt||n.startedAt+LIVE_SPAN_MS;if(e>t1)t1=e;}
-  if(!isFinite(t0))t0=0;if(!isFinite(t1)||t1<=t0)t1=t0+3600000;
-  var pxPerMs=96/(t1-t0);
+  if(!isFinite(t0))t0=0;if(!isFinite(t1)||t1<=t0)t1=t0+HOUR;
+  var pxPerMs=scaleFor(t1-t0);
   var lanes={};
   for(var i=0;i<nodes.length;i++){var n=nodes[i];var l=n.kind==="session"?n.id:(n.sessionId?"session:"+n.sessionId:"none");(lanes[l]||(lanes[l]=[])).push(n);}
-  var order=Object.keys(lanes).sort(function(a,b){return laneStart(lanes[a])-laneStart(lanes[b]);});
   function laneStart(g){var m=Infinity;for(var i=0;i<g.length;i++)if(g[i].startedAt<m)m=g[i].startedAt;return m;}
+  var order=Object.keys(lanes).sort(function(a,b){return laneStart(lanes[a])-laneStart(lanes[b]);});
   var maxRow=0;
   for(var k=0;k<order.length;k++){
     var g=lanes[order[k]];
@@ -103,7 +112,7 @@ function timeline(nodes){
     ws.sort(function(a,b){return (a.startedAt||0)-(b.startedAt||0);});
     var occ=[];
     for(var j=0;j<ws.length;j++){var w=ws[j];var s=w.startedAt||t0;var e=Math.max(w.endedAt||s+LIVE_SPAN_MS,s+LIVE_SPAN_MS);
-      var r=0;while(occ[r]&&occ[r].some(function(o){return o.end>s&&o.start<e;}))r++;
+      var r=1;while(occ[r]&&occ[r].some(function(o){return o.end>s&&o.start<e;}))r++;
       (occ[r]||(occ[r]=[])).push({start:s,end:e});if(r>maxRow)maxRow=r;
       w.x=axisX(s,t0,pxPerMs);w.y=r*ROW_H+40;w.w=Math.max(MIN_W,(e-s)*pxPerMs);}
   }
@@ -117,11 +126,11 @@ function render(data){
   var W=0,H=0;
   for(var i=0;i<nodes.length;i++){W=Math.max(W,(nodes[i].x||GUTTER)+(nodes[i].w||MIN_W)+40);H=Math.max(H,(nodes[i].y||0)+NODE_H+70);}
   var t0=ax?ax.t0:(data.t0!==undefined?data.t0:0),t1=ax?ax.t1:(data.t1!==undefined?data.t1:t0+3600000);
-  var pxPerMs=ax?ax.pxPerMs:(data.pxPerMs||((W-GUTTER-40)/(t1-t0))||0);
+  var pxPerMs=ax?ax.pxPerMs:scaleFor(t1-t0);
   svg.setAttribute("width",Math.max(W,600));svg.setAttribute("height",Math.max(H,120));
   var out="";
   // time axis header + lane gridlines
-  var ticks=axisTicks(t0,t1,W);
+  var ticks=axisTicks(t0,t1,pxPerMs);
   for(var i=0;i<ticks.length;i++){out+='<line x1="'+ticks[i].x+'" y1="30" x2="'+ticks[i].x+'" y2="40" stroke="#2a3040"/><text id="axis" x="'+ticks[i].x+'" y="26">'+esc(ticks[i].label)+'</text>';}
   var byId={};for(var i=0;i<nodes.length;i++)byId[nodes[i].id]=nodes[i];
   // edges first (under nodes)
