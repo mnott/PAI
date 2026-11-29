@@ -166,6 +166,56 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(filterJobs(rows, query: "cloud: sonnet").count, 1)
     }
 
+    // Workers table (main window): running first, then queued, then finished;
+    // tier from level ("–" when absent); elapsed like the popover.
+    func testWorkerOrderTierAndElapsed() throws {
+        let rows = try queue().jobs()
+        let sorted = sortWorkerRows(rows)
+        let ranks = sorted.map { workerStateRank($0.state) }
+        XCTAssertEqual(ranks, ranks.sorted()) // non-decreasing: running, queued, finished
+        XCTAssertLessThan(workerStateRank("running"), workerStateRank("waiting"))
+        XCTAssertLessThan(workerStateRank("waiting"), workerStateRank("paused"))
+        // priority inside a rank: now > high > normal > low
+        func r(_ state: String, _ prio: String?, _ secs: Double?, _ level: Int?) -> QueueResponse.Row {
+            QueueResponse.Row(slot: nil, kind: "job", id: nil, state: state, stateText: nil, priority: prio,
+                              session: nil, model: nil, instance: nil, task: nil, activity: nil, now: nil,
+                              seconds: secs, summary: nil, actions: nil, topic: nil, level: level, local: nil)
+        }
+        XCTAssertEqual(sortWorkerRows([r("running", "low", 100, nil), r("running", "now", 5, nil), r("running", "high", 900, nil)]).map(\.priority), ["now", "high", "low"])
+        // oldest first inside the same priority
+        XCTAssertEqual(sortWorkerRows([r("waiting", "normal", 10, nil), r("waiting", "normal", 300, nil)]).map(\.seconds), [300, 10])
+        XCTAssertEqual(tierText(r("running", nil, 0, 1)), "L1")
+        XCTAssertEqual(tierText(r("running", nil, 0, 2)), "L2")
+        XCTAssertEqual(tierText(r("running", nil, 0, nil)), "–")
+        XCTAssertEqual(elapsedText(r("running", nil, 720, nil)), "12m")
+        XCTAssertEqual(elapsedText(r("paused", nil, nil, nil)), "0s")
+        XCTAssertTrue(workerFinished(r("done", nil, 0, nil)))
+        XCTAssertFalse(workerFinished(r("waiting", nil, 0, nil)))
+    }
+
+    // Row actions mirror the popover: pause/continue, stop (confirm), priorities offered.
+    func testWorkerActionsMirrorPopover() throws {
+        // A running row as the router offers it today (no bare stop; kill is for finished rows).
+        let json = #"{"id":"r","state":"running","actions":["pause","back-to-queue","freeze","deep-freeze","to-local","prio-low","prio-normal","prio-high","prio-now"]}"#
+        let running = try JSONDecoder().decode(QueueResponse.Row.self, from: Data(json.utf8))
+        let acts = workerActions(running).map(\.action)
+        XCTAssertTrue(acts.contains("pause"))
+        XCTAssertFalse(acts.contains("stop")) // no destructive action offered while running
+        XCTAssertEqual(workerActions(running).first(where: { $0.action == "pause" })!.confirm, false)
+        // a finished row that offers kill gets a confirmed stop
+        let done = try JSONDecoder().decode(QueueResponse.Row.self, from: Data(#"{"id":"d","state":"done","actions":["kill"]}"#.utf8))
+        XCTAssertEqual(workerActions(done).map(\.label), ["stop"])
+        XCTAssertEqual(workerActions(done).first(where: { $0.action == "stop" })?.confirm, true)
+        // a paused row with start-now gets "continue"
+        let json = #"{"id":"p","state":"paused","actions":["resume","stop"]}"#
+        let p = try JSONDecoder().decode(QueueResponse.Row.self, from: Data(json.utf8))
+        XCTAssertEqual(workerActions(p).map(\.label), ["continue", "stop"])
+        // priority labels drop the prio- prefix
+        let json2 = #"{"id":"q","state":"waiting","actions":["start-now","prio-low","prio-high"]}"#
+        let q2 = try JSONDecoder().decode(QueueResponse.Row.self, from: Data(json2.utf8))
+        XCTAssertEqual(workerActions(q2).map(\.label), ["start now", "low", "high"])
+    }
+
     func testMachineBadgeAndRequest() throws {
         XCTAssertEqual(machineBadge(nil), "normal")
         let tz = TimeZone(identifier: "UTC")!

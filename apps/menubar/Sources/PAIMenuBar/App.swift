@@ -68,12 +68,15 @@ struct SettingsView: View {
     }
 }
 
-/// Drives refresh cadence (1 s while the popover is open, 15 s while closed)
-/// and the menu bar title.
+/// Drives refresh cadence (1 s while the popover or the main window is open,
+/// 15 s while neither is) and the menu bar title.
 @MainActor
 final class Poller: ObservableObject {
     @Published var title = "PAI"
+    /// Popover open.
     @Published var visible = false
+    /// Main window open (drives fast polling too).
+    @Published var mainWindowOpen = false
     private var started = false
 
     func start() {
@@ -90,9 +93,9 @@ final class Poller: ObservableObject {
                 case .transcribing: title = "… " + title
                 default: break
                 }
-                // 1 s while the popover is open, 15 s while closed; sliced so open/close takes effect at once
+                // 1 s while the popover or main window is open, 15 s otherwise; sliced so open/close takes effect at once
                 let began = Date()
-                while Date().timeIntervalSince(began) < (visible ? Store.openInterval : Store.closedInterval) {
+                while Date().timeIntervalSince(began) < ((visible || mainWindowOpen) ? Store.openInterval : Store.closedInterval) {
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
             }
@@ -100,11 +103,72 @@ final class Poller: ObservableObject {
     }
 }
 
+/// The main window's tab. Persisted so a reopened window remembers the last one.
+enum MainTab: String, CaseIterable, Identifiable {
+    case workers = "Workers"
+    case flow = "Flow"
+    case cockpit = "Cockpit"
+    case settings = "Settings"
+    var id: String { rawValue }
+
+    /// The sidebar order shown in the window.
+    static var ordered: [MainTab] { [.workers, .flow, .cockpit, .settings] }
+}
+
+/// Opens the main window (and brings the app to the front so it can be focused
+/// and shows in Cmd-Tab). Works from the popover button, the menu command and
+/// the --show-main / PAI_SHOW_MAIN launch flags used for headless checks.
+@MainActor
+func openMainWindow() {
+    NSApp.activate(ignoringOtherApps: true)
+    // Trigger the WindowGroup scene (its commands are wired to the window id).
+    NSApp.sendAction(#selector(NSApplication.unhideAllApplications(_:)), to: nil, from: nil)
+    Task { @MainActor in
+        for _ in 0..<10 {
+            if let win = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" || $0.title == "PAI" }) {
+                NSApp.setActivationPolicy(.regular)
+                win.makeKeyAndOrderFront(nil)
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+}
+
+/// Renders a SwiftUI view offscreen to a PNG (no window, no screen capture).
+/// WKWebView content is blank in this mode — live proof uses --show-main.
+@MainActor
+func renderSnapshot<V: View>(_ view: V, size: CGSize, to url: URL) -> Bool {
+    let host = NSHostingView(rootView: AnyView(view))
+    host.frame = CGRect(origin: .zero, size: size)
+    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
+    host.cacheDisplay(in: host.bounds, to: rep)
+    guard let data = rep.representation(using: .png, properties: [:]) else { return false }
+    do { try data.write(to: url); return true } catch { return false }
+}
+
+/// Debug hook: `--snapshot <path>` renders the main window content offscreen and exits.
+func maybeSnapshotAndExit() {
+    guard let idx = CommandLine.arguments.firstIndex(of: "--snapshot") else { return }
+    guard idx + 1 < CommandLine.arguments.count else { exit(2) }
+    let path = CommandLine.arguments[idx + 1]
+    let ok = DispatchQueue.main.sync { renderSnapshot(MainRoot(poller: Poller()), size: CGSize(width: 1000, height: 700), to: URL(fileURLWithPath: path)) }
+    exit(ok ? 0 : 1)
+}
+
 @main
 struct PAIApp: App {
     @StateObject private var poller = Poller()
 
-    init() { LoginItem.registerOnFirstRun() }
+    init() {
+        LoginItem.registerOnFirstRun()
+        maybeSnapshotAndExit()
+        // Headless proof hooks: open the main window at startup (--show-main or PAI_SHOW_MAIN=1).
+        let wantsMain = CommandLine.arguments.contains("--show-main") || ProcessInfo.processInfo.environment["PAI_SHOW_MAIN"] == "1"
+        if wantsMain {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { openMainWindow() }
+        }
+    }
 
     var body: some Scene {
         MenuBarExtra {
@@ -118,6 +182,89 @@ struct PAIApp: App {
             Text(poller.title).task { poller.start(); DictationController.shared.start(); MainWindowController.shared.show() }
         }
         .menuBarExtraStyle(.window)
+
+        // The main window. LSUIElement keeps the Dock icon hidden while only
+        // the menu bar is used; MainWindow flips the activation policy to
+        // .regular while it is open so the window can be focused and appears
+        // in Cmd-Tab, and back to .accessory when it closes.
+        Window("PAI", id: "main") {
+            MainRoot(poller: poller)
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
+                    if (n.object as? NSWindow)?.identifier?.rawValue == "main" {
+                        NSApp.setActivationPolicy(.regular)
+                        poller.mainWindowOpen = true
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { n in
+                    guard let win = n.object as? NSWindow, win.identifier?.rawValue == "main" else { return }
+                    // Back to accessory only when no other window is visible (the Settings window counts too).
+                    if !NSApp.windows.contains(where: { $0.isVisible && $0.identifier?.rawValue != "main" }) {
+                        NSApp.setActivationPolicy(.accessory)
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { n in
+                    guard let win = n.object as? NSWindow, win.identifier?.rawValue == "main" else { return }
+                    poller.mainWindowOpen = false
+                    if !NSApp.windows.contains(where: { $0.isVisible }) { NSApp.setActivationPolicy(.accessory) }
+                }
+        }
+        .defaultSize(width: 1000, height: 700)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Open PAI window") { openMainWindow() }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
+            }
+        }
+    }
+}
+
+/// Sidebar + detail for the main window.
+struct MainRoot: View {
+    @ObservedObject var poller: Poller
+    @State private var selection: MainTab? = MainTab(rawValue: UserDefaults.standard.string(forKey: "pai.mainTab") ?? "") ?? .workers
+
+    var body: some View {
+        NavigationSplitView {
+            List(MainTab.ordered, selection: $selection) { tab in
+                Label(tab.rawValue, systemImage: icon(tab)).tag(tab)
+            }
+            .navigationTitle("PAI")
+        } detail: {
+            switch selection ?? .workers {
+            case .workers: WorkersView(store: Store.shared, endpoints: EndpointManager.shared)
+            case .flow: WebPane(path: "cockpit/flow", endpoints: EndpointManager.shared)
+            case .cockpit: WebPane(path: "cockpit", endpoints: EndpointManager.shared)
+            case .settings: SettingsTab()
+            }
+        }
+        .onChange(of: selection) { sel in
+            if let t = sel { UserDefaults.standard.set(t.rawValue, forKey: "pai.mainTab") }
+        }
+    }
+
+    func icon(_ tab: MainTab) -> String {
+        switch tab {
+        case .workers: return "list.bullet"
+        case .flow: return "point.toward.line.connected"
+        case .cockpit: return "gauge.with.dots.needle.bottom.50percent"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+/// Settings tab: the existing popover settings embedded, with a note that the
+/// full cockpit lives in its own tab.
+struct SettingsTab: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Settings").font(.title2.bold())
+                SettingsView()
+                Divider()
+                Text("Full cockpit controls live in the Cockpit tab.").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(16)
+        }
     }
 }
 
