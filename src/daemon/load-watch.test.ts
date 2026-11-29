@@ -1260,3 +1260,232 @@ describe("cockpit HTTP runtime start always wins over the stopped marker", () =>
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// memory flight recorder (src/daemon/memory-recorder.ts): parsing from fixture
+// output, 7-day rotation, panic correlation picks the right window.
+// ---------------------------------------------------------------------------
+
+import {
+  appendMemorySample,
+  findNewestPanic,
+  formatSampleRow,
+  parseGpuMemory,
+  parsePanicString,
+  parseSwapUsageLine,
+  parseVmStatPages,
+  parseWiredLimit,
+  readMemorySamples,
+  reportPreviousPanic,
+  takeMemorySample,
+  windowBefore,
+  windowSince,
+  type MemoryExec,
+  type MemorySample,
+} from "./memory-recorder.js";
+import { parseLastDuration } from "../cli/commands/memory-recorder.js";
+
+describe("memory-recorder: parsing from fixture output", () => {
+  // fixture output copied from the real machine (2026-11-29), trimmed to what the parsers read
+  const VM_STAT_FIXTURE = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                    46349.
+Pages active:                                1315978.
+Pages inactive:                              1433055.
+Pages speculative:                              5955.
+Pages throttled:                                   0.
+Pages wired down:                            4239721.
+Pages purgeable:                               50866.
+"Translation faults":                      114349643.
+Swapouts:                                      1234567.
+`;
+
+  it("vm_stat pages: raw counts, page size, swapouts; null when wired is missing", () => {
+    const p = parseVmStatPages(VM_STAT_FIXTURE);
+    expect(p).toEqual({ pageSize: 16384, free: 46349, active: 1315978, inactive: 1433055, wired: 4239721, compressor: undefined, swapouts: 1234567 });
+    expect(parseVmStatPages("garbage")).toBe(null);
+    // the trailing-dot trap: a zero page count must not read as its first digit
+    expect(parseVmStatPages("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages wired down:                    0.\n").wired).toBe(0);
+  });
+
+  it("vm_stat compressor is read when present", () => {
+    const p = parseVmStatPages(VM_STAT_FIXTURE.replace("Swapouts:", "Pages occupied by compressor:                       240000.\nSwapouts:"));
+    expect(p?.compressor).toBe(240000);
+  });
+
+  it("swapusage parses bytes; a failed sysctl yields undefined", () => {
+    expect(parseSwapUsageLine("vm.swapusage: total = 2048.00M  used = 1240.75M  free = 807.25M\n")).toEqual({ total: 2048 * 1024 ** 2, used: 1240.75 * 1024 ** 2 });
+    expect(parseSwapUsageLine("sysctl: sysctl fmt -1 1024 1: Operation not permitted")).toBeUndefined();
+  });
+
+  it("wired limit parses MB; failure yields undefined", () => {
+    expect(parseWiredLimit("iogpu.wired_limit_mb = 98304\n")).toBe(98304);
+    expect(parseWiredLimit("sysctl: unknown oid")).toBeUndefined();
+  });
+
+  it("ioreg GPU memory: in use and alloc, bytes; the '(driver)' variant is not mistaken for plain in-use", () => {
+    const ioreg = `+-o AGXAcceleratorG17X  <class AGXAcceleratorG17X, id 0x1000008af>
+    {
+      "PerformanceStatistics" = {"In use system memory (driver)"=0,"Alloc system memory"=125694361600,"Tiler Utilization %"=1,"Device Utilization %"=100,"In use system memory"=95601475584}
+      "IOClass" = "AGXAcceleratorG17X"
+    }
+`;
+    expect(parseGpuMemory(ioreg)).toEqual({ inUse: 95601475584, alloc: 125694361600 });
+    expect(parseGpuMemory("nothing")).toEqual({});
+  });
+
+  it("panic string is extracted from a panic-full report", () => {
+    const report = `Anonymous app info\npanic(cpu 5 caller 0x8): "allocate_buffer: BufferDescriptor::withOptions options 3, size 94420992 align 4000 failed"@MemDescRelay.cpp:202\nrest of the report`;
+    expect(parsePanicString(report)).toBe('panic(cpu 5 caller 0x8): "allocate_buffer: BufferDescriptor::withOptions options 3, size 94420992 align 4000 failed"@MemDescRelay.cpp:202');
+    expect(parsePanicString("no panic here")).toBe("no panic here");
+  });
+
+  it("takeMemorySample fills every field from injected exec; a failing source omits its field", async () => {
+    const exec: MemoryExec = async (cmd) => {
+      if (cmd === "vm_stat") return VM_STAT_FIXTURE;
+      if (cmd === "sysctl") throw new Error("denied");
+      if (cmd === "ioreg") return `{"In use system memory"=95601475584,"Alloc system memory"=125694361600}`;
+      return "";
+    };
+    const s = await takeMemorySample({ now: () => 1_700_000_000_000, exec, load: () => [3.2, 4.5], write: () => {} });
+    expect(s.load1).toBe(3.2);
+    expect(s.load5).toBe(4.5);
+    expect(s.pages?.wired).toBe(4239721);
+    expect(s.gpuInUseBytes).toBe(95601475584);
+    expect(s.swap).toBeUndefined(); // sysctl failed: field omitted, tick did not throw
+    expect(s.gpuWiredLimitMb).toBeUndefined();
+  });
+
+  it("takeMemorySample footprints listed servers via lsof+footprint; skips ones with no listener", async () => {
+    const exec: MemoryExec = async (cmd, args) => {
+      if (cmd === "lsof") return String(args[1]).includes("8000") ? "4242\n" : "";
+      if (cmd === "footprint") return "Footprint: 6.35 GB\n";
+      return "";
+    };
+    const s = await takeMemorySample({ now: () => 1, exec, load: () => [0, 0], servers: () => [{ name: "gyro-m", port: 8000 }, { name: "gyro-l", port: 8001 }], write: () => {} });
+    expect(s.servers).toEqual({ "gyro-m": 6502 }); // 6.35 GB → MB, rounded
+    expect(s.servers?.["gyro-l"]).toBeUndefined();
+  });
+});
+
+describe("memory-recorder: rotation (7 days)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "memrec-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("appends JSONL lines and drops samples older than the retention window", () => {
+    const path = join(dir, "r.jsonl");
+    const now = Date.parse("2026-11-29T12:00:00Z");
+    appendMemorySample(path, { ts: new Date(now - 8 * 86_400_000).toISOString(), load1: 1, load5: 1 }, now); // 8 days old
+    appendMemorySample(path, { ts: new Date(now - 6 * 86_400_000).toISOString(), load1: 2, load5: 2 }, now); // kept
+    appendMemorySample(path, { ts: new Date(now).toISOString(), load1: 3, load5: 3 }, now);
+    const lines = readFileSync(path, "utf8").trim().split("\n");
+    expect(lines.length).toBe(2);
+    expect(JSON.parse(lines[0]!).load1).toBe(2);
+    expect(JSON.parse(lines[1]!).load1).toBe(3);
+  });
+
+  it("torn lines are skipped on read and never crash the append", () => {
+    const path = join(dir, "t.jsonl");
+    writeFileSync(path, '{"ts":"2026-11-29T12:00:00Z","load1":1,"load5":1}\n{"ts":"2026-11-29T12:01:00Z"\n');
+    appendMemorySample(path, { ts: "2026-11-29T12:02:00Z", load1: 2, load5: 2 }, Date.parse("2026-11-29T12:02:00Z"));
+    expect(readMemorySamples(path).map((s) => s.load1)).toEqual([1, 2]);
+  });
+
+  it("rewrite path keeps only the retained window when past slack", () => {
+    const path = join(dir, "big.jsonl");
+    const now = Date.parse("2026-11-29T12:00:00Z");
+    const lines: string[] = [];
+    for (let i = 0; i < 1200; i++) lines.push(JSON.stringify({ ts: new Date(now - i * 60_000).toISOString(), load1: 1, load5: 1 }));
+    writeFileSync(path, lines.join("\n") + "\n");
+    appendMemorySample(path, { ts: new Date(now).toISOString(), load1: 9, load5: 9 }, now);
+    const kept = readMemorySamples(path);
+    expect(kept.length).toBeLessThanOrEqual(Math.ceil((7 * 86_400_000) / 60_000) + 1); // at most 7 days of samples, newest last
+    expect(kept.at(-1)!.load1).toBe(9);
+  });
+});
+
+describe("memory-recorder: panic correlation picks the right window", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mempanic-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const panicAt = Date.parse("2026-11-29T15:33:56Z");
+
+  it("windowBefore takes the last 15 strictly before the panic", () => {
+    const samples: MemorySample[] = [];
+    for (let i = 0; i < 40; i++) samples.push({ ts: new Date(panicAt - (40 - i) * 60_000).toISOString(), load1: i, load5: i });
+    samples.push({ ts: new Date(panicAt + 60_000).toISOString(), load1: 99, load5: 99 }); // after the panic: never printed
+    const w = windowBefore(samples, panicAt, 15);
+    expect(w.length).toBe(15);
+    expect(w[0]!.load1).toBe(24);
+    expect(w.at(-1)!.load1).toBe(38);
+  });
+
+  it("findNewestPanic picks the newest panic-full report, incl. Retired/", () => {
+    const root = join(dir, "DR");
+    mkdirSync(join(root, "Retired"), { recursive: true });
+    writeFileSync(join(root, "panic-full-2026-11-29-153356-Mac.panic"), "panic(cpu 5): x");
+    writeFileSync(join(root, "Retired", "panic-full-2026-11-28-090000-Mac.panic"), "old panic");
+    writeFileSync(join(root, "not-a-panic.txt"), "ignore");
+    const now = Date.parse("2026-11-30T00:00:00Z");
+    utimesSync(join(root, "Retired", "panic-full-2026-11-28-090000-Mac.panic"), new Date(now - 2 * 86_400_000), new Date(now - 2 * 86_400_000));
+    utimesSync(join(root, "panic-full-2026-11-29-153356-Mac.panic"), new Date(panicAt), new Date(panicAt));
+    const p = findNewestPanic(root, now);
+    expect(p?.path).toContain("panic-full-2026-11-29");
+    expect(p?.at).toBe(panicAt);
+  });
+
+  it("a panic older than 30 days is ignored; a missing directory yields null", () => {
+    const root = join(dir, "DR-old");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "panic-full-2026-10-01-000000-Mac.panic"), "ancient");
+    const now = Date.parse("2026-11-30T00:00:00Z");
+    utimesSync(join(root, "panic-full-2026-10-01-000000-Mac.panic"), new Date(now - 40 * 86_400_000), new Date(now - 40 * 86_400_000));
+    expect(findNewestPanic(root, now)).toBe(null);
+    expect(findNewestPanic(join(dir, "does-not-exist"), now)).toBe(null);
+  });
+
+  it("reportPreviousPanic prints the panic string and the 15 samples before it; skips when already recorded after", () => {
+    const root = join(dir, "DR2");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "panic-full-2026-11-29-153356-Mac.panic"), 'panic(cpu 5 caller 0x8): "allocate_buffer failed"@MemDescRelay.cpp:202');
+    utimesSync(join(root, "panic-full-2026-11-29-153356-Mac.panic"), new Date(panicAt), new Date(panicAt));
+    const samplesPath = join(dir, "s.jsonl");
+    const lines: string[] = [];
+    for (let i = 0; i < 20; i++) lines.push(JSON.stringify({ ts: new Date(panicAt - (20 - i) * 60_000).toISOString(), load1: i, load5: i }));
+    writeFileSync(samplesPath, lines.join("\n") + "\n");
+
+    const printed: string[] = [];
+    reportPreviousPanic({ panicRoot: root, samplesPath, now: () => Date.parse("2026-11-30T00:00:00Z"), write: (l) => printed.push(l) });
+    expect(printed[0]).toContain("kernel panic");
+    expect(printed[0]).toContain("allocate_buffer failed");
+    // header + 15 rows: the newest 15 before the panic, oldest first
+    expect(printed.length).toBe(3 + 15);
+    const rows = printed.slice(3);
+    expect(rows[0]).toContain(formatSampleRow({ ts: new Date(panicAt - 15 * 60_000).toISOString(), load1: 4, load5: 4 }).split(" ")[0]);
+    expect(rows.at(-1)).toContain(formatSampleRow({ ts: new Date(panicAt - 60_000).toISOString(), load1: 19, load5: 19 }).split(" ")[0]);
+
+    // a sample recorded after the panic means the recorder survived it: nothing to print
+    writeFileSync(samplesPath, lines.join("\n") + "\n" + JSON.stringify({ ts: new Date(panicAt + 60_000).toISOString(), load1: 99, load5: 99 }) + "\n");
+    const again: string[] = [];
+    reportPreviousPanic({ panicRoot: root, samplesPath, now: () => Date.parse("2026-11-30T00:00:00Z"), write: (l) => again.push(l) });
+    expect(again).toEqual([]);
+
+    // no samples at all before the panic (fresh install): nothing to print
+    rmSync(samplesPath, { force: true });
+    const none: string[] = [];
+    reportPreviousPanic({ panicRoot: root, samplesPath, now: () => Date.parse("2026-11-30T00:00:00Z"), write: (l) => none.push(l) });
+    expect(none).toEqual([]);
+  });
+
+  it("windowSince filters by the tail window; parseLastDuration accepts m/h/d and rejects junk", () => {
+    const now = Date.parse("2026-11-29T12:00:00Z");
+    const samples: MemorySample[] = [
+      { ts: new Date(now - 45 * 60_000).toISOString(), load1: 1, load5: 1 },
+      { ts: new Date(now - 30 * 60_000).toISOString(), load1: 2, load5: 2 },
+      { ts: new Date(now - 1 * 60_000).toISOString(), load1: 3, load5: 3 },
+    ];
+    expect(windowSince(samples, now, 30 * 60_000).map((s) => s.load1)).toEqual([2, 3]);
+    expect(parseLastDuration("30m")).toBe(30 * 60_000);
+    expect(parseLastDuration("2h")).toBe(2 * 3_600_000);
+    expect(parseLastDuration("7d")).toBe(7 * 86_400_000);
+    expect(() => parseLastDuration("junk")).toThrow();
+  });
+});
