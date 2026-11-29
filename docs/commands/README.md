@@ -580,6 +580,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai worker roles unset` | Remove a class (runs then use the active provider) |
 | `pai worker route` | Print the routing table: per delegation tier the ordered models |
 | `pai worker run` | Run one task on a worker (another provider or model) |
+| `pai worker sandbox-check` | Smoke-check the worker write sandbox exactly as an L2 runs it |
 | `pai worker say` | Send a message to a running or queued worker |
 | `pai worker status-line` | One-line worker summary for a status bar |
 | `pai worker test-run` | Run a test command; when it goes silent, say where it is stuck |
