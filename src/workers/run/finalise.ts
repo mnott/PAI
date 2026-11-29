@@ -26,6 +26,7 @@ import {
   archiveEmptyResult,
   commitLines,
   recordWorktree,
+  copyScratchReports,
 } from "../worktree.js";
 import { AG2_REASK_TEXT, applyClaimCheck, type WorkerReport } from "../report.js";
 import { scanWorkerRun } from "../scan.js";
@@ -218,6 +219,11 @@ export async function finaliseRun(f: FinaliseArgs): Promise<number> {
   const salvaged = f.worktree
     ? salvageOnExit(ledger, wid, status.label || UNLABELED, f.worktree.dir)
     : [];
+  // a findings worker's report lives in .pai-scratch/ and dies with the tree: keep a durable copy
+  if (f.worktree) {
+    const kept = copyScratchReports(logDir, wid, f.worktree.dir);
+    if (kept.length) status.reportFiles = [...new Set([...(status.reportFiles ?? []), ...kept])];
+  }
   if (salvaged.length) {
     const msg = `WORKER-SALVAGE: committed uncommitted edits (${salvaged.join(", ")})`;
     report = { ...(report ?? {}), notes: [report?.notes ?? f.fallbackText, msg].filter(Boolean).join("\n"), result: report?.result ?? "-" };

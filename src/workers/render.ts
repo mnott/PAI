@@ -601,6 +601,9 @@ export function renderTable(
     const m = scanLine(s.findings);
     return m ? "  " + c(s.findings?.block ? "red" : "yellow", m) : "";
   };
+  // "findings: <dir>" when the run left report files saved outside its worktree
+  const findingsMark = (s: WorkerStatus): string =>
+    s.reportFiles?.length ? "  " + c("dim", `findings: ${s.reportFiles[0]!.replace(/(\/findings\/[^/]+)\/.*$/, "$1")}`) : "";
   // the stretch applies while low power is on and a run's limit is minutes-based
   const lowPowerMark = lowPowerStretchActive() ? `  low power x${lowPowerFactor()}` : "";
   const timeMark = (s: WorkerStatus): string => {
@@ -735,7 +738,7 @@ export function renderTable(
     const tag = sessionTag(s);
     lines.push(
       treeLine(
-        `${chain ? "  " : rowPrefix(depth, subLast)}${s.id}${inboxMark(s)} ${provTag(s)}${tag ? " " + tag : ""}  ${c(col, (s.state === "lost" ? "? lost" : s.state).padEnd(6))} rc=${s.rc}  ${String(s.secs ?? "?").padStart(4)}s  turns ${String(s.turns).padStart(2)}  tools ${String(s.tools).padStart(2)}  ${basename(s.cwd)}${branchMark(s)}${treeMark(s)}${timeMark(s)}${deniedMark(s)}${scanMark(s)}${reportMark(s)}${endLabel(s) ? "  " + c("dim", `[${endLabel(s)}]`) : ""}  ${s.label}`,
+        `${chain ? "  " : rowPrefix(depth, subLast)}${s.id}${inboxMark(s)} ${provTag(s)}${tag ? " " + tag : ""}  ${c(col, (s.state === "lost" ? "? lost" : s.state).padEnd(6))} rc=${s.rc}  ${String(s.secs ?? "?").padStart(4)}s  turns ${String(s.turns).padStart(2)}  tools ${String(s.tools).padStart(2)}  ${basename(s.cwd)}${branchMark(s)}${treeMark(s)}${timeMark(s)}${deniedMark(s)}${scanMark(s)}${findingsMark(s)}${reportMark(s)}${endLabel(s) ? "  " + c("dim", `[${endLabel(s)}]`) : ""}  ${s.label}`,
         chain,
         last
       )

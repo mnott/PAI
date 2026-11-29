@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { saveStatus, type WorkerStatus } from "./status.js";
-import { archiveWorktree, mergeWorker, worktreePath } from "./worktree.js";
+import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
+import { archiveWorktree, copyScratchReports, mergeWorker, worktreePath } from "./worktree.js";
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
@@ -117,5 +117,49 @@ describe("merge keeps a worker's ignored outputs", () => {
     expect(existsSync(join(left, "out/run/annotated.pdf"))).toBe(true);
     expect(existsSync(join(left, "node_modules"))).toBe(false);
     expect(lines.filter((l) => l.includes(left) && /MB/.test(l))).toHaveLength(1);
+  });
+
+  it("finish copies .pai-scratch reports (nested too) to <logDir>/findings/<id>/, skipping binaries and big files", () => {
+    const id = "find1";
+    const { logDir } = setup(id);
+    const dir = worktreePath(logDir, id);
+    mkdirSync(join(dir, ".pai-scratch/.pai-scratch"), { recursive: true });
+    writeFileSync(join(dir, ".pai-scratch/REPORT.md"), "# top\n");
+    writeFileSync(join(dir, ".pai-scratch/.pai-scratch/NESTED.md"), "# nested\n");
+    writeFileSync(join(dir, ".pai-scratch/bin.md"), Buffer.from([65, 0, 66]));
+    writeFileSync(join(dir, ".pai-scratch/huge.md"), Buffer.alloc(2 * 1024 * 1024 + 1, 97));
+    writeFileSync(join(dir, ".pai-scratch/x.txt"), "no");
+    const got = copyScratchReports(logDir, id, dir);
+    const dest = join(logDir, "findings", id);
+    expect(got.sort()).toEqual([join(dest, ".pai-scratch/NESTED.md"), join(dest, "REPORT.md")].sort());
+    expect(readFileSync(join(dest, "REPORT.md"), "utf8")).toBe("# top\n");
+    expect(existsSync(join(dest, "bin.md"))).toBe(false);
+    expect(existsSync(join(dest, "huge.md"))).toBe(false);
+  });
+
+  it("a continuation copies into the chain root's folder", () => {
+    const { logDir } = setup("find2a");
+    const dir = worktreePath(logDir, "find2a");
+    saveStatus(logDir, { ...loadStatus(logDir, "find2a")!, id: "find2b", resumedFrom: "find2a" });
+    mkdirSync(join(dir, ".pai-scratch"), { recursive: true });
+    writeFileSync(join(dir, ".pai-scratch/R.md"), "r");
+    const got = copyScratchReports(logDir, "find2b", dir);
+    expect(got).toEqual([join(logDir, "findings", "find2a", "R.md")]);
+  });
+
+  it("discard after finish leaves the copy and records reportFiles; gc archive copies before removing", () => {
+    for (const id of ["find3", "find4"]) {
+      const { logDir } = setup(id);
+      const dir = worktreePath(logDir, id);
+      mkdirSync(join(dir, ".pai-scratch/.pai-scratch"), { recursive: true });
+      writeFileSync(join(dir, ".pai-scratch/.pai-scratch/DESKTOP-APP.md"), "report");
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      archiveWorktree(logDir, id, dir, `worker/${id}`);
+      err.mockRestore();
+      expect(existsSync(dir)).toBe(false);
+      const kept = join(logDir, "findings", id, ".pai-scratch/DESKTOP-APP.md");
+      expect(readFileSync(kept, "utf8")).toBe("report");
+      expect(loadStatus(logDir, id)?.reportFiles).toEqual([kept]);
+    }
   });
 });
