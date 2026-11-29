@@ -1,8 +1,9 @@
 /**
  * cockpit-flow-page.ts — the standalone work-flow page: inline SVG of the
- * session→worker→continuation→merge graph, served by GET /cockpit/flow.
- * Vanilla ES5-ish JS, no framework; fetches "/cockpit/flow.json" absolutely so
- * it works embedded in a WKWebView too. Dark theme matches the cockpit.
+ * session→worker→continuation→merge graph laid out on a time axis, served by
+ * GET /cockpit/flow. Vanilla ES5-ish JS, no framework; fetches
+ * "/cockpit/flow.json" absolutely so it works embedded in a WKWebView too.
+ * Dark theme matches the cockpit.
  */
 
 /** State → fill colour (dark-theme palette). */
@@ -17,7 +18,6 @@ const EDGE_STYLE: Record<string, string> = {
   continuation: "stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4",
   fallthrough: "stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4",
   handoff: "stroke:#e8873a;stroke-width:1.6",
-  merge: "stroke:#46c47a;stroke-width:1.6",
 };
 
 export const flowPageHtml = (): string => String.raw`<!doctype html>
@@ -40,8 +40,11 @@ h1{font-size:15px;margin:0;font-weight:600}
 .node .cloud{stroke-dasharray:5 3;stroke:#e8873a}
 .node .merged{stroke:#46c47a;stroke-width:2.4}
 .node text{fill:#fff;font-size:11px}
+.sess rect{fill:#243156;stroke:#3a4d78}
+.sess text{fill:#c9d2e0;font-size:12px}
 #tip{position:fixed;z-index:9;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px;color:var(--fg);pointer-events:none;display:none;max-width:340px;white-space:pre-wrap}
 #axis{font-size:11px;fill:var(--dim)}
+.merge-mark{stroke:#46c47a;stroke-width:2.2}
 </style></head><body>
 <header><h1>Work flow</h1>
 <div class="tabs" id="tabs"><button data-w="today">Today</button><button data-w="24h">24h</button><button data-w="7d">7d</button></div>
@@ -53,13 +56,14 @@ h1{font-size:15px;margin:0;font-weight:600}
 (function(){
 var NOW=Date.now();
 var STATE_COLOR={"running":"#6b95f5","queued":"#8b93a7","done":"#46c47a","failed":"#ef6b6b","lost":"#ef6b6b","killed":"#ef6b6b","review":"#e8a43a","asking":"#e8a43a","deepfrozen":"#9a6bd8","live":"#6b95f5"};
-var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6","merge":"stroke:#46c47a;stroke-width:1.6"};
-var NODE_W=190,NODE_H=52;
-var win="today",lastJson=null,scrollX=0,scrollY=0;
+var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6"};
+var GUTTER=210,MIN_W=96,NODE_H=52,ROW_H=74,LIVE_SPAN_MS=30*60000;
+var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
 var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
 
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];});}
 function tail(id){var p=id.split(":");return p.length>1?p[p.length-1]:id;}
+function shortId(id){return id.length>10?id.slice(0,8):id;}
 
 function buildLegend(){
   var el=document.getElementById("legend"),h="";
@@ -69,66 +73,91 @@ function buildLegend(){
   el.innerHTML=h;
 }
 
-function axisTicks(nodes,W){
-  var t=[];var min=Infinity,max=-Infinity;
-  for(var i=0;i<nodes.length;i++){if(nodes[i].startedAt){if(nodes[i].startedAt<min)min=nodes[i].startedAt;if(nodes[i].startedAt>max)max=nodes[i].startedAt;}}
-  if(min===Infinity)return t;
-  var hour=3600000,start=Math.floor(min/hour)*hour,end=max||min+hour,n=Math.max(1,Math.round((end-start)/hour));
-  for(var i=0;i<=n;i++){var ms=start+(end-start)*(i/n);t.push({x:20+(W-40)*(i/n),label:new Date(ms).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})});}
+/** Map ms → x on the axis; the axis spans [t0,t1] right of the label gutter. */
+function axisX(ms,t0,pxPerMs){return GUTTER+Math.max(0,ms-t0)*pxPerMs;}
+
+function axisTicks(t0,t1,W){
+  var t=[];var hour=3600000,start=Math.floor(t0/hour)*hour,end=t1;
+  if(end<=start)return t;
+  var n=Math.max(1,Math.round((end-start)/hour));
+  for(var i=0;i<=n;i++){var ms=start+(end-start)*(i/n);t.push({x:axisX(ms,t0,(W-GUTTER-40)/(t1-t0)),label:new Date(ms).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})});}
   return t;
+}
+
+/** Client-side fallback layout (same rules as the server) when JSON has no x/y. */
+function timeline(nodes){
+  var t0=Infinity,t1=-Infinity;
+  for(var i=0;i<nodes.length;i++){var n=nodes[i];if(n.startedAt<t0)t0=n.startedAt;var e=n.endedAt||n.startedAt+LIVE_SPAN_MS;if(e>t1)t1=e;}
+  if(!isFinite(t0))t0=0;if(!isFinite(t1)||t1<=t0)t1=t0+3600000;
+  var pxPerMs=96/(t1-t0);
+  var lanes={};
+  for(var i=0;i<nodes.length;i++){var n=nodes[i];var l=n.kind==="session"?n.id:(n.sessionId?"session:"+n.sessionId:"none");(lanes[l]||(lanes[l]=[])).push(n);}
+  var order=Object.keys(lanes).sort(function(a,b){return laneStart(lanes[a])-laneStart(lanes[b]);});
+  function laneStart(g){var m=Infinity;for(var i=0;i<g.length;i++)if(g[i].startedAt<m)m=g[i].startedAt;return m;}
+  var maxRow=0;
+  for(var k=0;k<order.length;k++){
+    var g=lanes[order[k]];
+    var sess=null;for(var i=0;i<g.length;i++)if(g[i].kind==="session")sess=g[i];
+    if(sess){sess.x=GUTTER;sess.y=maxRow*ROW_H+40;sess.w=MIN_W;maxRow++;}
+    var ws=[];for(var i=0;i<g.length;i++)if(g[i].kind!=="session")ws.push(g[i]);
+    ws.sort(function(a,b){return (a.startedAt||0)-(b.startedAt||0);});
+    var occ=[];
+    for(var j=0;j<ws.length;j++){var w=ws[j];var s=w.startedAt||t0;var e=Math.max(w.endedAt||s+LIVE_SPAN_MS,s+LIVE_SPAN_MS);
+      var r=0;while(occ[r]&&occ[r].some(function(o){return o.end>s&&o.start<e;}))r++;
+      (occ[r]||(occ[r]=[])).push({start:s,end:e});if(r>maxRow)maxRow=r;
+      w.x=axisX(s,t0,pxPerMs);w.y=r*ROW_H+40;w.w=Math.max(MIN_W,(e-s)*pxPerMs);}
+  }
+  return {t0:t0,t1:t1,pxPerMs:pxPerMs,maxRow:maxRow};
 }
 
 function render(data){
   var nodes=data.nodes||[],edges=data.edges||[];
-  // client-side fallback layout if the JSON has no x/y (server normally sends them)
-  if(nodes.length&&!nodes[0].col&&nodes[0].col!==0){layered(nodes,edges);}
+  var ax=null;
+  if(nodes.length&&!(nodes[0].x&&nodes[0].lane)){ax=timeline(nodes);}
   var W=0,H=0;
-  for(var i=0;i<nodes.length;i++){W=Math.max(W,nodes[i].x+NODE_W+40);H=Math.max(H,nodes[i].y+NODE_H+70);}
+  for(var i=0;i<nodes.length;i++){W=Math.max(W,(nodes[i].x||GUTTER)+(nodes[i].w||MIN_W)+40);H=Math.max(H,(nodes[i].y||0)+NODE_H+70);}
+  var t0=ax?ax.t0:(data.t0!==undefined?data.t0:0),t1=ax?ax.t1:(data.t1!==undefined?data.t1:t0+3600000);
+  var pxPerMs=ax?ax.pxPerMs:(data.pxPerMs||((W-GUTTER-40)/(t1-t0))||0);
   svg.setAttribute("width",Math.max(W,600));svg.setAttribute("height",Math.max(H,120));
   var out="";
-  // time axis header
-  var ticks=axisTicks(nodes,W);
+  // time axis header + lane gridlines
+  var ticks=axisTicks(t0,t1,W);
   for(var i=0;i<ticks.length;i++){out+='<line x1="'+ticks[i].x+'" y1="30" x2="'+ticks[i].x+'" y2="40" stroke="#2a3040"/><text id="axis" x="'+ticks[i].x+'" y="26">'+esc(ticks[i].label)+'</text>';}
-  // edges first (under nodes)
   var byId={};for(var i=0;i<nodes.length;i++)byId[nodes[i].id]=nodes[i];
+  // edges first (under nodes)
   for(var i=0;i<edges.length;i++){
     var a=byId[edges[i].from],b=byId[edges[i].to];if(!a||!b)continue;
-    var x1=a.x+NODE_W,y1=a.y+NODE_H/2,x2=b.x,y2=b.y+NODE_H/2;
+    var x1=(a.x||GUTTER)+(a.w||MIN_W),y1=(a.y||0)+NODE_H/2,x2=b.x||GUTTER,y2=(b.y||0)+NODE_H/2;
     var mx=(x1+x2)/2;
     out+='<path d="M'+x1+' '+y1+' C'+mx+' '+y1+' '+mx+' '+y2+' '+x2+' '+y2+'" fill="none" style="'+(EDGE_STYLE[edges[i].kind]||EDGE_STYLE.parent)+'"/>';
   }
-  // nodes
+  // merge markers: a merged run lands on the axis at its end time
+  for(var i=0;i<nodes.length;i++){var n=nodes[i];if(!n.merged)continue;
+    var mx2=axisX(n.endedAt||n.startedAt,t0,pxPerMs),my=(n.y||0)+NODE_H/2;
+    out+='<line class="merge-mark" x1="'+mx2+'" y1="'+(my-9)+'" x2="'+mx2+'" y2="'+(my+9)+'"/><text x="'+(mx2+4)+'" y="'+(my+4)+'" fill="#46c47a" font-size="10">merged</text>';
+  }
+  // nodes: session labels live in the fixed left gutter, workers on the axis
   for(var i=0;i<nodes.length;i++){
-    var n=nodes[i];var cls=n.kind==="session"?"session":"worker";
+    var n=nodes[i];var cls=n.kind==="session"?"node sess":"node worker";
     var extra=(n.cloud?" cloud":"")+(n.merged?" merged":"");
     var fill=n.kind==="session"?"#243156":(STATE_COLOR[n.state]||"#8b93a7");
-    out+='<g class="node '+cls+extra+'" data-id="'+esc(n.id)+'">'
-      +'<rect x="'+n.x+'" y="'+n.y+'" width="'+NODE_W+'" height="'+NODE_H+'" rx="8" fill="'+fill+'"'
+    var x=n.x||GUTTER,y=n.y||0,w=n.w||MIN_W;
+    var label=n.kind==="session"?esc(n.label||shortId(tail(n.id))):esc(tail(n.id));
+    out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'">'
+      +'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+NODE_H+'" rx="8" fill="'+fill+'"'
       +(n.cloud?' stroke-dasharray="5 3" stroke="#e8873a"':"")+(n.merged?' stroke="#46c47a" stroke-width="2.4"':"")+'/>'
-      +'<text x="'+(n.x+10)+'" y="'+(n.y+16)+'">'+esc(tail(n.id))+'</text>'
-      +'<text x="'+(n.x+10)+'" y="'+(n.y+30)+'">'+esc((n.label||"").slice(0,26))+'</text>'
-      +'<text x="'+(n.x+10)+'" y="'+(n.y+44)+'" fill="#c9d2e0">'+esc((n.provider||"")+" "+(n.model||""))+(n.tier?" · "+esc(n.tier):"")+'</text>'
-      +(n.cloud?'<text x="'+(n.x+NODE_W-16)+'" y="'+(n.y+16)+'" fill="#e8873a">☁</text>':"")
-      +'</g>';
+      +'<text x="'+(x+10)+'" y="'+(y+16)+'">'+label+'</text>';
+    if(n.kind==="session"){
+      out+='<text x="'+(x+10)+'" y="'+(y+30)+'" fill="#8b93a7">'+esc(shortId(tail(n.id)))+'</text>';
+    }else{
+      out+='<text x="'+(x+10)+'" y="'+(y+30)+'">'+esc((n.label||"").slice(0,26))+'</text>'
+        +'<text x="'+(x+10)+'" y="'+(y+44)+'" fill="#c9d2e0">'+esc((n.provider||"")+" "+(n.model||""))+(n.tier?" · "+esc(n.tier):"")+'</text>';
+    }
+    if(n.cloud)out+='<text x="'+(x+w-16)+'" y="'+(y+16)+'" fill="#e8873a">☁</text>';
+    out+='</g>';
   }
   svg.innerHTML=out;
   wireTips();
-}
-
-function layered(nodes,edges){
-  var idx={};for(var i=0;i<nodes.length;i++)idx[nodes[i].id]=i;
-  var rev=[];for(var i=0;i<nodes.length;i++)rev.push([]);
-  for(var i=0;i<edges.length;i++){var a=idx[edges[i].from],b=idx[edges[i].to];if(a!==undefined&&b!==undefined)rev[b].push(a);}
-  var depth={};var visiting={};
-  function dfs(v){if(depth[v]!==undefined)return depth[v];if(visiting[v])return 0;visiting[v]=1;var d=0;
-    for(var i=0;i<rev[v].length;i++)d=Math.max(d,dfs(rev[v][i])+1);delete visiting[v];depth[v]=d;return d;}
-  for(var i=0;i<nodes.length;i++)dfs(i);
-  var cols={};var maxCol=0,maxRow=0;
-  var order=[];for(var i=0;i<nodes.length;i++)order.push(i);
-  order.sort(function(a,b){return (nodes[a].startedAt||0)-(nodes[b].startedAt||0);});
-  for(var k=0;k<order.length;k++){var i=order[k];var c=depth[i]||0;if(c>maxCol)maxCol=c;
-    var g=cols[c]||(cols[c]=[]);g.push(i);}
-  for(var c in cols){for(var r=0;r<cols[c].length;r++){var n=nodes[cols[c][r]];n.col=+c;n.row=r;n.x=(+c)*220+20;n.y=r*74+40;if(r>maxRow)maxRow=r;}}
 }
 
 function wireTips(){
@@ -161,7 +190,6 @@ function load(){
   }).catch(function(e){stamp.textContent="fetch failed: "+e.message;});
 }
 
-var lastJsonRaw=null;
 document.getElementById("tabs").addEventListener("click",function(e){
   var b=e.target.closest?e.target.closest("button"):null;if(!b)return;
   win=b.getAttribute("data-w");lastJsonRaw=null;

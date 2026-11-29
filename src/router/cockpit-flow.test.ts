@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildFlowGraph, layoutFlow, type FlowGraph } from "./cockpit-flow.js";
+import { buildFlowGraph, layoutFlow, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
 import type { WorkerStatus } from "../workers/status.js";
 
 /** Minimal status with the fields the builder reads. */
@@ -25,6 +25,10 @@ function mk(id: string, over: Partial<WorkerStatus> = {}): WorkerStatus {
 }
 
 const NOW = Date.parse("2026-11-29T12:00:00");
+/** ms for a "HH:MM" on 2026-11-29. */
+function at(hhmm: string): number {
+  return Date.parse(`2026-11-29T${hhmm}:00`);
+}
 
 describe("buildFlowGraph", () => {
   it("empty input yields an empty graph", () => {
@@ -81,11 +85,11 @@ describe("buildFlowGraph", () => {
     expect(g.edges.filter((e) => e.kind === "handoff")).toEqual([]);
   });
 
-  it("merged run gets merged=true and a synthetic merge node", () => {
+  it("merged run gets merged=true and no duplicate node or edge", () => {
     const g = buildFlowGraph([mk("w", { merged: true })], NOW);
     expect(g.nodes.find((n) => n.id === "w")).toMatchObject({ merged: true });
-    expect(g.nodes.find((n) => n.id === "merge:w")).toMatchObject({ kind: "worker", label: "merged", state: "done" });
-    expect(g.edges.find((e) => e.kind === "merge")).toEqual({ from: "w", to: "merge:w", kind: "merge" });
+    expect(g.nodes.filter((n) => n.id.startsWith("merge:"))).toHaveLength(0);
+    expect(g.edges.filter((e) => e.kind === "merge")).toHaveLength(0);
   });
 
   it("dangling references are ignored (no stub worker nodes)", () => {
@@ -98,18 +102,23 @@ describe("buildFlowGraph", () => {
     const g = buildFlowGraph([mk("w", { session: { id: "s9", name: "" } })], NOW);
     expect(g.nodes.find((n) => n.id === "session:s9")).toMatchObject({ kind: "session", label: "s9" });
   });
+
+  it("workers carry the launching session id for lane grouping", () => {
+    const g = buildFlowGraph([mk("w", { session: { id: "s1", name: "n" } }), mk("orphan")], NOW);
+    expect(g.nodes.find((n) => n.id === "w")).toMatchObject({ sessionId: "s1" });
+    expect(g.nodes.find((n) => n.id === "orphan")).not.toHaveProperty("sessionId");
+  });
+});
+
+describe("sessionLabel", () => {
+  it("prefers the name and falls back to a short id", () => {
+    expect(sessionLabel("orchestrator", "BF5EAF63-7399-40F5-A566-F2F7990F6")).toBe("orchestrator");
+    expect(sessionLabel("", "BF5EAF63-7399-40F5-A566-F2F7990F6")).toBe("BF5EAF63");
+  });
 });
 
 describe("layoutFlow", () => {
   const chain = buildFlowGraph([mk("A"), mk("B", { resumedFrom: "A" }), mk("C", { resumedFrom: "B" })], NOW);
-
-  it("columns strictly increase along every edge", () => {
-    const lay = layoutFlow(chain);
-    const col = new Map(lay.nodes.map((n) => [n.id, n.col]));
-    for (const e of chain.edges) {
-      expect(col.get(e.to)!).toBeGreaterThan(col.get(e.from)!);
-    }
-  });
 
   it("empty graph has zero size", () => {
     const lay = layoutFlow({ nodes: [], edges: [] } as FlowGraph);
@@ -118,21 +127,71 @@ describe("layoutFlow", () => {
     expect(lay.height).toBeGreaterThanOrEqual(0);
   });
 
-  it("rows in a column are ordered by startedAt", () => {
-    const g = buildFlowGraph([mk("late", { started: "2026-11-29 11:00:00" }), mk("early", { started: "2026-11-29 09:00:00" })], NOW);
-    const lay = layoutFlow(g);
-    expect(lay.nodes.find((n) => n.id === "early")!.row).toBeLessThan(lay.nodes.find((n) => n.id === "late")!.row);
-  });
-
   it("a cycle does not hang or crash", () => {
     const g: FlowGraph = { nodes: [{ id: "a", kind: "worker", label: "", state: "done", startedAt: 1 }, { id: "b", kind: "worker", label: "", state: "done", startedAt: 2 }], edges: [{ from: "a", to: "b", kind: "parent" }, { from: "b", to: "a", kind: "parent" }] };
     const lay = layoutFlow(g);
     expect(lay.nodes).toHaveLength(2);
   });
 
-  it("x increases with column and width covers all columns", () => {
-    const lay = layoutFlow(chain);
-    for (const n of lay.nodes) expect(n.x).toBeGreaterThanOrEqual(0);
-    expect(lay.width).toBeGreaterThan(Math.max(...lay.nodes.map((n) => n.col)) * 200);
+  it("x position derives from start time on the axis", () => {
+    const g = buildFlowGraph([mk("early", { started: "2026-11-29 08:00:00" }), mk("late", { started: "2026-11-29 14:00:00" })], NOW);
+    const lay = layoutFlow(g);
+    const e = lay.nodes.find((n) => n.id === "early")!;
+    const l = lay.nodes.find((n) => n.id === "late")!;
+    expect(l.x).toBeGreaterThan(e.x);
+    // x maps linearly: the 6h gap is exactly 6 * pxPerMs apart
+    expect(l.x - e.x).toBeCloseTo((l.startedAt - e.startedAt) * lay.pxPerMs, 3);
+    expect(e.x).toBeGreaterThanOrEqual(lay.gutter);
+  });
+
+  it("width derives from duration, with a minimum for readability", () => {
+    const g = buildFlowGraph([mk("long", { started: "2026-11-29 08:00:00", updated: "2026-11-29 12:00:00" }), mk("short", { started: "2026-11-29 08:00:00", updated: "2026-11-29 08:10:00" })], NOW);
+    const lay = layoutFlow(g);
+    const long = lay.nodes.find((n) => n.id === "long")!;
+    const short = lay.nodes.find((n) => n.id === "short")!;
+    expect(long.w).toBeGreaterThan(short.w);
+    expect(short.w).toBeGreaterThanOrEqual(96);
+    expect(long.x + long.w).toBeLessThanOrEqual(lay.width);
+  });
+
+  it("lanes per session: workers of the same session share a lane, different sessions do not", () => {
+    const g = buildFlowGraph([mk("a1", { session: { id: "sA", name: "A" } }), mk("a2", { session: { id: "sA", name: "A" } }), mk("b1", { session: { id: "sB", name: "B" } })], NOW);
+    const lay = layoutFlow(g);
+    expect(lay.nodes.find((n) => n.id === "a1")!.lane).toBe(lay.nodes.find((n) => n.id === "a2")!.lane);
+    expect(lay.nodes.find((n) => n.id === "b1")!.lane).not.toBe(lay.nodes.find((n) => n.id === "a1")!.lane);
+    // the session node heads its lane and sits in the fixed left gutter
+    const sess = lay.nodes.find((n) => n.id === "session:sA")!;
+    expect(sess.x).toBe(lay.gutter);
+    expect(sess.y).toBeLessThan(lay.nodes.find((n) => n.id === "a1")!.y);
+  });
+
+  it("overlapping nodes within a lane stack into separate rows", () => {
+    const g = buildFlowGraph([mk("x", { started: "2026-11-29 10:00:00", updated: "2026-11-29 11:00:00" }), mk("y", { started: "2026-11-29 10:30:00", updated: "2026-11-29 11:30:00" })], NOW);
+    const lay = layoutFlow(g);
+    expect(lay.nodes.find((n) => n.id === "x")!.row).not.toBe(lay.nodes.find((n) => n.id === "y")!.row);
+    // non-overlapping runs share a row
+    const g2 = buildFlowGraph([mk("p", { started: "2026-11-29 10:00:00", updated: "2026-11-29 10:30:00" }), mk("q", { started: "2026-11-29 11:00:00", updated: "2026-11-29 11:30:00" })], NOW);
+    const lay2 = layoutFlow(g2);
+    expect(lay2.nodes.find((n) => n.id === "p")!.row).toBe(lay2.nodes.find((n) => n.id === "q")!.row);
+  });
+
+  it("no node overlaps the session label gutter", () => {
+    const g = buildFlowGraph([mk("w", { session: { id: "BF5EAF63-7399-40F5-A566-F2F7990F6", name: "" } })], NOW);
+    const lay = layoutFlow(g);
+    for (const n of lay.nodes) expect(n.x).toBeGreaterThanOrEqual(lay.gutter);
+  });
+
+  it("no duplicate merged nodes and no merge edges", () => {
+    const g = buildFlowGraph([mk("m1", { merged: true }), mk("m2", { merged: true, session: { id: "s", name: "n" } })], NOW);
+    expect(g.nodes.filter((n) => n.id.startsWith("merge:"))).toHaveLength(0);
+    expect(g.edges.filter((e) => e.kind === "merge")).toHaveLength(0);
+    const lay = layoutFlow(g);
+    expect(lay.nodes.filter((n) => n.merged)).toHaveLength(2);
+  });
+
+  it("height covers all rows", () => {
+    const g = buildFlowGraph([mk("a", { started: "2026-11-29 10:00:00", updated: "2026-11-29 11:00:00" }), mk("b", { started: "2026-11-29 10:15:00", updated: "2026-11-29 11:15:00" }), mk("c", { started: "2026-11-29 10:30:00", updated: "2026-11-29 11:30:00" })], NOW);
+    const lay = layoutFlow(g);
+    for (const n of lay.nodes) expect(n.y + 52).toBeLessThanOrEqual(lay.height);
   });
 });
