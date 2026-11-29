@@ -1063,6 +1063,22 @@ pai worker wait-file /tmp/a.rc /tmp/b.rc --max 60
 
 See also: `pai worker wait`, `pai worker wait-on`, `pai worker wait-url`
 
+### pai worker sandbox-check
+
+Smoke-check the worker write sandbox exactly as an L2 runs it
+
+```
+pai worker sandbox-check
+```
+
+Starts a probe under a fresh Seatbelt profile built from workers.sandbox, the same block written into a run's --settings file, and asserts what an L2 must and must not do: home write denied, worktree write ok, ~/.pai/locks ok, `ps` works, a pane-exec socket can listen. Run it after merging a sandbox change; exit 1 names the failed check.
+
+```sh
+pai worker sandbox-check
+```
+
+See also: `pai worker run --class implement`
+
 ### pai worker test-run
 
 Run a test command; when it goes silent, say where it is stuck
@@ -2231,6 +2247,7 @@ See also: `pai worker providers`
 | `pai worker wait-on` | Wait for a background job to finish |
 | `pai worker wait-url` | Wait for a server to answer HTTP |
 | `pai worker wait-file` | Wait for files to appear |
+| `pai worker sandbox-check` | Smoke-check the worker write sandbox exactly as an L2 runs it |
 | `pai worker test-run` | Run a test command; when it goes silent, say where it is stuck |
 | `pai worker wait` | Wait for child workers; returns when any finishes or --max elapses |
 | `pai worker model` | Show or set the model a provider uses |
