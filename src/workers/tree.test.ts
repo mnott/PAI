@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launchParent, checkOrphanedChildren, handOverAndRecord } from "./tree.js";
+import { launchParent, checkOrphanedChildren, handOverAndRecord, reparentChildrenTo } from "./tree.js";
 import { loadStatus, loadStatuses, selfProcStart } from "./status.js";
 import { liveDescendantWorkerIds, selectReapable } from "./reap.js";
 import { killTree } from "./kill-tree.js";
@@ -73,6 +73,33 @@ describe("parent end and deadline never stop children", () => {
     expect([...liveDescendantWorkerIds(loadStatuses(dir), "r")].sort()).toEqual(["d1", "d2"]);
     // killTree calls selectReapable without spareIds: nothing is spared there
     expect(selectReapable.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("handoff of a parent with one running + one queued child: both stay alive and are re-parented to the continuation", () => {
+    const dir = logDirWith("l1");
+    statusFile(dir, "run-child", { parent: "l1" });
+    statusFile(dir, "queued-child", { parent: "l1", state: "queued" });
+    // rerunOn detaches the children from the origin before stopping it ("") …
+    const detached = reparentChildrenTo(dir, "l1", "");
+    expect(detached.sort()).toEqual(["queued-child", "run-child"]);
+    expect(loadStatus(dir, "run-child")?.state).toBe("running");
+    expect(loadStatus(dir, "queued-child")?.state).toBe("queued"); // queue position untouched
+    // … and re-parents them onto the continuation once it announces
+    reparentChildrenTo(dir, "", "cont-2");
+    expect(loadStatus(dir, "run-child")?.parent).toBe("cont-2");
+    expect(loadStatus(dir, "queued-child")?.parent).toBe("cont-2");
+    expect(loadStatus(dir, "run-child")?.state).toBe("running");
+    expect(loadStatus(dir, "queued-child")?.state).toBe("queued");
+  });
+
+  it("re-parenting leaves dead-pid children alone for checkOrphanedChildren", () => {
+    const dir = logDirWith("l1b");
+    statusFile(dir, "alive", { parent: "l1b" });
+    statusFile(dir, "corpse", { parent: "l1b", pid: 2147483646 });
+    expect(reparentChildrenTo(dir, "l1b", "cont-3")).toEqual(["alive"]);
+    expect(loadStatus(dir, "corpse")?.parent).toBe("l1b"); // untouched: finalised failed by the orphan check
+    expect(checkOrphanedChildren(dir, "l1b")).toEqual([]);
+    expect(loadStatus(dir, "corpse")?.state).toBe("failed");
   });
 
   it("an explicit tree stop (killTree) still stops the running children, leaves first", async () => {

@@ -244,7 +244,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
       /* already gone */
     }
     // the worker's process tree, build lock and tree go with it (finaliseRun, which reaps, never runs on this path)
-    void reapRunTree(worktree?.dir, wid)
+    void reapRunTree(worktree?.dir, wid, logDir)
       .then(() => releaseBuildsOf(buildsDir(), wid))
       .catch(() => [])
       .finally(() => process.exit(143));
@@ -271,7 +271,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     } catch {
       /* already gone */
     }
-    await reapRunTree(worktree?.dir, wid);
+    await reapRunTree(worktree?.dir, wid, logDir);
     if (worktree) {
       salvageOnExit(ledger, wid, label, worktree.dir, SIGNAL_SALVAGE_MS);
       try {

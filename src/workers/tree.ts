@@ -135,6 +135,22 @@ export function handOverChildren(logDir: string, parent: string): string[] {
 }
 
 /**
+ * Re-parent `parent`'s live (running AND queued) children onto `newId`: their `parent` is rewritten to the
+ * continuation so the new run sees them in its tree and gets their reports. State and queue position are
+ * untouched — a child parked at the slot gate stays parked. Returns the re-parented ids, oldest first.
+ * Never signals anything; only an explicit kill takes the tree down. Dead-pid children are left for
+ * checkOrphanedChildren to finalise.
+ */
+export function reparentChildrenTo(logDir: string, parent: string, newId: string): string[] {
+  const statuses = loadStatuses(logDir);
+  const live = runningChildren(statuses, parent);
+  for (const child of live) {
+    saveStatus(logDir, { ...child, parent: newId });
+  }
+  return live.map((s) => s.id);
+}
+
+/**
  * Hand over and record it: rewrite the children's parent, write
  * "children still running: <ids>" on `parent`'s status (so ps shows what is
  * still in flight under this run) and append a HANDOVER ledger line telling the
