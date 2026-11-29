@@ -532,6 +532,8 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai worker merge` | Merge a worker's branch into your checkout |
 | `pai worker mode` | Switch workers between speed, balanced, budget and local |
 | `pai worker model` | Show or set the model a provider uses |
+| `pai worker note` | Add a line-anchored review note on a worker's diff |
+| `pai worker notes` | List a worker's review notes, or send them back to the agent |
 | `pai worker off` | Stop routing: Agent tool runs on Anthropic again |
 | `pai worker on` | Send Agent-tool subagents to workers |
 | `pai worker pane` | Open a window pane that follows a worker |

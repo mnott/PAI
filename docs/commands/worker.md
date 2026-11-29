@@ -468,6 +468,59 @@ pai worker goal w-20260101-abc 'review the export tests'
 
 See also: `pai worker say`, `pai worker ps`
 
+### pai worker note
+
+Add a line-anchored review note on a worker's diff
+
+```
+pai worker note ID REF TEXT [options]
+```
+
+Records one review note anchored to a file and line range (FILE:LINE or FILE:START-END), stored per worker next to its status. Notes are not sent until `pai worker notes <id> --send`; they survive a resume chain and go to the run the chain ends at. Use it instead of typing file:line pointers into a resume prompt by hand.
+
+| Argument | Required | Description |
+|---|---|---|
+| `ID` | yes | Worker id (see `pai worker ps`) |
+| `REF` | yes | FILE:LINE or FILE:START-END |
+| `TEXT` | yes | The review comment |
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--removed` | flag | — | Anchor to the removed side of the diff (default: added) |
+
+```sh
+pai worker note w-20260101-abc src/a.ts:12 'rename this'
+pai worker note w-20260101-abc src/b.ts:3-9 'keep these lines'
+```
+
+See also: `pai worker notes`, `pai worker resume`
+
+### pai worker notes
+
+List a worker's review notes, or send them back to the agent
+
+```
+pai worker notes ID [options]
+```
+
+Lists the review notes of a worker (see `pai worker note`). With --send: follows the worker's continuation chain to its end and resumes that finished run with the formatted batch of unsent notes (file/line anchored, quote-safe), stamping each note as sent; a running chain end is refused (use `pai worker say`). Prints the new worker id. --clear drops every note without sending.
+
+| Argument | Required | Description |
+|---|---|---|
+| `ID` | yes | Worker id (see `pai worker ps`) |
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--send` | flag | — | Resume the chain end with the unsent notes and mark them sent |
+| `--clear` | flag | — | Drop every note of this worker (no send) |
+
+```sh
+pai worker notes w-20260101-abc
+pai worker notes w-20260101-abc --send
+```
+
+See also: `pai worker note`, `pai worker resume`, `pai worker say`
+
 ### pai worker reroute
 
 Move a queued or running worker to another provider
@@ -2083,6 +2136,8 @@ See also: `pai worker providers`
 | `pai worker status-line` | One-line worker summary for a status bar |
 | `pai worker say` | Send a message to a running or queued worker |
 | `pai worker goal` | Leave a goal note on a running worker |
+| `pai worker note` | Add a line-anchored review note on a worker's diff |
+| `pai worker notes` | List a worker's review notes, or send them back to the agent |
 | `pai worker reroute` | Move a queued or running worker to another provider |
 | `pai worker pause` | Park a worker's next engine request until resume |
 | `pai worker freeze` | Alias of `pai freeze` (--all) and `pai thaw` (--resume) |
