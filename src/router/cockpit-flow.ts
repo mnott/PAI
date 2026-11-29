@@ -145,11 +145,20 @@ export interface FlowLayout {
   pxPerMs: number;
   /** Left gutter reserved for session labels; nodes never start left of it. */
   gutter: number;
+  /** Axis ticks in ms → x order, spaced so labels never collide (≥ MIN_TICK_GAP px apart). */
+  ticks: { ms: number; label: string }[];
 }
 
 /** Left gutter for session labels, and the node/row metrics of the timeline layout. */
 const GUTTER = 210;
-const MIN_W = 96;
+/** Floor width for a node with no measurable duration (live runs, zero-length). */
+const MIN_W = 48;
+/** A worker run of at least this many minutes gets at least MIN_TARGET_W px of width. */
+const TARGET_MINUTES = 10;
+const TARGET_MIN_W = 60;
+/** Axis ticks are never closer than this many pixels apart. */
+const MIN_TICK_GAP = 60;
+const HOUR_MS = 3_600_000;
 const ROW_H = 74;
 /** Minimum visible span when a run has no recorded end (live runs). */
 const LIVE_SPAN_MS = 30 * 60_000;
@@ -163,10 +172,12 @@ export function sessionLabel(name: string | undefined, id: string): string {
 
 /**
  * Timeline layout: every node sits on the time axis drawn above the graph —
- * x = its start time mapped to pixels, width = its duration (min width for
- * readability). Rows are lanes per launching session; workers without a
- * session share a lane. Sessions stack top-down and their workers sit below
- * them, stacked so overlapping runs never collide. No dependencies.
+ * x = its start time mapped to pixels, width = its duration. The scale is
+ * chosen so a TARGET_MINUTES-minute run is at least TARGET_MIN_W px wide; the
+ * SVG grows horizontally as needed (the page scrolls) instead of squeezing the
+ * whole day into the viewport. Rows are lanes per launching session; sessions
+ * stack top-down and their workers sit below them, stacked greedily so
+ * overlapping runs never collide. No dependencies.
  */
 export function layoutFlow(graph: FlowGraph): FlowLayout {
   let t0 = Infinity;
@@ -177,12 +188,24 @@ export function layoutFlow(graph: FlowGraph): FlowLayout {
     if (end > t1) t1 = end;
   }
   if (!Number.isFinite(t0)) t0 = 0;
-  if (!Number.isFinite(t1) || t1 <= t0) t1 = t0 + 3600_000;
+  if (!Number.isFinite(t1) || t1 <= t0) t1 = t0 + HOUR_MS;
 
   const span = t1 - t0;
-  // one hour of wall-clock maps to MIN_W pixels, so duration drives width and
-  // short runs still hit the readability floor
-  const pxPerMs = MIN_W / 3600_000;
+  // scale: a TARGET_MINUTES-minute run is at least TARGET_MIN_W px wide, so a
+  // day of activity spreads across thousands of px and scrolls, not smears
+  const pxPerMs = Math.max(TARGET_MIN_W / (TARGET_MINUTES * 60_000), MIN_W / LIVE_SPAN_MS);
+
+  // axis ticks: hour marks by default; finer steps (15/30 min) when zoomed in,
+  // but never closer than MIN_TICK_GAP px apart, so labels never overlap.
+  const minStepMs = Math.ceil((MIN_TICK_GAP / pxPerMs) / HOUR_MS) * HOUR_MS;
+  let stepMs = HOUR_MS;
+  if (span < 4 * HOUR_MS && minStepMs <= 15 * 60_000) stepMs = 15 * 60_000;
+  else if (span < 8 * HOUR_MS && minStepMs <= 30 * 60_000) stepMs = 30 * 60_000;
+  stepMs = Math.max(minStepMs, stepMs);
+  const ticks: { ms: number; label: string }[] = [];
+  for (let ms = Math.floor(t0 / stepMs) * stepMs; ms <= t1; ms += stepMs) {
+    ticks.push({ ms, label: new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+  }
 
   // lanes: one per launching session; workers without a session share "none"
   const laneIds = new Set<string>();
@@ -196,20 +219,25 @@ export function layoutFlow(graph: FlowGraph): FlowLayout {
   });
 
   const laid: FlowLayoutNode[] = [];
-  let rowCursor = 0; // rows are allocated per lane, so lanes never share a row
+  // Session labels stack top-down in the fixed left gutter. Workers of all
+  // lanes share one row band below them; a worker takes the first free row
+  // where no earlier placed worker (any lane) overlaps its time span, so no
+  // two rectangles ever intersect.
+  let sessRow = 0;
+  const laneWorkers: { lane: string; workers: FlowNode[] }[] = [];
   for (const laneId of lanes) {
-    // session node heads the lane; workers follow, stacked by start time so
-    // overlapping runs never collide horizontally within the lane
     const members = graph.nodes.filter((n) => laneOf(n) === laneId);
+    laneWorkers.push({ lane: laneId, workers: members.filter((n) => n.kind === "worker").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1)) });
     const sess = members.find((n) => n.kind === "session");
     if (sess) {
-      laid.push({ ...sess, x: GUTTER, y: rowCursor * ROW_H + 40, w: MIN_W, lane: laneId, row: rowCursor, spanEnd: sess.startedAt });
-      rowCursor++;
+      laid.push({ ...sess, x: GUTTER, y: sessRow * ROW_H + 40, w: MIN_W, lane: laneId, row: sessRow, spanEnd: sess.startedAt });
+      sessRow++;
     }
-    const workers = members.filter((n) => n.kind === "worker").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
-    // greedy stacking within the lane: place each worker in the first free
-    // row where no earlier placed worker overlaps its span
-    const occupied: { start: number; end: number }[][] = [];
+  }
+  // workers start below the last session label so they never touch one
+  const occupied: { start: number; end: number }[][] = [];
+  let maxWorkerRow = -1;
+  for (const { lane, workers } of laneWorkers) {
     for (const w of workers) {
       const start = w.startedAt || t0;
       const end = Math.max(w.endedAt ?? start + LIVE_SPAN_MS, start + LIVE_SPAN_MS);
@@ -217,15 +245,15 @@ export function layoutFlow(graph: FlowGraph): FlowLayout {
       while (occupied[r]?.some((o) => o.end > start && o.start < end)) r++;
       occupied[r] ??= [];
       occupied[r].push({ start, end });
-      if (rowCursor < r + 1) rowCursor = r + 1;
+      maxWorkerRow = Math.max(maxWorkerRow, r);
       const x = GUTTER + Math.max(0, start - t0) * pxPerMs;
-      laid.push({ ...w, x, y: r * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs), lane: laneId, row: r, spanEnd: end });
+      laid.push({ ...w, x, y: (sessRow + r) * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs), lane, row: sessRow + r, spanEnd: end });
     }
   }
 
   let width = GUTTER;
   for (const n of laid) width = Math.max(width, n.x + n.w + 40);
-  return { nodes: laid, width, height: (rowCursor + 1) * ROW_H + 60, t0, t1, pxPerMs, gutter: GUTTER };
+  return { nodes: laid, width, height: (sessRow + maxWorkerRow + 2) * ROW_H + 60, t0, t1, pxPerMs, gutter: GUTTER, ticks };
 }
 
 /** The lane a node belongs to: its session lane, or the shared sessionless lane. */
