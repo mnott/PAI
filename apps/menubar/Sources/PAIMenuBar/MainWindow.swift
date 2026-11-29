@@ -21,7 +21,7 @@ final class MainWindowController: NSWindowController {
 
     func show() {
         NSApp.activate(ignoringOtherApps: true)
-        if !isVisible { showWindow(nil) }
+        if window?.isVisible != true { showWindow(nil) }
         window?.makeKeyAndOrderFront(nil)
     }
 }
@@ -124,18 +124,22 @@ struct WorkersView: View {
         return HStack(spacing: 8) {
             Circle().fill(stateColor(row.state)).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
-                Text(id).font(.caption.monospaced().bold())
+                Text(id).font(.caption.monospaced().bold()).lineLimit(1).truncationMode(.middle)
                 Text(row.task ?? row.activity ?? "").font(.caption).lineLimit(1).foregroundStyle(.secondary)
             }
+            .frame(width: 190, alignment: .leading)
             Spacer()
             Text(row.model ?? "").font(.caption.monospaced()).foregroundStyle(.secondary)
             Text(elapsed(row.seconds)).font(.caption.monospaced()).foregroundStyle(.secondary).frame(width: 64, alignment: .trailing)
             Text(row.priority ?? "").font(.caption2.bold()).foregroundStyle(.secondary)
-            ForEach(row.actions ?? [], id: \.self) { action in
-                Button(actionLabel(action)) { run(id, action) }
-                    .controlSize(.mini)
-                    .disabled(busyId == id)
+            Menu("Actions") {
+                ForEach(row.actions ?? [], id: \.self) { action in
+                    Button(actionLabel(action)) { run(id, action) }
+                }
             }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(busyId == id || (row.actions ?? []).isEmpty)
         }
         .padding(8)
         .background(Color(NSColor.controlBackgroundColor))
