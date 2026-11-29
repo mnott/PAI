@@ -33,11 +33,12 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { WorkerProvider } from "./config.js";
+import { readWorkersSection, type WorkerProvider } from "./config.js";
 import { claudeHomeDir } from "../config/pai-home.js";
 import { isLoopbackUrl } from "../utils/loopback.js";
 import { localCompactWindow } from "./run-env.js";
 import { writePrivateFile } from "./settings-file.js";
+import { sandboxSettings } from "./sandbox.js";
 import { claudeJsonPath } from "../config/claude-json.js";
 import { readMcpServers, runMcpConfigPath, writeScrubbedMcpConfig } from "./mcp.js";
 
@@ -164,6 +165,11 @@ export function slimSettings(
   return out;
 }
 
+/** The sandbox block for a run (workers.sandbox), or undefined when switched off. */
+function sandboxFor(logDir: string, cwd: string | undefined, env: NodeJS.ProcessEnv): Record<string, unknown> | undefined {
+  return sandboxSettings(readWorkersSection().workers.sandbox, { cwd, logDir }, env);
+}
+
 function noteHookCommand(logDir: string): string | undefined {
   const hook = noteHookPath();
   return hook ? `node "${hook}" "${logDir}"` : undefined;
@@ -181,19 +187,31 @@ export function slimProfileArgs(
   userSettingsPath = join(claudeHomeDir(), "settings.json"),
   provider?: WorkerProvider,
   pin?: { env: Record<string, string> } & Record<string, unknown>,
+  cwd?: string,
 ): string[] {
-  if (env.PAI_WORKER_FULL_PROFILE === "1") return [];
   if (rest.some((a) => a === "--settings" || a.startsWith("--settings=") || a.startsWith("--setting-sources"))) return [];
-  if (!existsSync(userSettingsPath)) return [];
-  let user: Record<string, unknown>;
-  try {
-    user = JSON.parse(readFileSync(userSettingsPath, "utf8"));
-  } catch {
-    return [];
+  const sandbox = sandboxFor(logDir, cwd, env);
+  const fullProfile = env.PAI_WORKER_FULL_PROFILE === "1";
+  let user: Record<string, unknown> | undefined;
+  if (!fullProfile && existsSync(userSettingsPath)) {
+    try {
+      user = JSON.parse(readFileSync(userSettingsPath, "utf8"));
+    } catch {
+      user = undefined;
+    }
+  }
+  if (!user) {
+    // no slim profile: the sandbox still travels, as a settings file of its own
+    if (!sandbox) return [];
+    mkdirSync(logDir, { recursive: true });
+    const only = join(logDir, `${wid}.settings.json`);
+    writePrivateFile(only, JSON.stringify({ sandbox }, null, 2) + "\n");
+    return ["--settings", only];
   }
   mkdirSync(logDir, { recursive: true });
   const path = join(logDir, `${wid}.settings.json`);
   const slim = slimSettings(user, env, provider, noteHookCommand(logDir));
+  if (sandbox) slim.sandbox = sandbox;
   // Claude Code honours one --settings only (the last), so the route pin travels inside this file
   if (pin) Object.assign(slim, { ...pin, env: { ...(slim.env as Record<string, unknown> | undefined), ...pin.env } });
   writePrivateFile(path, JSON.stringify(slim, null, 2) + "\n");

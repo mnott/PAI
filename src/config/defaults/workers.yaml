@@ -119,6 +119,11 @@ workers:
   waitAlarmMinutes: 120
   # Milliseconds the end-of-run security scan may take before it is skipped.
   scanBudgetMs: 5000
+  # OS write sandbox for a worker's Bash: writes only to the worktree, the log
+  # dir, tmp and the build caches. allowWrite adds paths (e.g. ~/.gradle).
+  sandbox:
+    enabled: true
+    allowWrite: []
   # Start gate for same-provider runs.
   stagger:
     enabled: true
