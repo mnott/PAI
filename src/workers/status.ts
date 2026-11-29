@@ -252,6 +252,12 @@ export interface WorkerStatus {
   denialCount?: number;
   /** Per-severity findings of the security scan over the run's transcript (scan.ts); absent when no scan ran or it found nothing to record. */
   findings?: { block: number; confirm: number; warn: number };
+  /**
+   * Durable copies of the run's report files (*.md under its .pai-scratch/, any
+   * depth) saved before the worktree is removed, at <logDir>/findings/<chain root id>/…
+   * (copyScratchReports in worktree.ts). Shown by ps and named in the finish notice.
+   */
+  reportFiles?: string[];
   /** Set when the end-of-run scan was terminated for running over its budget (workers.scanBudgetMs). */
   scanStopped?: string;
   /**

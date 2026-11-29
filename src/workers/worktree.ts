@@ -26,7 +26,8 @@ import { isLive, loadStatus, loadStatuses, ownsPid, refreshCachedStatus, saveSta
 import { currentWorkerId } from "./worker-id.js";
 import { recordFailures, suspectLines } from "./suspect-test.js";
 import { appendLedger } from "./ledger.js";
-import { ledgerPath, statusPath } from "./paths.js";
+import { ledgerPath, statusPath, workersLogDir } from "./paths.js";
+import { readWorkersSection } from "./config.js";
 import { escalationState, invalidatePendingCache } from "./pending.js";
 import { markSuperseded } from "./lineage.js";
 import { poolStatePath, readPoolState } from "./pool.js";
@@ -901,7 +902,97 @@ export function formatKnowledge(k: Knowledge): string[] {
 }
 
 /** Remove a worktree directory from git's books and the filesystem. */
+/** Cap per copied report file; anything bigger is left with the tree. */
+const REPORT_FILE_MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Copy every `*.md` under a worktree's `.pai-scratch/` (any depth, so the nested
+ * `<wt>/.pai-scratch/.pai-scratch/x.md` a continuation hit is covered) into the
+ * durable per-chain folder `<logDir>/findings/<chain root>/`, keeping relative
+ * paths. A findings worker's report must outlive the worktree it was written in:
+ * without this, discard/gc/merge deletes it (lost twice 2026-11-29). Skips
+ * binaries and files over 2 MB; never throws. Returns the copied paths.
+ */
+export function copyScratchReports(logDir: string, id: string, wtDir: string): string[] {
+  const out: string[] = [];
+  try {
+    // continuations of one chain share one tree and one findings folder
+    const root = followSupersedeChain(logDir, id).id;
+    const srcRoot = join(wtDir, ".pai-scratch");
+    if (!existsSync(srcRoot)) return out;
+    const destRoot = join(logDir, "findings", root);
+    for (const rel of listMdUnder(srcRoot)) {
+      const src = join(srcRoot, rel);
+      try {
+        const st = lstatSync(src);
+        if (!st.isFile() || st.size > REPORT_FILE_MAX_BYTES) continue;
+        const data = readFileSync(src);
+        // a binary payload is not a report (a NUL byte in the first block)
+        if (data.subarray(0, 8192).includes(0)) continue;
+        const dest = join(destRoot, rel);
+        mkdirSync(dirname(dest), { recursive: true });
+        writeFileSync(dest, data);
+        out.push(dest);
+      } catch {
+        // one unreadable file must not block the rest
+      }
+    }
+  } catch {
+    // best effort: a copy failure never fails the removal path
+  }
+  return out;
+}
+
+/** Relative paths of every `*.md` under `root`, recursively, any depth. */
+function listMdUnder(root: string): string[] {
+  const found: string[] = [];
+  const walk = (dir: string, rel: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(join(dir, e.name), r);
+      else if (e.isFile() && e.name.endsWith(".md")) found.push(r);
+    }
+  };
+  walk(root, "");
+  return found.sort();
+}
+
+/**
+ * The hook every removal path runs before dropping a tree: copy the reports, and
+ * record them on the owning status (`reportFiles`) so ps and the finish notice
+ * show them. Returns the copied paths; never throws.
+ */
+function preserveScratchReports(logDir: string, dir: string): string[] {
+  const id = basename(dir);
+  if (!isWorkerId(id)) return [];
+  const copied = copyScratchReports(logDir, id, dir);
+  if (copied.length) {
+    const st = loadStatus(logDir, id);
+    if (st) saveStatus(logDir, { ...st, reportFiles: [...(st.reportFiles ?? []), ...copied] });
+  }
+  return copied;
+}
+
+/** A worktree dir PAI created for a worker id (`<logDir>/worktrees/<id>` or a slot tree). */
+function isWorkerId(name: string): boolean {
+  return /^worker-[0-9]{8}-[0-9]{6}-[0-9]{5}$/.test(name) || /^[0-9]{8}-[0-9]{6}-[0-9]{5}$/.test(name);
+}
+
 function removeWorktree(cwd: string, dir: string, force: boolean): void {
+  // a findings worker's report (*.md under .pai-scratch/) must outlive the tree:
+  // copy it to <logDir>/findings/<chain root>/ before anything below deletes it
+  try {
+    const logDir = workersLogDir(readWorkersSection().workers);
+    for (const p of preserveScratchReports(logDir, dir)) console.error(`preserved report: ${p}`);
+  } catch {
+    // best effort: a copy failure must not block the removal
+  }
   // one-time tests die with the tree: a worker's .pai-scratch/ (gitignored,
   // never committed) is discarded here on merge, discard and gc alike
   try {
