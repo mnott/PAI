@@ -235,6 +235,7 @@ export function buildRunPlan(ctx: RunContext): RunPlan {
       allowDbWrites: o["allow-db-writes"] === true ? true : undefined,
       deliverable: o.deliverable === undefined ? undefined : deliverableOf(o.deliverable),
       codeGraph: o["code-graph"] === undefined ? undefined : codeGraphOf(o["code-graph"]),
+      sandboxFlag: o.sandbox === true ? true : undefined,
       // internal: repeatable --prune-file is passed only by `pai tests prune --apply` (src/testgov/prune.ts)
       pruneFiles: ctx.multi?.["prune-file"],
       printCmd: o["print-cmd"] === true || ctx.dryRun ? true : undefined,
@@ -387,6 +388,7 @@ const runCommand: CommandDef = {
     { name: "allow-db-writes", type: "boolean", summary: "Allow writes to live databases and containers (PAI_ALLOW_DB_WRITES=1): let this worker's SQL clients write databases and lift the live-container cp/exec rule (workers.guard.liveContainers); by default every INSERT/UPDATE/DELETE/DDL through psql/mysql/sqlite3/… is denied unless the statement is read-only or the target matches workers guard.dbWriteAllow; use only for briefs that really need writes" },
     { name: "deliverable", type: "string", value: "change|findings", summary: "What this job hands back (PAI_WORKER_DELIVERABLE): change = a repo commit (default for code classes), findings = a report or answer (scratch files are fine, no commit expected, no-edit-stall off). Without it the class decides" },
     { name: "code-graph", type: "string", value: "on|off", summary: "Force the code-graph brief lines in this run's system prompt on or off, overriding PAI_BRIEF_CODE_GRAPH and the default (on for every provider since the 2026-11-24 A/B). Carried across resume/relaunch; recorded on the status" },
+    { name: "sandbox", type: "boolean", summary: "Force the OS write sandbox (Seatbelt) for THIS run even when workers.sandbox.enabled is off — test a sandboxed worker without flipping the global switch. PAI_WORKER_NO_SANDBOX=1 still opts out; orchestrate/plan classes are never sandboxed" },
     { name: "prune-file", type: "string", value: "PATH", repeatable: true, hidden: true, summary: "Internal (`pai tests prune --apply` only): one tracked file this worker's delete guard (PAI_WORKER_PRUNE_FILES) allows it to remove; every other tracked-file deletion stays blocked" },
     { name: "print-cmd", type: "boolean", summary: "Print the claude command as JSON and exit without starting anything" },
     { name: "report", type: "string", value: "FORMAT", summary: "Final report format: json or ag2 (default ag2)" },
