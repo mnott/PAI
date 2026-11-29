@@ -619,6 +619,7 @@ struct PopoverContent: View {
             }
             HStack(spacing: 8) {
                 Button("Settings…") { NSApp.activate(ignoringOtherApps: true); SettingsWindowController.shared.show() }
+                Button("Open PAI window") { openMainWindow() }
                 Button("Open cockpit") { NSWorkspace.shared.open(base.appendingPathComponent("cockpit")) }
                 Spacer()
                 Text(endpoints.active.map { "via \($0.label) · \($0.url.host ?? "")" } ?? "no endpoint answers")
