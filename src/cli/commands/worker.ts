@@ -1569,6 +1569,22 @@ const testRunCommand: CommandDef = {
     }),
 };
 
+const sandboxCheckCommand: CommandDef = {
+  name: "sandbox-check",
+  summary: "Smoke-check the worker write sandbox exactly as an L2 runs it",
+  description:
+    "Starts a probe under a fresh Seatbelt profile built from workers.sandbox, the same block written into a run's --settings file, and asserts what an L2 must and must not do: home write denied, worktree write ok, ~/.pai/locks ok, `ps` works, a pane-exec socket can listen. Run it after merging a sandbox change; exit 1 names the failed check.",
+  examples: ["pai worker sandbox-check"],
+  seeAlso: ["pai worker run --class implement"],
+  run: (ctx) =>
+    guard("pai worker sandbox-check", async () => {
+      const { runSandboxCheck, renderSandboxCheck } = await import("../../workers/sandbox-check.js");
+      const r = runSandboxCheck(process.env);
+      out(renderSandboxCheck(r));
+      return r.ok ? 0 : 1;
+    }),
+};
+
 const waitFileCommand: CommandDef = {
   name: "wait-file",
   summary: "Wait for files to appear",
@@ -1789,6 +1805,7 @@ export const workerCommand: CommandDef = {
     waitOnCommand,
     waitUrlCommand,
     waitFileCommand,
+    sandboxCheckCommand,
     testRunCommand,
     waitCommand,
     modelCommand,

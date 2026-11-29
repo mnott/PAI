@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { paiHomePath } from "../config/pai-home.js";
 import { sandboxAllowWrite, sandboxSettings } from "./sandbox.js";
 import { slimProfileArgs } from "./slim-profile.js";
 
@@ -33,6 +34,22 @@ describe("worker sandbox", () => {
     expect(s.enabled).toBe(true);
     expect(s.allowUnsandboxedCommands).toBe(false);
     expect(s.failIfUnavailable).toBe(true);
+  });
+
+  it("orchestrate/plan (L1) gets no sandbox; implement does; an L2 born of an L1 stays sandboxed", () => {
+    const o = { cwd: "/wt", logDir: "/l", gitDir: null };
+    expect(sandboxSettings({ enabled: true, allowWrite: [] }, { ...o, className: "orchestrate" })).toBeUndefined();
+    expect(sandboxSettings({ enabled: true, allowWrite: [] }, { ...o, className: "plan" })).toBeUndefined();
+    expect(sandboxSettings({ enabled: true, allowWrite: [] }, { ...o, className: "implement" })).toBeDefined();
+    // the class of a run comes from its own argv/env, never inherited from an L1 parent
+    expect(sandboxSettings({ enabled: true, allowWrite: [] }, o, { PAI_WORKER_CLASS: "orchestrate" })).toBeUndefined();
+    expect(sandboxSettings({ enabled: true, allowWrite: [] }, o, { PAI_WORKER_CLASS: "implement" })).toBeDefined();
+  });
+
+  it("allowlist contains the PAI locks and state dirs so the pai CLI works inside an L2", () => {
+    const list = sandboxAllowWrite({ cwd: "/wt/x", logDir: "/logs/w", home: "/home/u", tmp: "/var/tmpx", gitDir: null });
+    expect(list).toContain(paiHomePath("locks"));
+    expect(list).toContain(paiHomePath("state"));
   });
 
   it("slimProfileArgs writes the sandbox into the --settings file, also without a user settings file", () => {
