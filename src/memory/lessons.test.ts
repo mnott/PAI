@@ -58,12 +58,12 @@ describe("tombstone", () => {
 describe("journal", () => {
   it("appends one line to the month note, header once", () => {
     const dir = join(home, "journal");
-    const now = new Date("2026-11-29T13:05:09Z");
+    const now = new Date(2026, 10, 29, 13, 5, 9); // local time, not UTC
     expect(appendJournalLine({ repo: "PAI", what: "worker w-1 merged", id: "w-1" }, { dir, now })).toBe(true);
     appendJournalLine({ repo: "PAI", what: "issue #7 closed", id: "PAI#7" }, { dir, now });
     const txt = readFileSync(monthJournalPath(dir, now), "utf8");
     expect(txt.match(/# Journal/g)).toHaveLength(1);
-    expect(txt).toContain("PAI: worker w-1 merged (w-1)");
+    expect(txt).toContain("- 13:05:09 PAI: worker w-1 merged (w-1)");
     expect(txt).toContain("PAI: issue #7 closed (PAI#7)");
   });
 });

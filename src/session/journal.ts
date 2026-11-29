@@ -26,7 +26,8 @@ export function monthJournalPath(dir = journalDir(), now = new Date()): string {
 
 /** A journal line: time, repo, what happened, id. */
 export function journalLine(event: { repo: string; what: string; id?: string }, now = new Date()): string {
-  const t = now.toISOString().slice(11, 19);
+  const p = (n: number): string => String(n).padStart(2, "0");
+  const t = `${p(now.getHours())}:${p(now.getMinutes())}:${p(now.getSeconds())}`; // local time
   return `- ${t} ${event.repo}: ${event.what}${event.id ? ` (${event.id})` : ""}`;
 }
 
