@@ -107,3 +107,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/cli/commands/setup/tts-voices.test.ts | c | pins the pass-through contract with AIBroker setup: --tts-langs/--tts-voice-<lang> validation, aibrokerPlan flag order and --yes, and the questions surface (parallel package adds these flags to aibroker setup) |
 | src/workers/review-notes.test.ts | a | S1 review-notes: formatter golden cases, jsonl round-trip, send marks sentAt and resumes chain end (spec item S1 of orca-compare 2026-11-29) |
 | src/workers/pr-watch.test.ts | c | pins pr-watch dedupe, head-move reset, 4KB tail cap, conflict and closed-stop contract (S2) |
+| src/mcp/manage.test.ts | a | MCP manage inventory/probe/doctor/usage logic |

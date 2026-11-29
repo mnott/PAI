@@ -3,6 +3,9 @@
  *
  * install  — Register the PAI MCP servers in ~/.claude.json
  * status   — Show whether the PAI MCP servers are registered and the binaries exist
+ * list     — Inventory every configured MCP server (user, project, .mcp.json scopes)
+ * doctor   — Probe stdio servers with a real initialize handshake; classify failures; --fix repairs inside dev roots only
+ * usage    — Count MCP tool calls from session transcripts over N days
  *
  * One server is managed: `pai` (memory/project tools, dist/daemon-mcp/index.mjs).
  * Registration is idempotent: an already-present entry is skipped
@@ -10,10 +13,23 @@
  */
 
 import { existsSync } from "node:fs";
-import { ok, warn, err, dim, bold } from "../lib/utils.js";
+import { ok, warn, err, dim, bold, renderTable } from "../lib/utils.js";
 import { readClaudeJson, writeClaudeJson, mcpEntryRunsScript } from "../../config/claude-json.js";
 import { join } from "node:path";
 import { packageRoot, resolveFromModule } from "../../module-paths.js";
+import {
+  inventory,
+  probe,
+  classify,
+  planFix,
+  applyFix,
+  usage,
+  realDeps,
+  RECONNECT_HINT,
+  type McpEntry,
+  type ProbeResult,
+  type FixStep,
+} from "../../mcp/manage.js";
 
 // ---------------------------------------------------------------------------
 // Paths
@@ -48,7 +64,7 @@ const SERVERS: McpServerSpec[] = [
     name: "pai",
     entry: "daemon-mcp/index.mjs",
     label: "PAI MCP server",
-    tools: "memory_search, memory_get, memory_outline, project_info, project_list, session_list, registry_search",
+    tools: "memory_search, memory_get, memory_outline, project_info, project_list, registry_search",
   },
 ];
 
@@ -159,5 +175,157 @@ export function mcpStatusCmd(): number {
   );
 
   console.log();
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// list / doctor / usage (inventory tooling)
+// ---------------------------------------------------------------------------
+
+async function probeAll(entries: McpEntry[], timeoutMs = 10000, concurrency = 4): Promise<ProbeResult[]> {
+  const deps = realDeps();
+  const results: ProbeResult[] = [];
+  let i = 0;
+  const workers = Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
+    while (i < entries.length) {
+      const idx = i++;
+      results[idx] = await probe(entries[idx], deps, timeoutMs);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function transportLabel(t: McpEntry["transport"]): string {
+  return t === "stdio" ? "stdio" : t === "http" ? "http" : t === "sse" ? "sse" : "?";
+}
+
+export async function mcpListCmd(opts: { json?: boolean } = {}): Promise<number> {
+  const entries = inventory(realDeps());
+  if (opts.json) {
+    console.log(JSON.stringify(entries, null, 2));
+    return 0;
+  }
+  console.log();
+  console.log(bold(`  MCP servers configured: ${entries.length}`));
+  console.log();
+  if (entries.length === 0) {
+    console.log(dim("  None found in ~/.claude.json or any project .mcp.json."));
+    return 0;
+  }
+  const rows = entries.map((e) => [
+    e.name,
+    transportLabel(e.transport),
+    e.scope,
+    e.command ? `${e.command}${e.args?.length ? " " + e.args.join(" ") : ""}` : (e.url ?? ""),
+  ]);
+  console.log(renderTable(["SERVER", "TRANSPORT", "SCOPE", "LAUNCH"], rows));
+  console.log();
+  console.log(dim("  Read `pai mcp doctor` for health, `pai mcp usage` for activity."));
+  return 0;
+}
+
+export async function mcpDoctorCmd(opts: { fix?: boolean; name?: string; json?: boolean } = {}): Promise<number> {
+  const deps = realDeps();
+  let entries = inventory(deps);
+  if (opts.name) entries = entries.filter((e) => e.name === opts.name);
+  if (entries.length === 0) {
+    console.log(dim(opts.name ? `  No server named "${opts.name}" is configured.` : "  No MCP servers configured."));
+    return opts.name ? 1 : 0;
+  }
+
+  let results = await probeAll(entries);
+  const plans: FixStep[] = [];
+  for (const [idx, r] of results.entries()) {
+    if (r.status === "error") {
+      const kind = classify(r.error, entries[idx]);
+      r.kind = kind;
+      const step = planFix(r, entries[idx], deps);
+      if (step) plans.push(step);
+    }
+  }
+
+  if (opts.fix && plans.length > 0) {
+    console.log();
+    console.log(bold("  Applying fixes"));
+    console.log();
+    for (const step of plans) {
+      if (step.action === "none") {
+        console.log(dim(`  ${step.name}: ${step.note ?? "nothing to apply"}`));
+        continue;
+      }
+      const res = applyFix(step, deps);
+      console.log(res.ok ? ok(`  ${step.name}: ${step.action} — done`) : err(`  ${step.name}: ${step.action} — FAILED`));
+      for (const line of res.output.split("\n")) if (line.trim()) console.log(dim(`    ${line}`));
+    }
+    // Re-probe the servers we touched.
+    const fixedNames = new Set(plans.filter((p) => p.action !== "none").map((p) => p.name));
+    const toReprobe = entries.filter((e) => fixedNames.has(e.name));
+    if (toReprobe.length > 0) {
+      const re = await probeAll(toReprobe);
+      for (const r of re) {
+        const idx = results.findIndex((x) => x.name === r.name && x.scope === r.scope);
+        if (idx >= 0) results[idx] = r;
+      }
+    }
+  }
+
+  if (opts.json) {
+    console.log(JSON.stringify({ probes: results, plan: plans }, null, 2));
+  } else {
+    console.log();
+    console.log(bold(`  MCP doctor — ${results.length} server(s)`));
+    console.log();
+    const rows = results.map((r) => [
+      r.name,
+      r.scope,
+      r.status === "ok" ? ok("ok") : r.status === "remote" ? dim("remote") : err(`error (${r.kind ?? "?"})`),
+      r.error ? (r.error.length > 60 ? r.error.slice(0, 57) + "…" : r.error) : "",
+    ]);
+    console.log(renderTable(["SERVER", "SCOPE", "STATUS", "DETAIL"], rows));
+
+    const planned = plans.filter((p) => p.action !== "none");
+    if (planned.length > 0) {
+      console.log();
+      console.log(bold("  Planned fixes"));
+      for (const p of planned) console.log(dim(`  ${p.name}: ${p.note ?? p.action}`));
+      if (!opts.fix) console.log(dim("  Run `pai mcp doctor --fix` to apply them (only inside dev roots)."));
+    }
+    const blocked = plans.filter((p) => p.action === "none");
+    for (const p of blocked) console.log(dim(`  ${p.name}: ${p.note ?? ""}`));
+  }
+
+  const stillFailing = results.filter((r) => r.status === "error");
+  if (stillFailing.length > 0) {
+    console.log();
+    console.log(warn(`  ${stillFailing.length} server(s) still failing.`));
+    console.log(dim(`  ${RECONNECT_HINT}`));
+    return 1;
+  }
+  console.log();
+  console.log(ok("  All probed servers answered."));
+  return 0;
+}
+
+export function mcpUsageCmd(opts: { days?: number; json?: boolean } = {}): number {
+  const days = opts.days && opts.days > 0 ? opts.days : 30;
+  const res = usage(realDeps(), days);
+  if (opts.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return 0;
+  }
+  console.log();
+  console.log(bold(`  MCP tool usage — last ${days} days`));
+  console.log();
+  const rows = res.rows.map((r) => [
+    r.server,
+    String(r.calls),
+    r.lastUse || dim("—"),
+    r.configured ? "configured" : dim("seen only"),
+  ]);
+  if (rows.length > 0) console.log(renderTable(["SERVER", "CALLS", "LAST USE", "CONFIGURED"], rows));
+  else console.log(dim("  No MCP tool calls found."));
+  console.log();
+  for (const n of res.notes) console.log(dim(`  ${n}`));
   return 0;
 }
