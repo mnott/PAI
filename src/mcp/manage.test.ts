@@ -176,6 +176,22 @@ describe("probe", () => {
     expect(spawned).toBe(false);
   });
 
+  it("ok when the response is split across chunks, result key first, with a stderr banner", async () => {
+    const child = new FakeChild();
+    const deps = makeDeps({ files: new Map(), dirs: new Set(), mtimes: new Map() }, { spawn: () => child });
+    const p = probe(okEntry(), deps, 500);
+    child.emit("spawn");
+    child.stderr.emit("data", "SeriousLetter MCP server started\n");
+    // result key first (jsonrpc/id arrive later), split over 3 chunks, no newline until the end.
+    const response = JSON.stringify({ result: { protocolVersion: "2025-06-18", capabilities: {}, instructions: "x".repeat(4000) }, jsonrpc: "2.0", id: 1 });
+    child.stdout.emit("data", response.slice(0, 900));
+    child.stdout.emit("data", response.slice(900, 2500));
+    child.stdout.emit("data", response.slice(2500) + "\n");
+    const r = await p;
+    expect(r.status).toBe("ok");
+    expect(child.killed).toBe(true);
+  });
+
   it("settles once even if both exit and a late result arrive", async () => {
     const child = new FakeChild();
     const deps = makeDeps({ files: new Map(), dirs: new Set(), mtimes: new Map() }, { spawn: () => child });

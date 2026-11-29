@@ -238,7 +238,10 @@ export function probe(entry: McpEntry, deps: ManageDeps, timeoutMs = 10000): Pro
 
   return new Promise<ProbeResult>((resolve) => {
     let settled = false;
-    const stdoutLines: string[] = [];
+    // stdout is buffered into complete lines: a multi-KB initialize response can
+    // arrive split across many chunks, and parsing per chunk would reject every
+    // fragment as invalid JSON.
+    let stdoutBuf = "";
     const stderrLines: string[] = [];
     let child: ManageChild;
 
@@ -255,6 +258,25 @@ export function probe(entry: McpEntry, deps: ManageDeps, timeoutMs = 10000): Pro
     };
 
     const firstLine = (lines: string[]): string | undefined => lines.find((l) => l.trim().length > 0);
+
+    /** Consume complete newline-delimited JSON-RPC messages from the stdout buffer. */
+    const drainStdout = (): void => {
+      let idx: number;
+      while ((idx = stdoutBuf.indexOf("\n")) >= 0) {
+        const line = stdoutBuf.slice(0, idx);
+        stdoutBuf = stdoutBuf.slice(idx + 1);
+        if (!line.trim()) continue;
+        try {
+          const msg = JSON.parse(line) as { id?: unknown; result?: unknown; error?: unknown };
+          if (msg.id === 1) {
+            if (msg.result !== undefined && msg.result !== null) finish("ok");
+            else if (msg.error !== undefined) finish("error", typeof msg.error === "string" ? msg.error : JSON.stringify(msg.error));
+          }
+        } catch {
+          /* not JSON — ignore */
+        }
+      }
+    };
 
     try {
       const env: Record<string, string> = {};
@@ -285,23 +307,13 @@ export function probe(entry: McpEntry, deps: ManageDeps, timeoutMs = 10000): Pro
     child.on("error", (e) => finish("error", firstLine(stderrLines) ?? e.message));
 
     child.on("exit", (code) => {
-      finish("error", firstLine(stderrLines) ?? firstLine(stdoutLines) ?? `exited with code ${code}`);
+      drainStdout(); // process may have flushed a final unterminated response on exit
+      finish("error", firstLine(stderrLines) ?? `exited with code ${code}`);
     });
 
     child.stdout?.on("data", (chunk: Buffer | string) => {
-      for (const line of String(chunk).split("\n")) {
-        if (!line.trim()) continue;
-        stdoutLines.push(line);
-        try {
-          const msg = JSON.parse(line) as { id?: unknown; result?: unknown; error?: unknown };
-          if (msg.id === 1) {
-            if (msg.result !== undefined && msg.result !== null) finish("ok");
-            else if (msg.error !== undefined) finish("error", typeof msg.error === "string" ? msg.error : JSON.stringify(msg.error));
-          }
-        } catch {
-          /* not JSON — ignore */
-        }
-      }
+      stdoutBuf += String(chunk);
+      drainStdout();
     });
 
     child.stderr?.on("data", (chunk: Buffer | string) => {
