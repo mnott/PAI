@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { launchParent, checkOrphanedChildren, handOverAndRecord } from "./tree.js";
 import { loadStatus, loadStatuses, selfProcStart } from "./status.js";
 import { liveDescendantWorkerIds, selectReapable } from "./reap.js";
+import { killTree } from "./kill-tree.js";
+import { freezeAll, type FreezeDeps, type ProcRow } from "./freeze.js";
+import type { WorkerStatus } from "./status.js";
 
 function logDirWith(id: string, parent?: string): string {
   const dir = join(tmpdir(), `tree-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
@@ -70,5 +73,90 @@ describe("parent end and deadline never stop children", () => {
     expect([...liveDescendantWorkerIds(loadStatuses(dir), "r")].sort()).toEqual(["d1", "d2"]);
     // killTree calls selectReapable without spareIds: nothing is spared there
     expect(selectReapable.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("an explicit tree stop (killTree) still stops the running children, leaves first", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tree-kill-test-"));
+    try {
+      // fake pids: no real process at them; killOne's owns/signal/wait seams are injected
+      statusFile(dir, "p", { pid: 9001 });
+      statusFile(dir, "c1", { parent: "p", pid: 9002 });
+      statusFile(dir, "c2", { parent: "p", pid: 9003 });
+      const signalled: string[] = [];
+      const lines = await killTree(dir, "p", {
+        deps: {
+          owns: () => true,
+          isAlive: () => false, // never alive: no SIGKILL follow-up, no grace wait
+          signal: (pid, sig) => void signalled.push(`${sig}:${pid}`),
+          request: () => undefined,
+          waitTerminal: async () => null, // the fake worker never self-reports: markKilled writes the terminal state
+          treeOf: () => [],
+          reap: async () => [],
+          notifyOwner: async () => {},
+          graceMs: 10,
+        },
+      });
+      expect(lines.length).toBeGreaterThanOrEqual(3); // root + both children handled
+      expect(signalled.map((s) => Number(s.split(":")[1])).sort()).toEqual([9001, 9002, 9003]);
+      expect(loadStatus(dir, "c1")?.state).toBe("killed");
+      expect(loadStatus(dir, "c2")?.state).toBe("killed");
+      expect(loadStatus(dir, "p")?.state).toBe("killed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a freeze still freezes the children of a parent (deepest first), unlike a parent's normal end", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tree-freeze-test-"));
+    try {
+      statusFile(dir, "p", { pid: 9001 });
+      statusFile(dir, "c1", { parent: "p", pid: 9002 });
+      // fake process table: the workers' pids exist as roots under launchd
+      const rows: ProcRow[] = [
+        { pid: 1, ppid: 0, lstart: "Mon Nov 16 10:00:00 2026", command: "launchd" },
+        { pid: 9001, ppid: 1, lstart: "Mon Nov 16 10:00:01 2026", command: "pai worker run p" },
+        { pid: 9002, ppid: 1, lstart: "Mon Nov 16 10:00:02 2026", command: "pai worker run c1" },
+      ];
+      const sent: string[] = [];
+      const savedFile = process.env.PAI_FREEZE_FILE;
+      process.env.PAI_FREEZE_FILE = join(dir, "freeze.json"); // test mode: nothing on the real machine is touched
+      try {
+        const d: FreezeDeps = {
+          procs: () => rows,
+          statuses: (ld) => loadStatuses(ld),
+          servers: async () => [],
+          signal: (pid, sig) => void sent.push(`${sig}:${pid}`),
+          owns: () => true,
+          self: 60, // not in the fake table: no ancestry conflict
+          now: () => Date.now(),
+          note: () => undefined,
+        };
+        const r = await freezeAll(dir, "test", undefined, d);
+        expect(r.total).toBe(2);
+        expect(sent.sort()).toEqual(["SIGSTOP:9001", "SIGSTOP:9002"]);
+      } finally {
+        if (savedFile === undefined) delete process.env.PAI_FREEZE_FILE;
+        else process.env.PAI_FREEZE_FILE = savedFile;
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a normal end names the running children on the final status", () => {
+  it("handOverAndRecord (the finalise path) writes childrenRunning and names them in last/result", () => {
+    const dir = logDirWith("l1");
+    statusFile(dir, "c1", { parent: "l1" });
+    statusFile(dir, "c2", { parent: "l1" });
+    // finalise.ts calls checkOrphanedChildren then writes these fields; handOverAndRecord is the shared recorder
+    const ids = handOverAndRecord(dir, "l1");
+    expect(ids.sort()).toEqual(["c1", "c2"]);
+    const s = loadStatus(dir, "l1");
+    expect(s?.childrenRunning).toEqual(["c1", "c2"]);
+    expect(s?.last).toContain("children still running: c1, c2");
+    // the children are now session-owned and still running — L0 must merge them
+    expect(loadStatus(dir, "c1")?.parent).toBeUndefined();
+    expect(loadStatus(dir, "c1")?.state).toBe("running");
   });
 });
