@@ -24,6 +24,7 @@ import { auditTick, closeFinishedPanes } from "../../workers/pane-audit.js";
 import { timedTask } from "../slow-task.js";
 import { localIdleTick, startGpuSampler, startSocTempSampler } from "../../workers/local-idle.js";
 import { freshLoadWatchState, liveLoadWatchDeps, loadWatchConfig, loadWatchTick, type LoadWatchState } from "../load-watch.js";
+import { liveMemoryDeps, reportPreviousPanic, takeMemorySample, MEMORY_TICK_MS } from "../memory-recorder.js";
 import { batteryGuardTick, batteryGuardConfig, batteryPassRefusal, type BatteryGuardConfig } from "../battery-guard.js";
 import { buildsDir, listBuildsSync } from "../../builds/queue.js";
 import { stallMinutes, stallReleaseMinutes } from "../../builds/config.js";
@@ -1136,6 +1137,32 @@ export function startLoadWatch(): void {
       ? `[pai-daemon] Load watch: log mode — sampling every ${cfg.intervalSecs}s into logs/load.jsonl (no freeze, no alerts)\n`
       : `[pai-daemon] Load watch: every ${cfg.intervalSecs}s (limit ${cfg.maxLoadPerCore} x cores for ${cfg.minutes} min)\n`
   );
+}
+
+// ---------------------------------------------------------------------------
+// Memory flight recorder
+// ---------------------------------------------------------------------------
+
+/** Start the memory flight recorder (src/daemon/memory-recorder.ts): one JSONL sample a minute, 7-day retention. */
+export function startMemoryRecorder(): void {
+  const deps = liveMemoryDeps();
+  let running = false;
+  const tick = () => {
+    if (running) return; // a slow tick must not overlap the next one
+    running = true;
+    takeMemorySample(deps)
+      .then((s) => deps.write(s))
+      .catch((e) => process.stderr.write(`[pai-daemon] Memory recorder tick error: ${e instanceof Error ? e.message : String(e)}\n`))
+      .finally(() => {
+        running = false;
+      });
+  };
+  // the previous boot's panic, if any, is printed once at start from the recorded samples
+  reportPreviousPanic({ write: (l) => process.stderr.write(l + "\n") });
+  tick();
+  const timer = setInterval(tick, MEMORY_TICK_MS);
+  if (timer.unref) timer.unref();
+  process.stderr.write(`[pai-daemon] Memory recorder: sampling every ${MEMORY_TICK_MS / 1000}s into logs/memory-recorder.jsonl (7 days)\n`);
 }
 
 // ---------------------------------------------------------------------------

@@ -50,7 +50,7 @@ import { loadQueue } from "../../daemon/work-queue.js";
 import { startWorker, stopWorker } from "../../daemon/work-queue-worker.js";
 import { startMemoryStatus, stopMemoryStatus } from "./dashboard-live.js";
 import { batteryGuardTimer, loadWatchTimer, registryBackend } from "./state.js";
-import { startLoadWatch, startBatteryGuard, startDeepfreezeResume } from "./scheduler.js";
+import { startLoadWatch, startBatteryGuard, startDeepfreezeResume, startMemoryRecorder } from "./scheduler.js";
 import { migrateFtsConfig } from "../../storage/postgres/fts-migration.js";
 
 // ---------------------------------------------------------------------------
@@ -233,6 +233,10 @@ export async function serve(config: PaiDaemonConfig): Promise<void> {
 
   // Load watchdog: sustained runaway load freezes the workers and alerts the operator directly.
   startLoadWatch();
+
+  // Memory flight recorder: one JSONL sample a minute (load, vm_stat, swap, GPU wired), 7 days;
+  // on start it prints the samples before the previous boot's kernel panic, if any (2026-11-29).
+  startMemoryRecorder();
 
   // Model router: restart it whenever its port stops answering (opt-in).
   startRouterSupervisor();
