@@ -168,6 +168,10 @@ process.env.PAI_CONFIG_FILE = join(paiHome, "config.json");
 // without them they resolve under the sandbox HOME.
 for (const key of ["PAI_HOME", "CLAUDE_CONFIG_DIR", "PAI_DIR", "ADAPTER_DIR"]) delete process.env[key];
 
+// Journal lines (worker merge, claim close) default to <PAI home>/journal; pin it
+// to the sandbox so no test can append to the operator's real journal.
+process.env.PAI_JOURNAL_DIR = join(sandbox, "journal");
+
 if (liveUrl) {
   try {
     process.env.PAI_TEST_LIVE_DB = decodeURIComponent(new URL(liveUrl).pathname.slice(1));

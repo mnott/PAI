@@ -1,11 +1,11 @@
 /** `pai lessons ...`: review-gated lessons (candidate, approved, rejected, superseded). */
 
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { OPT, CliError, type ArgDef, type CommandDef, type OptDef } from "../define.js";
 import { claudeProjectsDir } from "../../config/pai-home.js";
 import {
-  LESSON_KINDS, LESSON_STATES, addLesson, draftFromTranscript, getLesson, listLessons, promoteLesson, proposeFromTranscript, setState,
+  formatProvenance, LESSON_KINDS, LESSON_STATES, addLesson, deleteLesson, draftFromTranscript, getLesson, listLessons, promoteLesson, proposeFromTranscript, renderLesson, setState,
   type Lesson, type LessonKind, type LessonState,
 } from "../../memory/lessons.js";
 
@@ -18,7 +18,7 @@ function state(v: unknown): LessonState | undefined {
 }
 
 function row(l: Lesson): string {
-  return `${l.id}  [${l.state}] ${l.kind}  ${l.project}  ${l.title}`;
+  return renderLesson(l);
 }
 
 function wrap<T>(f: () => T): T {
@@ -86,6 +86,7 @@ export const lessonsCommand: CommandDef = {
         const l = getLesson(ctx.args.ID as string);
         if (!l) throw new CliError(`lesson not found: ${ctx.args.ID}`);
         console.log(row(l));
+        if (l.source) console.log(`from: ${l.source}${l.third_party ? " (third-party — not the operator's own statement)" : ""}`);
         console.log(`applies when: ${l.applies_when || "(not set)"}`);
         console.log(`evidence: ${l.evidence.join(", ") || "(none)"}`);
         if (l.superseded_by) console.log(`superseded by: ${l.superseded_by}`);
@@ -103,8 +104,11 @@ export const lessonsCommand: CommandDef = {
         { name: "applies-when", type: "string", value: "W", summary: "One sentence: when the lesson applies" },
         { name: "project", type: "string", value: "P", summary: "Project slug (default: global)" },
         { name: "body", type: "string", value: "B", summary: "The lesson in 1-5 sentences" },
+        { name: "source", type: "string", value: "S", summary: "Provenance written by the system: session, worker id or channel+sender" },
+        { name: "sender", type: "string", value: "E", summary: "Channel sender address; a non-operator marks the lesson third-party" },
+        { name: "force", type: "boolean", summary: "Re-add text that was deleted before (default: refused)" },
       ],
-      examples: ['pai lessons add --title "Run tsc first" --kind workflow --applies-when "before committing"'],
+      examples: ['pai lessons add --title "Run tsc first" --kind workflow --applies-when "before committing"', 'pai lessons add --title ... --source "session 2026-11-29"'],
       run: (ctx) => {
         const { title, kind } = ctx.opts;
         const when = ctx.opts["applies-when"];
@@ -112,13 +116,34 @@ export const lessonsCommand: CommandDef = {
         const l = wrap(() => addLesson({
           title: String(title), kind: kind as LessonKind, applies_when: String(when),
           project: ctx.opts.project as string | undefined, body: ctx.opts.body as string | undefined,
-        }));
-        console.log(`added ${l.id} [candidate]`);
+          source: ctx.opts.source as string | undefined, sender: ctx.opts.sender as string | undefined,
+        }, { force: ctx.opts.force === true }));
+        console.log(`added ${l.id} [candidate]${formatProvenance(l)}`);
         return 0;
       },
     },
     transition("approve", "approved", "Approve a candidate"),
     transition("reject", "rejected", "Reject a candidate"),
+    {
+      name: "delete",
+      summary: "Delete a lesson and remember it was deleted",
+      description: "Removes the lesson file and records a tombstone of its text; re-adding the same text is refused unless --force. A fact you deleted must not silently come back.",
+      args: [ID],
+      options: [{ name: "yes", type: "boolean", summary: "Actually delete (without it only the plan is printed)" }],
+      examples: ["pai lessons delete my-lesson --yes"],
+      run: (ctx) => {
+        if (ctx.opts.yes !== true && !ctx.dryRun) throw new CliError("refusing to delete without --yes");
+        if (ctx.dryRun) {
+          const l = getLesson(ctx.args.ID as string);
+          if (!l) throw new CliError(`lesson not found: ${ctx.args.ID}`);
+          console.log(`would delete ${l.id} and tombstone its text`);
+          return 0;
+        }
+        const l = wrap(() => deleteLesson(ctx.args.ID as string));
+        console.log(`deleted ${l.id} (tombstoned: re-adding the same text needs --force)`);
+        return 0;
+      },
+    },
     {
       name: "promote",
       summary: "Promote an approved lesson to a project skill",
@@ -175,7 +200,7 @@ export const lessonsCommand: CommandDef = {
           for (const l of found) console.log(`would add [${l.kind}]  ${l.title}\n  applies when: ${l.applies_when || "(not set)"}\n  ${l.body}\n  evidence: ${(l.evidence ?? []).join(" | ")}`);
           return 0;
         }
-        for (const l of wrap(() => found.map(addLesson))) console.log(`added ${l.id} [candidate]  ${l.title}`);
+        for (const l of wrap(() => found.map((f) => addLesson({ ...f, source: `transcript ${basename(path)}` })))) console.log(`added ${l.id} [candidate]  ${l.title}${formatProvenance(l)}`);
         return 0;
       },
     },

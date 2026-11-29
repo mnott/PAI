@@ -110,3 +110,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/mcp/manage.test.ts | a | MCP manage inventory/probe/doctor/usage logic |
 | src/workers/ask.test.ts | a | S5 worker ask: question record + asking state, answer resumes chain end, escalation once after timeout, reconcile never marks asking lost — the new src/workers/ask.ts module needs its own unit tests |
 | src/tasks/triggers.test.ts | c | event trigger contract (S3): filters invalid for their event must be rejected at config load, duplicate events must never double-fire after a restart, and an overrun must not stack worker runs — idempotency key (rule,event) is consumed by other software (daemon pass) |
+| src/memory/lessons.test.ts | a | S7 memory provenance: source/third-party/tombstone behaviour is review-gated memory correctness; needs regression coverage |

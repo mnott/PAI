@@ -8,11 +8,14 @@ import { loadStatus, saveStatus } from "../workers/status.js";
 import { readWorkersSection } from "../workers/config.js";
 import { workersLogDir } from "../workers/paths.js";
 import { listClaims, listStale, loadStatusConfig, setClaim, type ForgeDeps, type StaleDeps } from "./forge-sink.js";
+import { appendJournalLine } from "./journal.js";
 
-export interface IssueOpts extends ForgeDeps { logDir?: string; workerId?: string }
+export interface IssueOpts extends ForgeDeps { logDir?: string; workerId?: string; journalDir?: string }
 
 export function issueClaim(cwd: string, n: number, add: boolean, o: IssueOpts = {}): { message: string; planned: string[] } {
   const r = setClaim(cwd, loadStatusConfig(cwd), n, add, o);
+  // a released claim is a closed item: one journal line for the month (never fails the release)
+  if (!add && !o.dryRun) appendJournalLine({ repo: r.repo, what: `issue #${n} closed`, id: `${r.repo}#${n}` }, { dir: o.journalDir });
   const wid = o.workerId ?? currentWorkerId(process.env, o.logDir);
   if (wid && !o.dryRun) {
     const logDir = o.logDir ?? workersLogDir(readWorkersSection().workers);

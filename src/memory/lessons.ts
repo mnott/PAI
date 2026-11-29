@@ -8,11 +8,13 @@
 
 import { effectiveMainConfig } from "../config/shipped-defaults.js";
 import { paiConfigFilePath } from "../daemon/config.js";
-import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { basename, dirname, join } from "node:path";
 import { parse, stringify } from "yaml";
 import { paiHomePath } from "../config/pai-home.js";
+import { isSelfAddress, type IdentityLike } from "../identity/index.js";
 import { redactSecrets } from "../utils/redact.js";
 
 export type LessonState = "candidate" | "approved" | "rejected" | "superseded";
@@ -33,6 +35,10 @@ export interface Lesson {
   updated: string;
   superseded_by?: string;
   promoted_to?: string[];
+  /** Where the lesson came from, written by the system (session name/id, worker id, channel+sender). */
+  source?: string;
+  /** True when the source is a channel message from someone who is not the operator. */
+  third_party?: boolean;
   body: string;
 }
 
@@ -43,6 +49,10 @@ export interface LessonInput {
   project?: string;
   evidence?: string[];
   body?: string;
+  /** Provenance written by the system, not the model. */
+  source?: string;
+  /** A channel sender who is not the operator (checked against identity.selfEmails). */
+  sender?: string;
 }
 
 const TRANSITIONS: Record<LessonState, LessonState[]> = {
@@ -55,6 +65,67 @@ const TRANSITIONS: Record<LessonState, LessonState[]> = {
 /** The lessons directory (`<PAI home>/lessons`). */
 export function lessonsDir(): string {
   return paiHomePath("lessons");
+}
+
+/** identity.selfEmails from the PAI config; an unreadable config means nobody counts as self. */
+function readIdentityConfig(): IdentityLike | undefined {
+  try {
+    const file = process.env.PAI_CONFIG_FILE || paiHomePath("config.yaml");
+    if (!existsSync(file)) return undefined;
+    return (parse(readFileSync(file, "utf8")) as { identity?: IdentityLike })?.identity;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The tombstone file (`<PAI home>/lessons/.tombstones.json`): hashes of deleted lesson texts. */
+function tombstonePath(): string {
+  return join(lessonsDir(), ".tombstones.json");
+}
+
+/** Normalised form a tombstone hash is taken over: lower-case, whitespace collapsed. */
+export function normaliseLessonText(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function tombstoneHash(text: string): string {
+  return createHash("sha256").update(normaliseLessonText(text)).digest("hex");
+}
+
+/** True when this exact text was deleted before and must not be silently re-added. */
+export function isTombstoned(text: string): boolean {
+  try {
+    const data = JSON.parse(readFileSync(tombstonePath(), "utf8")) as { hashes?: string[] };
+    return Array.isArray(data.hashes) && data.hashes.includes(tombstoneHash(text));
+  } catch {
+    return false;
+  }
+}
+
+/** Record the text of a deleted lesson so re-adding it is refused unless forced. */
+export function tombstoneLessonText(text: string): void {
+  mkdirSync(lessonsDir(), { recursive: true });
+  let hashes: string[] = [];
+  try {
+    const data = JSON.parse(readFileSync(tombstonePath(), "utf8")) as { hashes?: string[] };
+    if (Array.isArray(data.hashes)) hashes = data.hashes;
+  } catch {
+    /* no tombstones yet */
+  }
+  const h = tombstoneHash(text);
+  if (!hashes.includes(h)) hashes.push(h);
+  const tmp = `${tombstonePath()}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ hashes }, null, 2));
+  renameSync(tmp, tombstonePath());
+}
+
+/** Delete a lesson and keep its tombstone. Returns the deleted lesson. */
+export function deleteLesson(id: string): Lesson {
+  const lesson = getLesson(id);
+  if (!lesson) throw new Error(`lesson not found: ${id}`);
+  unlinkSync(lessonPath(id));
+  tombstoneLessonText(`${lesson.title}\n${lesson.applies_when}\n${lesson.body}`);
+  return lesson;
 }
 
 function lessonPath(id: string): string {
@@ -72,6 +143,7 @@ export function serializeLesson(l: Lesson): string {
   const data: Record<string, unknown> = { ...front };
   if (data.superseded_by === undefined) delete data.superseded_by;
   if (data.promoted_to === undefined) delete data.promoted_to;
+  if (data.third_party !== true) delete data.third_party;
   return `---\n${stringify(data)}---\n\n${body.trim()}\n`;
 }
 
@@ -96,6 +168,8 @@ export function parseLesson(text: string, fallbackId = ""): Lesson {
   };
   if (f.superseded_by) lesson.superseded_by = str(f.superseded_by);
   if (Array.isArray(f.promoted_to)) lesson.promoted_to = f.promoted_to.map(String);
+  if (f.source) lesson.source = str(f.source);
+  if (f.third_party === true) lesson.third_party = true;
   if (!LESSON_STATES.includes(lesson.state)) throw new Error(`invalid lesson state "${lesson.state}"`);
   return lesson;
 }
@@ -130,6 +204,18 @@ export function listLessons(filter: { state?: LessonState; project?: string } = 
     .sort((a, b) => a.created.localeCompare(b.created) || a.id.localeCompare(b.id));
 }
 
+/** The provenance suffix for rendered output: ` · from: <source>` and a third-party marker; nothing when there is no source. */
+export function formatProvenance(l: Lesson): string {
+  if (!l.source) return "";
+  const party = l.third_party ? " (third-party)" : "";
+  return ` · from: ${l.source}${party}`;
+}
+
+/** A lesson rendered for humans: the row plus its provenance line. */
+export function renderLesson(l: Lesson): string {
+  return `${l.id}  [${l.state}] ${l.kind}  ${l.project}  ${l.title}${formatProvenance(l)}`;
+}
+
 export function getLesson(id: string): Lesson | null {
   if (!SLUG_RE.test(id)) return null;
   const p = lessonPath(id);
@@ -137,10 +223,20 @@ export function getLesson(id: string): Lesson | null {
   return parseLesson(readFileSync(p, "utf8"), id);
 }
 
-/** Add a candidate lesson; the slug comes from the title, made unique with -2, -3, ... */
-export function addLesson(input: LessonInput): Lesson {
+/**
+ * Add a candidate lesson; the slug comes from the title, made unique with -2, -3, ...
+ * `source` is provenance written by the system (session name/id, worker id, channel+sender),
+ * never by the model. A sender who is not the operator (identity.selfEmails) marks the lesson
+ * `third_party`. Text the operator deleted before is refused unless `force` is set — a deleted
+ * fact must not silently come back.
+ */
+export function addLesson(input: LessonInput, opts: { force?: boolean } = {}): Lesson {
   if (!LESSON_KINDS.includes(input.kind)) throw new Error(`invalid kind "${input.kind}" (${LESSON_KINDS.join("|")})`);
   const title = redactSecrets(input.title);
+  const body = redactSecrets(input.body ?? "");
+  if (!opts.force && isTombstoned(`${title}\n${input.applies_when}\n${body}`)) {
+    throw new Error("skipped: previously deleted (use force to re-add)");
+  }
   const base = slugify(title);
   let id = base;
   for (let n = 2; existsSync(lessonPath(id)); n++) id = `${base}-${n}`;
@@ -155,8 +251,10 @@ export function addLesson(input: LessonInput): Lesson {
     evidence: input.evidence ?? [],
     created: now,
     updated: now,
-    body: redactSecrets(input.body ?? ""),
+    body,
   };
+  if (input.source) lesson.source = redactSecrets(input.source);
+  if (input.sender && !isSelfAddress(input.sender, readIdentityConfig())) lesson.third_party = true;
   writeLesson(lesson);
   return lesson;
 }
