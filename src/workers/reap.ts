@@ -9,8 +9,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { logDir } from "./paths.js";
-import { isLive, loadStatuses, type WorkerStatus } from "./status.js";import { scratchDir } from "./scratch.js";
+import { isLive, loadStatuses, type WorkerStatus } from "./status.js";
+import { scratchDir } from "./scratch.js";
 import { ownedTree, worktreesDir } from "./worktree.js";
 import { processTree } from "./wait-on.js";
 
@@ -242,8 +242,8 @@ export function selectReapable(opts: { rootPid?: number; dir?: string; id?: stri
 }
 
 /** Processes provably belonging to a worker — see selectReapable. */
-export function findOrphans(opts: { rootPid?: number; dir?: string; id?: string }, log?: (line: string) => void): Reaped[] {
-  return selectReapable(opts, undefined, undefined, log);
+export function findOrphans(opts: { rootPid?: number; dir?: string; id?: string }, log?: (line: string) => void, spareIds?: Set<string>): Reaped[] {
+  return selectReapable(opts, undefined, undefined, log, spareIds);
 }
 
 function alive(pid: number): boolean {
@@ -280,9 +280,9 @@ export async function endProcesses(procs: (OrphanProc & { reason?: string })[], 
 }
 
 /** Teardown of a worker: end everything it left running. Never throws. */
-export async function reapWorkerProcesses(opts: { rootPid?: number; dir?: string; id?: string }, log?: (line: string) => void, graceMs?: number): Promise<OrphanProc[]> {
+export async function reapWorkerProcesses(opts: { rootPid?: number; dir?: string; id?: string }, log?: (line: string) => void, graceMs?: number, spareIds?: Set<string>): Promise<OrphanProc[]> {
   try {
-    const procs = findOrphans(opts, log ?? ((l) => process.stderr.write(l + "\n")));
+    const procs = findOrphans(opts, log ?? ((l) => process.stderr.write(l + "\n")), spareIds);
     if (procs.length) await endProcesses(procs, log, graceMs);
     return procs;
   } catch {

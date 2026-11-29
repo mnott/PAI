@@ -129,7 +129,7 @@ export function handOverChildren(logDir: string, parent: string): string[] {
   const statuses = loadStatuses(logDir);
   const live = runningChildren(statuses, parent);
   for (const child of live) {
-    saveStatus(logDir, { ...child, parent: null });
+    saveStatus(logDir, { ...child, parent: undefined });
   }
   return live.map((s) => s.id);
 }

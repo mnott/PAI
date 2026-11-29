@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { eventsPath } from "../paths.js";
 import { sumRunUsage } from "../usage.js";
 import { usageLogFile } from "../../router/usage.js";
-import { type WorkerStatus, saveStatus, UNLABELED } from "../status.js";
+import { type WorkerStatus, saveStatus, loadStatuses, UNLABELED } from "../status.js";
 import { committedFallThrough, invalidCloudReport } from "../policy.js";
 import { checkOrphanedChildren, handOverAndRecord, isWorkerId } from "../tree.js";
 import { deliverHandoff } from "../handoff.js";
