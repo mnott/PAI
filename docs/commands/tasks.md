@@ -284,6 +284,24 @@ pai task archive 123456 --quiet
 
 See also: `pai task done`, `pai task config`
 
+### pai tasks triggers
+
+List event-trigger rules and their last fires
+
+```
+pai tasks triggers
+```
+
+List event-trigger rules and their last fires.
+
+Rules come from tasks.triggers in config.yaml (action.repo is the forge owner/repo polled; action.dir is the absolute local git checkout the worker runs in); a rule starts a worker run when a PR, CI or issue event matches
+
+```sh
+pai tasks triggers
+```
+
+See also: `pai task schedule status`
+
 ### pai tasks done
 
 Mark a task complete

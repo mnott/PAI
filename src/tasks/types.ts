@@ -228,6 +228,14 @@ export interface TaskConfig {
   autoDispatch: boolean;
 
   /**
+   * Event triggers (Orca comparison S3): rules that start work when something
+   * happens rather than when a clock says so. Validated loudly at config load
+   * by parseTriggerRules in src/tasks/triggers.ts — a filter that is not valid
+   * for its event, or an action missing prompt/spec/repo/class, throws.
+   */
+  triggers?: unknown;
+
+  /**
    * Seconds AIBroker may spend on a single dispatch, spawn included.
    *
    * Passed down to the transport so both sides share one deadline. Raise it on
