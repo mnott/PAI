@@ -42,6 +42,7 @@ import type { SmokeStartResult } from "./smoke-start.js";
 import { asMergeReverted, mergeRevertedLine, MergeRevertedError } from "./merge-reverted.js";
 import { recordGitIdentity, restoreGitIdentity } from "./git-identity.js";
 import { parseKept } from "../testgov/kept.js";
+import { appendJournalLine } from "../session/journal.js";
 
 /** The smoke start of a freshly built CLI (injectable; the live one starts a real worker on an offline stub model). */
 export type SmokeRunner = (cwd: string) => Promise<SmokeStartResult>;
@@ -1946,7 +1947,7 @@ function branchContentLanded(cwd: string, branch: string, base: string | undefin
 async function mergeWorkerInner(
   logDir: string,
   id: string,
-  opts: { noCommit?: boolean; verify?: string; force?: boolean; merge?: MergeSettings; verifyTests?: boolean; rebuild?: boolean; build?: BuildRunner; restartVerify?: RestartVerifier; restartGate?: RestartGate; revertMergeCommits?: (cwd: string, oldHead: string) => string; cliRoot?: string | null; targetToplevel?: string | null; install?: DepInstaller; smoke?: SmokeRunner } = {}
+  opts: { noCommit?: boolean; verify?: string; force?: boolean; merge?: MergeSettings; verifyTests?: boolean; rebuild?: boolean; build?: BuildRunner; restartVerify?: RestartVerifier; restartGate?: RestartGate; revertMergeCommits?: (cwd: string, oldHead: string) => string; cliRoot?: string | null; targetToplevel?: string | null; install?: DepInstaller; smoke?: SmokeRunner; journalDir?: string } = {}
 ): Promise<string> {
   const live = opts.force ? liveWorker(logDir, id) : assertWorkerEnded(logDir, id);
   // --force on a live worker: still run the configured verify gate unless the caller opted out
@@ -2242,6 +2243,10 @@ export async function mergeWorker(logDir: string, id: string, opts: Parameters<t
   const mark = !!dir && !opts.noCommit && !opts.force && !isSlotWorktree(dir);
   try {
     const merged = await mergeWorkerInner(logDir, id, opts);
+    // the merge landed: one journal line for the month (never fails the merge it records)
+    if (!merged.includes("already merged")) {
+      appendJournalLine({ repo: st0?.cwd ? basename(st0.cwd) : "repo", what: `worker ${id} merged`, id }, { dir: opts.journalDir });
+    }
     return followLine ? `${followLine}\n${merged}` : merged;
   } catch (e) {
     // a gate step that reverted the merge must not read as success: the reason goes out with the revert line LAST,
