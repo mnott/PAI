@@ -20,6 +20,8 @@ workers:
     allowWrite: ["~/.my-tool-cache"]   # added to the list above
 ```
 
+Network is unrestricted (`enableWeakerNetworkIsolation` keeps `gh`/Go TLS working on macOS).
+
 `PAI_WORKER_NO_SANDBOX=1` disables it for one run. The block is written into
 the run's generated `--settings` file (`slimProfileArgs`, `src/workers/sandbox.ts`),
 for headless runs and pool slots alike. The Edit/Write tools are not covered

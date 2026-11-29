@@ -79,6 +79,8 @@ export function sandboxSettings(cfg: { enabled: boolean; allowWrite: string[] },
     enabled: true,
     failIfUnavailable: true,
     allowUnsandboxedCommands: false,
+    // macOS: lets Go binaries (gh) reach the trust service; without it TLS verification fails under the sandbox
+    enableWeakerNetworkIsolation: true,
     filesystem: { allowWrite: sandboxAllowWrite({ ...o, extra: cfg.allowWrite }) },
   };
 }
