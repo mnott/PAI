@@ -44,7 +44,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | [`pai list`](list.md) | List the markdown session notes |
 | [`pai local`](local.md) | Start a session on the running local model (= pai session --local) |
 | [`pai ls`](ls.md) | List sessions, newest first |
-| [`pai mcp`](mcp.md) | Install the PAI tools for Claude Code |
+| [`pai mcp`](mcp.md) | Install and manage MCP servers for Claude Code |
 | [`pai memory`](memory.md) | Search and index your notes and memory files |
 | [`pai models`](models.md) | Every local model runtime, its models, memory and users; start/stop/switch a runtime |
 | [`pai more`](more.md) | Every other command, by group |
@@ -249,9 +249,12 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai list` | List the markdown session notes |
 | `pai local` | Start a session on the running local model (= pai session --local) |
 | `pai ls` | List sessions, newest first |
-| `pai mcp` | Install the PAI tools for Claude Code |
+| `pai mcp` | Install and manage MCP servers for Claude Code |
+| `pai mcp doctor` | Probe MCP servers and classify failures; --fix repairs inside dev roots |
 | `pai mcp install` | Register the PAI MCP server with Claude Code |
+| `pai mcp list` | Inventory every configured MCP server |
 | `pai mcp status` | Show whether the PAI MCP server is registered |
+| `pai mcp usage` | Count MCP tool calls from session transcripts |
 | `pai memory` | Search and index your notes and memory files |
 | `pai memory backend` | Embedding backends: detect, use, provision |
 | `pai memory backend detect` | Check which embedding backends work here |

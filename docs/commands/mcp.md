@@ -2,17 +2,19 @@
 
 # pai mcp
 
-Install the PAI tools for Claude Code
+Install and manage MCP servers for Claude Code
 
 ```
 pai mcp <command>
 ```
 
-Install the PAI tools for Claude Code.
+Install and manage MCP servers for Claude Code.
 
 ```sh
 pai mcp status
-pai mcp install
+pai mcp list
+pai mcp doctor
+pai mcp usage
 ```
 
 ### pai mcp install
@@ -53,12 +55,91 @@ pai mcp status
 
 See also: `pai mcp install`
 
+### pai mcp list
+
+Inventory every configured MCP server
+
+```
+pai mcp list [options]
+```
+
+Inventory every configured MCP server.
+
+List every MCP server configured for Claude Code: user scope (~/.claude.json), per-project entries and <project>/.mcp.json. Read-only.
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--json` | flag | — | Machine-readable JSON output |
+
+```sh
+pai mcp list
+pai mcp list --json
+```
+
+See also: `pai mcp doctor`, `pai mcp usage`
+
+### pai mcp doctor
+
+Probe MCP servers and classify failures; --fix repairs inside dev roots
+
+```
+pai mcp doctor [NAME] [options]
+```
+
+Probe MCP servers and classify failures; --fix repairs inside dev roots.
+
+Probes stdio servers with a real JSON-RPC initialize handshake and classifies failures (deps / build / target / other). Without --fix it is read-only. --fix runs `npm install` / `npm run build` only in package directories under the dev roots, then re-probes. Fails with exit 1 if any server still fails.
+
+| Argument | Required | Description |
+|---|---|---|
+| `NAME` | no | Only this server |
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--fix` | flag | — | Apply planned repairs (npm install / npm run build, dev roots only) |
+| `--json` | flag | — | Machine-readable JSON output |
+
+```sh
+pai mcp doctor
+pai mcp doctor --fix
+pai mcp doctor my-server
+```
+
+See also: `pai mcp list`, `pai mcp usage`
+
+### pai mcp usage
+
+Count MCP tool calls from session transcripts
+
+```
+pai mcp usage [options]
+```
+
+Count MCP tool calls from session transcripts.
+
+Scans ~/.claude/projects transcripts over the last N days and reports calls per server, last use, zero-use configured servers and possible connector overlap. Read-only; no server is ever removed.
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--days N` | number | 30 | Look-back window in days |
+| `--json` | flag | — | Machine-readable JSON output |
+
+```sh
+pai mcp usage
+pai mcp usage --days 7
+```
+
+See also: `pai mcp list`, `pai mcp doctor`
+
 ## Subcommands
 
 | Command | Description |
 |---|---|
 | `pai mcp install` | Register the PAI MCP server with Claude Code |
 | `pai mcp status` | Show whether the PAI MCP server is registered |
+| `pai mcp list` | Inventory every configured MCP server |
+| `pai mcp doctor` | Probe MCP servers and classify failures; --fix repairs inside dev roots |
+| `pai mcp usage` | Count MCP tool calls from session transcripts |
 
 ## See also
 
