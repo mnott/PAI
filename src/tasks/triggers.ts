@@ -304,7 +304,7 @@ export async function fireTrigger(
 
   // Overrun check against the most recent fired row for this rule.
   const fires = await store.listFires(100);
-  const last = fires.find((f) => f.rule_id === rule.id && f.status === "fired");
+  const last = fires.find((f) => f.rule_id === rule.id && f.status === "fired" && !!f.worker_id);
   if (last?.worker_id && opts.isRunning?.(last.worker_id)) {
     const ok = await store.tryFire(rule.id, eventId, "skipped: overrun", null);
     return { ruleId: rule.id, eventId, outcome: ok ? "skipped: overrun" : "duplicate" };

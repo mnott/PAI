@@ -472,6 +472,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai task schedule install` | Install the timer (default: every 15 minutes) |
 | `pai task schedule status` | Show whether the timer is installed and running |
 | `pai task schedule uninstall` | Remove the timer |
+| `pai task triggers` | List event-trigger rules and their last fires |
 | `pai tasks` | Same as task |
 | `pai tasks add` | Add a task to the list |
 | `pai tasks archive` | Save a task's discussion into the project notes |
@@ -485,6 +486,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai tasks schedule install` | Install the timer (default: every 15 minutes) |
 | `pai tasks schedule status` | Show whether the timer is installed and running |
 | `pai tasks schedule uninstall` | Remove the timer |
+| `pai tasks triggers` | List event-trigger rules and their last fires |
 | `pai tests` | Test governance: audit a repo's tests, prune them to the governed core |
 | `pai tests audit` | List test files with a proposed class and the file-count trend |
 | `pai tests keep` | Append one evidence row to tests/KEPT.md for a test file |

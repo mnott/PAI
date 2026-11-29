@@ -4,7 +4,7 @@
  */
 
 import type { CommandDef } from "../define.js";
-import { projectsCommand, listCommand, addCommand, dispatchCommand, pollCommand, scheduleInstallCommand, scheduleUninstallCommand, scheduleStatusCommand, configCommand, archiveCommand, doneCommand } from "../impl/task.js";
+import { projectsCommand, listCommand, addCommand, dispatchCommand, pollCommand, scheduleInstallCommand, scheduleUninstallCommand, scheduleStatusCommand, configCommand, archiveCommand, doneCommand, triggersCommand } from "../impl/task.js";
 
 const taskSubcommands: CommandDef[] = [
   {
@@ -145,6 +145,16 @@ const taskSubcommands: CommandDef[] = [
       quiet: ctx.opts.quiet === true,
       notify: ctx.opts["no-notify"] !== true
     })
+  },
+  {
+    name: "triggers",
+    summary: "List event-trigger rules and their last fires",
+    description: "List event-trigger rules and their last fires.\n\nRules come from tasks.triggers in config.yaml; a rule starts a worker run when a PR, CI or issue event matches",
+    args: [],
+    options: [],
+    examples: ["pai tasks triggers"],
+    seeAlso: ["pai task schedule status"],
+    run: () => triggersCommand()
   },
   {
     name: "done",

@@ -27,7 +27,7 @@ export function eventTriggerTickDue(now = Date.now()): boolean {
   return lastRunAt === undefined || now - lastRunAt >= EVENT_TRIGGER_TICK_MS;
 }
 
-async function triggerStore(): Promise<TriggerStore> {
+export async function triggerStore(): Promise<TriggerStore> {
   const backend = await getStorageBackend();
   if (backend instanceof SQLiteBackend) return new SqliteTriggerStore(backend.getRawDb());
   if (backend.backendType === "postgres") return new PostgresTriggerStore((backend as unknown as { getPool: () => Pool }).getPool());

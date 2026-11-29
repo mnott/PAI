@@ -831,3 +831,20 @@ async function archiveTaskThread(
     return null;
   }
 }
+/** `pai tasks triggers`: configured event-trigger rules and the last fires. */
+export async function triggersCommand(): Promise<void> {
+  const { parseTriggerRules } = await import("../../tasks/triggers.js");
+  const { triggerStore } = await import("../../daemon/event-trigger-pass.js");
+  const rules = parseTriggerRules(loadConfig());
+  if (rules.length === 0) {
+    console.log("No event triggers configured (tasks.triggers in config.yaml).");
+    return;
+  }
+  const fires = await (await triggerStore()).listFires(200);
+  for (const r of rules) {
+    const last = fires.filter((f) => f.rule_id === r.id).slice(0, 3);
+    console.log(`${chalk.bold(r.id)}  ${r.source}/${r.event}  ${r.action.class}  ${r.action.repo}`);
+    if (last.length === 0) console.log("  (never fired)");
+    for (const f of last) console.log(`  ${new Date(f.fired_at).toISOString()}  ${f.status}  ${f.event_id}${f.worker_id ? `  worker ${f.worker_id}` : ""}`);
+  }
+}
