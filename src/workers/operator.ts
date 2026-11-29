@@ -16,6 +16,43 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { loadStatus, isLive, setWorkerNote } from "./status.js";
 
+/** Milliseconds a probe of an existing socket waits for an answer before giving up. */
+const PROBE_MS = 300;
+
+/**
+ * Whether something answers on `path` right now — a live runner's server. A
+ * socket file that no process holds rejects instantly (ECONNREFUSED); a live
+ * one accepts and, having nothing to say, just sits there until the probe
+ * times out. Only "nothing answers" is safe to unlink.
+ */
+function socketAnswering(path: string, timeoutMs = PROBE_MS): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = connect(path);
+    let done = false;
+    const finish = (v: boolean) => {
+      if (done) return;
+      done = true;
+      sock.destroy();
+      resolve(v);
+    };
+    sock.setTimeout(timeoutMs, () => finish(true)); // accepted and silent: a live server
+    sock.once("error", (e: NodeJS.ErrnoException) => finish(!["ECONNREFUSED", "ENOTSOCK", "ENOENT"].includes(e.code ?? "")));
+    sock.once("connect", () => {}); // wait for data or the timeout
+  });
+}
+
+/** Remove `path` only if nothing answers on it: a live runner's socket is never unlinked. */
+async function unlinkStaleSocket(path: string): Promise<boolean> {
+  if (!existsSync(path)) return false;
+  if (await socketAnswering(path)) return true; // live server owns it — leave it alone
+  try {
+    unlinkSync(path);
+  } catch {
+    // already gone
+  }
+  return false;
+}
+
 export function operatorSocketPath(logDir: string, id: string): string {
   const p = join(logDir, `${id}.sock`);
   // sockaddr_un.sun_path is 104 bytes on macOS: a long logDir (worker TMPDIR) is hashed into a short tmp path
@@ -35,12 +72,11 @@ export function createOperatorServer(
   onLine: (text: string) => unknown
 ): import("node:net").Server {
   const path = operatorSocketPath(logDir, id);
-  try {
-    if (existsSync(path)) unlinkSync(path);
-  } catch {
-    // a stale socket from a crashed run must not block the new one
-  }
-  const server = createServer((socket: Socket) => {
+  // A stale socket from a crashed run must not block the new one — but a socket
+  // something still answers on belongs to a live runner and is never removed.
+  // The probe is async (it waits for an answer), so the listen happens after it:
+  // unlinking a file before listening would delete another runner's live socket.
+  const onConn = (socket: Socket): void => {
     let buf = "";
     socket.on("error", () => {});
     socket.on("data", async (chunk: Buffer) => {
@@ -60,15 +96,39 @@ export function createOperatorServer(
         if (!socket.destroyed) socket.write(typeof failure === "string" && failure ? `err ${failure.replace(/\n/g, " ")}\n` : "ok\n");
       }
     });
-  });
-  server.listen(path);
+  };
+  const server = createServer(onConn);
+  const healed: import("node:net").Server[] = [];
   server.on("close", () => {
+    for (const h of healed) h.close();
     try {
       if (existsSync(path)) unlinkSync(path);
     } catch {
       // already gone
     }
   });
+  // The listen is deferred until the stale probe settles: unlinking a file we do
+  // not own would delete another runner's live socket (the 2026-11-29 incident).
+  // A live owner means this run is a duplicate: it never listens (no second server).
+  server.on("error", () => {});
+  void unlinkStaleSocket(path).then((owned) => {
+    if (!owned && !server.listening) server.listen(path);
+  });
+  // Self-heal: a socket FILE can vanish while the server lives (a stale-path
+  // cleanup, an external rm). The listener's inode survives an unlink but no
+  // new client can find it, so re-listen on the same path every few seconds —
+  // a cheap existsSync; nothing happens once the file is back.
+  const heal = setInterval(() => {
+    if (server.listening && !existsSync(path)) {
+      // a listening net.Server cannot listen twice: bind a sibling server to the path
+      const h = createServer(onConn);
+      h.on("error", () => {});
+      h.listen(path);
+      healed.push(h);
+    }
+  }, 5_000);
+  heal.unref();
+  server.once("close", () => clearInterval(heal));
   return server;
 }
 
@@ -115,14 +175,12 @@ export function sayToWorker(logDir: string, id: string, text: string, timeoutMs 
   }
   const path = operatorSocketPath(logDir, id);
   if (!existsSync(path)) {
-    if (status.pool) {
-      // a pooled task runs in the pool host's slot process: same note path as `pai worker goal`
-      setWorkerNote(logDir, id, text);
-      return Promise.resolve("queued: delivered at the worker's next turn (pooled task)");
-    }
-    return Promise.reject(
-      new Error(`worker ${id} has no operator socket (${path}) — it may predate this PAI version`)
-    );
+    // a live worker with no socket file (its runner still holds the inode, or
+    // it ran without one) is never unreachable: the note path delivers at the
+    // worker's next turn via the PostToolUse hook — the same route `pai worker
+    // goal` and pooled tasks use.
+    setWorkerNote(logDir, id, text);
+    return Promise.resolve("queued: delivered at the worker's next turn (socket missing)");
   }
   return new Promise((resolve, reject) => {
     const sock = connect(path);

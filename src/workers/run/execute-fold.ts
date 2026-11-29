@@ -29,6 +29,7 @@ import {
   nowStamp,
   parseSleepSecs,
   selfProcStart,
+  setWorkerNote,
 } from "../status.js";
 import { certainContextWindow } from "../../utils/model-window.js";
 import { fallThroughReason } from "../policy.js";
@@ -356,7 +357,11 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
           }
         });
       })
-    : null;
+    : // an interactive run owns its own stdin: a say still reaches it, as a note delivered at its next turn
+      createOperatorServer(logDir, wid, (text) => {
+        setWorkerNote(logDir, wid, text);
+        return undefined;
+      });
 
   // A failed Edit fires no hook, so the closest-region hint rides in as a user turn (harness line, not an operator message to answer).
   const injectHarnessHint = (text: string): void => {
