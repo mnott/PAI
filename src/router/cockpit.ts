@@ -16,6 +16,8 @@ import { freezeAll, thawAll, realFreezeDeps, isFrozen, readFreeze } from "../wor
 import { readDeepfreeze } from "../workers/deepfreeze.js";
 import { createHash } from "node:crypto";
 import { cockpitHtml } from "./cockpit-page.js";
+import { buildFlowGraph } from "./cockpit-flow.js";
+import { flowPageHtml } from "./cockpit-flow-page.js";
 import { resolveFromModule } from "../module-paths.js";
 import { expandHome, loadConfig, paiConfigFilePath, readMainConfigRaw } from "../daemon/config.js";
 import { deepMergeConfig, shippedMainDefaults } from "../config/shipped-defaults.js";
@@ -1801,6 +1803,29 @@ export function handleCockpit(
     try {
       const rows = readRows();
       send(200, "application/json", JSON.stringify({ ...buildCockpitData(rows, parseWindow(url.searchParams.get("window")), Date.now(), namedSessionMap(rows, sessionMap, workerWindows), readPool(), configuredProviders()), build: cockpitBuildId(), layoutSavedAt: defaultSavedAt() }));
+    } catch (e) {
+      send(500, "application/json", JSON.stringify({ error: (e as Error).message }));
+    }
+  } else if (url.pathname === "/cockpit/flow") {
+    send(200, "text/html; charset=utf-8", flowPageHtml());
+  } else if (url.pathname === "/cockpit/flow.json") {
+    try {
+      const logDir = queueLogDir(readWorkersCached());
+      const statuses = loadStatusesShared(logDir);
+      const win = url.searchParams.get("window");
+      const cutoff = win === "7d" ? 7 * 86_400_000 : win === "24h" ? 86_400_000 : 0;
+      const now = Date.now();
+      // default window "today": keep everything from midnight; 24h/7d cut by age
+      const dayStart = new Date(now); dayStart.setHours(0, 0, 0, 0);
+      const floor = win === "7d" || win === "24h" ? now - cutoff : dayStart.getTime();
+      const kept = statuses.filter((s) => {
+        if (s.state === "running" || s.state === "queued") return true;
+        if (!s.started) return false;
+        const t = Date.parse(s.started.replace(" ", "T"));
+        return Number.isFinite(t) && t >= floor;
+      });
+      const graph = buildFlowGraph(kept, now);
+      send(200, "application/json", JSON.stringify({ ...graph, generatedAt: now }));
     } catch (e) {
       send(500, "application/json", JSON.stringify({ error: (e as Error).message }));
     }
