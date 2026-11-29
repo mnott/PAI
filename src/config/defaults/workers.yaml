@@ -155,6 +155,16 @@ workers:
     # at the cap, up to cap + idleExtraMax started jobs.
     idleAdmitMs: 30000
     idleExtraMax: 3
+    # Run the local engine and the machine below this utilization (queueing delay
+    # ~ rho/(1-rho): 4x at 80%, 19x at 95%). A new local job starts only while
+    # load5 < targetUtilization x the load-watch limit and wired + compressed
+    # memory < targetUtilization x the memory budget (memoryBudgetFraction x
+    # hw.memsize); otherwise it waits in the queue (no cloud spill from this gate).
+    targetUtilization: 0.8
+    # Slots of the cap reserved for priority high / --now / interactive work
+    # (normal and low jobs see cap - slackSlots; a cap of 1 keeps its one slot).
+    slackSlots: 1
+    memoryBudgetFraction: 0.8
   # Queue admission priority. When a provider is full, queued runs are admitted
   # high before normal before low (oldest first within a priority, sessions
   # taking turns); running workers are never preempted. A run's priority is

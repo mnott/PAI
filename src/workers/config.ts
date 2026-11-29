@@ -380,6 +380,12 @@ export interface CapacityConfig {
   idleAdmitMs: number;
   /** Hard ceiling of started jobs above the cap that engine-idle admission may reach (`workers.capacity.idleExtraMax`; cap + this). */
   idleExtraMax: number;
+  /** Admission target utilization 0..1 (`workers.capacity.targetUtilization`, default 0.8): a new local job starts only while load5 < this x the load limit and wired memory < this x the memory budget. */
+  targetUtilization: number;
+  /** Slots of the cap kept free for priority high / --now / interactive work (`workers.capacity.slackSlots`, default 1; never below one usable slot). */
+  slackSlots: number;
+  /** Memory budget as a fraction of hw.memsize (`workers.capacity.memoryBudgetFraction`, default 0.8). */
+  memoryBudgetFraction: number;
   /** Window in ms a computed /cockpit/queue payload is served to every client and endpoint before it is recomputed (router/cockpit.ts single flight); default 2000. Read by the router only, so it stays out of the validated shape. */
   cockpitQueueTtlMs?: number;
 }
@@ -836,6 +842,9 @@ export function defaultWorkersConfig(): WorkersConfig {
       agingMs: num(capacity.agingMs, 15 * 60_000),
       idleAdmitMs: num(capacity.idleAdmitMs, 30_000),
       idleExtraMax: num(capacity.idleExtraMax, 3),
+      targetUtilization: num(capacity.targetUtilization, 0.8),
+      slackSlots: num(capacity.slackSlots, 1),
+      memoryBudgetFraction: num(capacity.memoryBudgetFraction, 0.8),
     },
     priority: { sessions: prioritySessions(prio.sessions, (path, msg) => { throw new WorkersConfigError(`defaults workers.yaml ${path}: ${msg}`); }) },
     urgency: { windowMinutes: num(obj(w.urgency).windowMinutes, 30) },
@@ -1676,10 +1685,14 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
       if (typeof t.enabled !== "boolean") bad(".capacity.enabled", "must be true or false");
       capacity.enabled = t.enabled as boolean;
     }
-    for (const k of ["localDefaultCap", "uncappedQueueCap", "maxTotalWaitMs", "heartbeatMs", "agingMs", "idleAdmitMs", "idleExtraMax"] as const) {
+    for (const k of ["localDefaultCap", "uncappedQueueCap", "maxTotalWaitMs", "heartbeatMs", "agingMs", "idleAdmitMs", "idleExtraMax", "targetUtilization", "memoryBudgetFraction"] as const) {
       if (t[k] === undefined) continue;
       if (typeof t[k] !== "number" || !Number.isFinite(t[k]) || (t[k] as number) <= 0) bad(`.capacity.${k}`, "must be a positive number");
       capacity[k] = t[k] as number;
+    }
+    if (t.slackSlots !== undefined) {
+      if (typeof t.slackSlots !== "number" || !Number.isInteger(t.slackSlots) || t.slackSlots < 0) bad(".capacity.slackSlots", "must be an integer >= 0");
+      capacity.slackSlots = t.slackSlots as number;
     }
   }
   const priority: PriorityConfig = { sessions: { ...(d.priority?.sessions ?? {}) } };

@@ -31,7 +31,7 @@ export type { CapacityConfig, QueuePriority };
  * The fallback used when the config cannot be read; the policy values live in
  * the shipped defaults file (defaults/workers.yaml, `workers.capacity`).
  */
-export const DEFAULT_CAPACITY: CapacityConfig = { enabled: true, localDefaultCap: 1, uncappedQueueCap: 3, maxTotalWaitMs: 2 * 3_600_000, heartbeatMs: 60_000, agingMs: 15 * 60_000, idleAdmitMs: 30_000, idleExtraMax: 3 };
+export const DEFAULT_CAPACITY: CapacityConfig = { enabled: true, localDefaultCap: 1, uncappedQueueCap: 3, maxTotalWaitMs: 2 * 3_600_000, heartbeatMs: 60_000, agingMs: 15 * 60_000, idleAdmitMs: 30_000, idleExtraMax: 3, targetUtilization: 0.8, slackSlots: 1, memoryBudgetFraction: 0.8 };
 
 /** A config object written before these keys existed (tests, old files): the
  *  shipped defaults fill each missing one. */
@@ -479,14 +479,16 @@ export interface CapacityInfo {
   sinceMs: number;
   /** Admission priority when not normal. */
   priority?: QueuePriority;
+  /** Utilization gate holding this run: "load 58/43", "memory 101/102 GB", "slack slot reserved". */
+  gate?: string;
 }
 
 /** The pane / footer line of a waiting run: "queued on p: position 2 of 3, behind <label> — waiting since 18:12". */
-export function queuedText(q: { provider: string; position: number; queued: number; behind?: string; sinceMs: number; held?: string }): string {
+export function queuedText(q: { provider: string; position: number; queued: number; behind?: string; sinceMs: number; held?: string; gate?: string }): string {
   const d = new Date(q.sinceMs);
   const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   if (q.held !== undefined) return `queued on ${q.provider}: held: ${q.held} — position ${q.position} of ${q.queued} — waiting since ${hhmm}`;
-  return `queued on ${q.provider}: position ${q.position} of ${q.queued}${q.behind ? `, behind ${q.behind}` : ""} — waiting since ${hhmm}`;
+  return `queued on ${q.provider}: position ${q.position} of ${q.queued}${q.behind ? `, behind ${q.behind}` : ""}${q.gate ? ` — waiting: ${q.gate}` : ""} — waiting since ${hhmm}`;
 }
 
 /** What a pane shows while its run waits for a provider slot (the `<id>.queued` file beside the launch record). */
@@ -507,6 +509,8 @@ export interface QueuedFile {
   /** Slots held / the provider's cap, for the pane bar's "coder-l 3/3". */
   held?: number;
   cap?: number;
+  /** Utilization gate holding this run. */
+  gate?: string;
   /** The worker log dir, so a pane that opened before the run started can run its bar. */
   logDir?: string;
 }
@@ -633,7 +637,26 @@ export function removeQueued(dir: string, id: string): void {
   rmSync(queuedFilePath(dir, id), { force: true });
 }
 
+/** One reading of the machine for the utilization gate (local providers): load5 vs the load-watch limit, wired + compressed memory vs the budget (GB). */
+export interface UtilSnapshot {
+  load5: number;
+  loadLimit: number;
+  usedGb: number;
+  budgetGb: number;
+}
+
+/** Load / memory half of the utilization gate: why a new local job waits, undefined when the machine is below target x limit. */
+export function pressureReason(u: UtilSnapshot | undefined, target: number): string | undefined {
+  if (!u) return undefined;
+  const r = (n: number): string => String(Math.round(n));
+  if (u.loadLimit > 0 && u.load5 >= target * u.loadLimit) return `load ${r(u.load5)}/${r(target * u.loadLimit)}`;
+  if (u.budgetGb > 0 && u.usedGb >= target * u.budgetGb) return `memory ${r(u.usedGb)}/${r(target * u.budgetGb)} GB`;
+  return undefined;
+}
+
 export interface CapacityOpts {
+  /** Utilization gate (local providers only; unset = off): a fresh reading before each check. Load/memory above target x limit hold every run except --now / urgent / returning ones; the slack slots are open to priority high and those only. */
+  utilization?: () => Promise<UtilSnapshot | undefined>;
   logDir: string;
   self: { id: string; provider: string; pid?: number };
   /**
@@ -743,6 +766,21 @@ export async function capacityGate(o: CapacityOpts): Promise<CapacityResult | nu
   writeTicket(entry, ticketText(o.priority === "front" || o.returning || parked || (o.holdExempt && o.holdOf?.() !== undefined) ? true : false));
 
   let madeUrgent = false;
+  let snap: UtilSnapshot | undefined;
+  const refresh = async (): Promise<void> => {
+    try {
+      snap = await o.utilization?.();
+    } catch {
+      snap = undefined; // an unreadable machine never holds the queue
+    }
+  };
+  // --now, urgent and returning (already started) runs ignore the load/memory gate; high joins them for the slack slot
+  const exempt = (): boolean => o.priority === "front" || madeUrgent || !!o.returning;
+  const privileged = (): boolean => exempt() || o.tier === "high";
+  const pressure = (): string | undefined => (o.utilization && !exempt() ? pressureReason(snap, cfg.targetUtilization) : undefined);
+  const slackFor = (): number => (o.utilization && !privileged() && cap > 1 && cap < Number.MAX_SAFE_INTEGER ? Math.min(cfg.slackSlots, cap - 1) : 0);
+  /** Why the gate holds this run now (load / memory / slack slot), for the queue line. */
+  const gateWhy = (): string | undefined => pressure() ?? (slackFor() > 0 && c.holding >= cap - slackFor() && c.holding < cap ? "slack slot reserved" : undefined);
   // since when a slot has been free while a waiter ahead of us left it unclaimed
   let freeSince: number | undefined;
   const warned = new Set<string>();
@@ -773,13 +811,13 @@ export async function capacityGate(o: CapacityOpts): Promise<CapacityResult | nu
   // grace (one grace per place ahead of it), so a stuck head (a waiter left over from an older build) never blocks the rest.
   // Engine-idle admission: at the cap, the head waiter still goes when the model has nothing to do (the holders sit in tools or idle), up to cap + idleExtraMax started jobs and one per idle window.
   const idleExtra = (): boolean =>
-    held === undefined && c.holding >= cap && c.position === 1 && !!o.engineIdle?.() && c.started < cap + cfg.idleExtraMax && now() - c.lastStart >= cfg.idleAdmitMs;
+    held === undefined && !pressure() && c.holding >= cap && c.position === 1 && !!o.engineIdle?.() && c.started < cap + cfg.idleExtraMax && now() - c.lastStart >= cfg.idleAdmitMs;
   const admitted = (): boolean => {
     if (held === undefined && idleExtra()) {
       o.log?.(`engine idle: admitted 1 extra on ${label} (${c.started + 1} started, cap ${cap})`);
       return true;
     }
-    if (held !== undefined || c.holding >= cap) {
+    if (held !== undefined || c.holding >= cap - slackFor() || pressure()) {
       freeSince = undefined;
       return false;
     }
@@ -799,8 +837,9 @@ export async function capacityGate(o: CapacityOpts): Promise<CapacityResult | nu
   if (o.priority === "front") {
     try { o.preempt?.(); } catch { /* preemption is best effort: the run then queues as before */ }
   }
+  await refresh();
   let c = check();
-  if (c.position === 1 && held === undefined && (c.holding < cap || idleExtra())) {
+  if (c.position === 1 && held === undefined && ((c.holding < cap - slackFor() && !pressure()) || idleExtra())) {
     rmSync(entry, { force: true });
     return null;
   }
@@ -817,9 +856,10 @@ export async function capacityGate(o: CapacityOpts): Promise<CapacityResult | nu
       sinceMs: t0,
       priority: o.tier ?? "normal",
       ...(held !== undefined ? { held } : {}),
+      ...(gateWhy() ? { gate: gateWhy()! } : {}),
       line: held !== undefined
         ? `queued: held: ${held} — ${total} on ${label} (position ${c.position})`
-        : `queued: ${total} on ${label}, cap ${cap} (position ${c.position})`,
+        : `queued: ${total} on ${label}, cap ${cap} (position ${c.position})${gateWhy() ? `, waiting: ${gateWhy()}` : ""}`,
     };
   };
   o.log?.(info().line);
@@ -839,6 +879,7 @@ export async function capacityGate(o: CapacityOpts): Promise<CapacityResult | nu
     cap: i.cap,
     ...(c.behind ? { behind: c.behind } : {}),
     ...(i.priority ? { priority: i.priority } : {}),
+    ...(i.gate ? { gate: i.gate } : {}),
   });
   try {
     o.onWait?.(info());
@@ -858,6 +899,7 @@ export async function capacityGate(o: CapacityOpts): Promise<CapacityResult | nu
         writeTicket(entry, ticketText(true));
         try { o.preempt?.(); } catch { /* best effort */ }
       }
+      await refresh();
       c = check();
       if (admitted()) break;
       o.onWait?.(info());

@@ -27,7 +27,9 @@ import { join } from "node:path";
 import { paiHomePath } from "../config/pai-home.js";
 import { appendLedger } from "../workers/ledger.js";
 import { ledgerPath } from "../workers/paths.js";
-import { isTerminal, loadStatuses } from "../workers/status.js";
+import { isTerminal, loadStatuses, pausedFree } from "../workers/status.js";
+import { isLocalProvider, readWorkersCached } from "../workers/config.js";
+import { providerCap } from "../workers/capacity.js";
 import { parseSwapUsage } from "../router/system.js";
 import type { WorkerStatus } from "../workers/status.js";
 
@@ -180,6 +182,8 @@ export interface LoadWatchDeps {
   swap?: () => Promise<SwapUsage | undefined>;
   ps: () => Promise<PsRow[]>;
   statuses: () => WorkerStatus[];
+  /** Local slots now: started jobs holding one / the summed cap of the local providers (for the per-minute utilization ledger line). */
+  slots?: () => { busy: number; cap: number };
   freeze: () => Promise<string>;
   thaw: () => Promise<string>;
   kill: (pid: number) => void;
@@ -195,6 +199,13 @@ export async function loadWatchTick(state: LoadWatchState, cfg: LoadWatchConfig,
   const load = d.load5();
   const cores = d.cores();
   const threshold = cfg.maxLoadPerCore * cores;
+  // per-minute utilization record (busy slots / cap, load5 / limit): shows what the admission target (workers.capacity.targetUtilization) does
+  try {
+    const sl = d.slots?.();
+    if (sl) d.ledger("utilization", { busy: sl.busy, cap: sl.cap, slotUtil: sl.cap > 0 ? Math.round((sl.busy / sl.cap) * 100) / 100 : 0, load5: Math.round(load * 10) / 10, limit: threshold, loadUtil: Math.round((load / threshold) * 100) / 100 });
+  } catch {
+    /* a courtesy record */
+  }
 
   // log mode: statistics only — one JSONL line a minute, never a freeze/pause/alert.
   if (cfg.mode === "log") {
@@ -333,6 +344,17 @@ export function liveLoadWatchDeps(logDir: string, mode: LoadWatchMode = "enforce
     swap: swapAsync,
     ps: psAsync,
     statuses: () => loadStatuses(logDir),
+    slots: () => {
+      const w = readWorkersCached();
+      let cap = 0;
+      let busy = 0;
+      for (const [name, p] of Object.entries(w.providers)) {
+        if (!isLocalProvider(p.baseUrl)) continue;
+        cap += providerCap({ providers: { [name]: p }, capacity: w.capacity }, name) ?? 0;
+        busy += loadStatuses(logDir).filter((x) => x.provider === name && x.state === "running" && !pausedFree(x)).length;
+      }
+      return { busy, cap };
+    },
     freeze: async () => {
       const { freezeAll, realFreezeDeps } = await import("../workers/freeze.js");
       const r = await freezeAll(logDir, "load-watch", undefined, realFreezeDeps());

@@ -62,3 +62,13 @@ One JSON file per project under the PAI home, `queue/<project>-<hash>.json`; the
 - `needs-decision`: at once, per item, with the failure tail.
 
 Nothing goes to PAILot from the queue. An unreachable AIBroker is logged and the run goes on.
+
+## Utilization target (slack)
+
+A new local job starts only while the machine stays below a target utilization (queueing delay grows like rho/(1-rho): 4x at 80%, 19x at 95%). Keys under `workers.capacity`:
+
+- `targetUtilization` (0.8): a job waits while load5 >= target x the load-watch limit, or wired + compressed memory >= target x the memory budget.
+- `slackSlots` (1): slots of the cap kept for priority `high`, `--now` / urgent work (a cap of 1 keeps its one slot).
+- `memoryBudgetFraction` (0.8): the memory budget as a fraction of `hw.memsize`.
+
+A held job stays queued (no cloud spill from this gate; handoff rules are unchanged). `pai worker ps` and the pane show the reason: `waiting: load 58/43`, `waiting: memory 103/102 GB`, `waiting: slack slot reserved`. `--now`, urgent and returning (already started) jobs ignore the load/memory gate. The daemon's load watch writes a `utilization` ledger line each minute (busy/cap, load5/limit).

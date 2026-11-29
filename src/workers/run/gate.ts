@@ -4,6 +4,9 @@
  * existing import path keeps working.
  */
 
+import { utilizationReader } from "../local-memory.js";
+import { loadWatchConfig } from "../../daemon/load-watch.js";
+import { loadConfig } from "../../daemon/config.js";
 import { freezeHold } from "../freeze.js";
 import { spawnOrigin } from "../pane-waiver.js";
 import { spawn } from "node:child_process";
@@ -43,6 +46,7 @@ import {
   capacityGate,
   engineIdleFor,
   capacityOf,
+
   queuedText,
   sessionScopeKey,
   type CapacityOpts,
@@ -807,6 +811,7 @@ async function runGatesInner(a: ExecuteArgs, wid: string, status: WorkerStatus, 
           preempt: () => { preemptLocal(logDir, target.providerName, wid); },
           urgent: () => loadStatus(logDir, wid)?.now === true,
           engineIdle: () => engineIdleFor(readSchedFile(logDir), Date.now(), capacityOf(config.capacity).idleAdmitMs),
+          utilization: utilizationReader({ maxLoadPerCore: (() => { try { return loadWatchConfig(loadConfig().workers as unknown).maxLoadPerCore; } catch { return 3; } })(), memoryBudgetFraction: capacityOf(config.capacity).memoryBudgetFraction }),
         }
       : {}),
     log: (line) => {
@@ -833,6 +838,7 @@ async function runGatesInner(a: ExecuteArgs, wid: string, status: WorkerStatus, 
           sinceMs: w.sinceMs,
           ...(w.priority ? { priority: w.priority } : {}),
           ...(w.held !== undefined ? { held: w.held } : {}),
+          ...(w.gate ? { gate: w.gate } : {}),
         };
         status.last = queuedText(w);
       } else {
