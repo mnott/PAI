@@ -901,7 +901,6 @@ export function formatKnowledge(k: Knowledge): string[] {
   return out;
 }
 
-/** Remove a worktree directory from git's books and the filesystem. */
 /** Cap per copied report file; anything bigger is left with the tree. */
 const REPORT_FILE_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -917,7 +916,7 @@ export function copyScratchReports(logDir: string, id: string, wtDir: string): s
   const out: string[] = [];
   try {
     // continuations of one chain share one tree and one findings folder
-    const root = followSupersedeChain(logDir, id).id;
+    const root = chainRootId(logDir, id);
     const srcRoot = join(wtDir, ".pai-scratch");
     if (!existsSync(srcRoot)) return out;
     const destRoot = join(logDir, "findings", root);
@@ -941,6 +940,20 @@ export function copyScratchReports(logDir: string, id: string, wtDir: string): s
     // best effort: a copy failure never fails the removal path
   }
   return out;
+}
+
+/** The first run of a continuation chain (walks fallThroughOf/resumedFrom back), stable as the chain grows. */
+function chainRootId(logDir: string, id: string): string {
+  const seen = new Set<string>();
+  let cur = id;
+  while (!seen.has(cur)) {
+    seen.add(cur);
+    const st = loadStatus(logDir, cur);
+    const prev = st?.resumedFrom ?? st?.fallThroughOf;
+    if (!prev) break;
+    cur = prev;
+  }
+  return cur;
 }
 
 /** Relative paths of every `*.md` under `root`, recursively, any depth. */
@@ -970,26 +983,23 @@ function listMdUnder(root: string): string[] {
  */
 function preserveScratchReports(logDir: string, dir: string): string[] {
   const id = basename(dir);
-  if (!isWorkerId(id)) return [];
   const copied = copyScratchReports(logDir, id, dir);
   if (copied.length) {
     const st = loadStatus(logDir, id);
-    if (st) saveStatus(logDir, { ...st, reportFiles: [...(st.reportFiles ?? []), ...copied] });
+    if (st) saveStatus(logDir, { ...st, reportFiles: [...new Set([...(st.reportFiles ?? []), ...copied])] });
   }
   return copied;
 }
 
-/** A worktree dir PAI created for a worker id (`<logDir>/worktrees/<id>` or a slot tree). */
-function isWorkerId(name: string): boolean {
-  return /^worker-[0-9]{8}-[0-9]{6}-[0-9]{5}$/.test(name) || /^[0-9]{8}-[0-9]{6}-[0-9]{5}$/.test(name);
-}
-
+/** Remove a worktree directory from git's books and the filesystem. */
 function removeWorktree(cwd: string, dir: string, force: boolean): void {
   // a findings worker's report (*.md under .pai-scratch/) must outlive the tree:
   // copy it to <logDir>/findings/<chain root>/ before anything below deletes it
   try {
-    const logDir = workersLogDir(readWorkersSection().workers);
-    for (const p of preserveScratchReports(logDir, dir)) console.error(`preserved report: ${p}`);
+    const d = resolve(dir);
+    // <logDir>/worktrees/<id> names its log dir itself; a slot tree falls back to the configured one
+    const logDir = basename(dirname(d)) === "worktrees" ? dirname(dirname(d)) : workersLogDir(readWorkersSection().workers);
+    if (basename(dirname(d)) === "worktrees") for (const p of preserveScratchReports(logDir, d)) console.error(`preserved report: ${p}`);
   } catch {
     // best effort: a copy failure must not block the removal
   }
@@ -3570,6 +3580,11 @@ export function archiveWorktree(logDir: string, id: string, dir: string, branch:
           `nothing was committed to it by this archive; the worktree was kept`
       );
     }
+  }
+  try {
+    preserveScratchReports(logDir, dir);
+  } catch {
+    // best effort
   }
   git(repo, ["worktree", "remove", "--force", dir]);
   if (hasBranch) git(repo, ["branch", "-D", branch]);
