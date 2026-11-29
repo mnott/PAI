@@ -48,16 +48,28 @@ export interface SandboxCheckResult {
 /** Run the probe under a fresh sandbox profile built exactly like an L2's. */
 export function runSandboxCheck(env: NodeJS.ProcessEnv = process.env): SandboxCheckResult {
   const cfg = readWorkersSection().workers.sandbox;
-  if (!cfg.enabled || env.PAI_WORKER_NO_SANDBOX === "1") return { ok: true, failures: ["sandbox disabled — nothing to check"] };
+  // PAI_WORKER_SANDBOX=1 forces the sandbox on for this check only (never config.yaml): lets a machine
+  // with workers.sandbox.enabled=false prove an L2's socket/network grants still hold.
+  if (env.PAI_WORKER_SANDBOX === "1") cfg.enabled = true;
+  if (env.PAI_WORKER_NO_SANDBOX === "1") return { ok: true, failures: ["sandbox disabled — nothing to check"] };
+  // the probe is an L2, not an L1: PAI_WORKER_CLASS must not make it skip the sandbox (L1s get none)
+  const probeEnv = { ...env, PAI_WORKER_CLASS: "implement" };
   const home = env.HOME ?? process.env.HOME ?? "";
   const wt = mkdtempSync(join(tmpdir(), "pai-sbx-check-wt-"));
   const logDir = mkdtempSync(join(tmpdir(), "pai-sbx-check-log-"));
   try {
-    const block = sandboxSettings(cfg, { cwd: wt, logDir }, env);
+    const block = sandboxSettings(cfg, { cwd: wt, logDir }, probeEnv);
     if (!block) return { ok: false, failures: ["no sandbox block was produced for an L2"] };
     const allow = (block.filesystem as { allowWrite: string[] }).allowWrite;
-    // Seatbelt profile in the shape Claude Code's macOS sandbox applies
-    const lines = ["(version 1)", "(allow default)", `(deny file-write*) ${allow.map((p) => `(subpath "${p}")`).join(" ")}`];
+    const net = block.network as { allowUnixSockets: string[] };
+    // Seatbelt profile in the shape Claude Code's macOS sandbox applies: writes confined to the
+    // allowlist, unix-socket bind/listen denied everywhere except the allowed socket paths/dirs.
+    const lines = [
+      "(version 1)",
+      "(allow default)",
+      `(deny file-write*) ${allow.map((p) => `(subpath "${p}")`).join(" ")}`,
+      `(deny network-outbound) (remote unix-socket) ${net.allowUnixSockets.map((p) => `(subpath "${p}")`).join(" ")}`,
+    ];
     const profileFile = join(logDir, "probe.sb");
     writeFileSync(profileFile, lines.join("\n") + "\n", { mode: 0o600 });
     const probeFile = join(logDir, "probe.js");
