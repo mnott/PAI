@@ -58,6 +58,7 @@ import { followPlanLog, planLogTail, planRunEnded } from "../../workers/plan-sta
 import { callerMergeTarget, discardWorker, discardWorktree,followSupersedeChain, leftoverWorktrees, mergeWorker, RelatedTestsFailedError, verifyWorker, WorkerRunningError } from "../../workers/worktree.js";
 import { MergeRevertedError } from "../../workers/merge-reverted.js";
 import { formatPending, pendingGate, pendingResults } from "../../workers/pending.js";
+import { clearNotes, formatAnchor, readNotes, reviewAdd, sendReviewNotes } from "../../workers/review-notes.js";
 import { runWait } from "../../workers/wait.js";
 import { commandToRun, DEFAULT_IDLE_SECS, runProbed } from "../../workers/hang-probe.js";
 import { realProbeDeps, waitFile, waitUrl } from "../../workers/wait-probes.js";
@@ -951,6 +952,79 @@ const goalCommand: CommandDef = {
     }),
 };
 
+// ---------------------------------------------------------------------------
+// Review notes on a worker's diff (S1, adapted from Orca, MIT)
+// ---------------------------------------------------------------------------
+
+/** Parse `file:line` or `file:start-end` into a note spec. */
+function parseNoteRef(ref: string): { file: string; startLine: number; endLine: number } {
+  const m = /^(.+?):(\d+)(?:-(\d+))?$/.exec(ref);
+  if (!m) throw new Error(`expected FILE:LINE or FILE:START-END, got "${ref}"`);
+  const start = Number(m[2]);
+  const end = m[3] ? Math.max(Number(m[3]), start) : start;
+  return { file: m[1]!, startLine: start, endLine: end };
+}
+
+const noteCommand: CommandDef = {
+  name: "note",
+  summary: "Add a line-anchored review note on a worker's diff",
+  description:
+    "Records one review note anchored to a file and line range (FILE:LINE or FILE:START-END), stored per worker next to its status. Notes are not sent until `pai worker notes <id> --send`; they survive a resume chain and go to the run the chain ends at. Use it instead of typing file:line pointers into a resume prompt by hand.",
+  args: [
+    { name: "ID", required: true, summary: "Worker id (see `pai worker ps`)" },
+    { name: "REF", required: true, summary: "FILE:LINE or FILE:START-END" },
+    { name: "TEXT", required: true, summary: "The review comment" },
+  ],
+  options: [{ name: "removed", type: "boolean", summary: "Anchor to the removed side of the diff (default: added)" }],
+  examples: ["pai worker note w-20260101-abc src/a.ts:12 'rename this'", "pai worker note w-20260101-abc src/b.ts:3-9 'keep these lines'"],
+  seeAlso: ["pai worker notes", "pai worker resume"],
+  run: (ctx) =>
+    guard("pai worker ps", () => {
+      const dir = logDir();
+      const id = ctx.args.ID as string;
+      if (!loadStatus(dir, id)) throw new Error(`no worker named "${id}"`);
+      const ref = parseNoteRef(ctx.args.REF as string);
+      const n = reviewAdd(dir, id, { ...ref, side: flag(ctx, "removed") ? "removed" : "added", body: ctx.args.TEXT as string });
+      out(`ok ${n.id} on ${id}: ${formatAnchor(n)}`);
+    }),
+};
+
+const notesCommand: CommandDef = {
+  name: "notes",
+  summary: "List a worker's review notes, or send them back to the agent",
+  description:
+    "Lists the review notes of a worker (see `pai worker note`). With --send: follows the worker's continuation chain to its end and resumes that finished run with the formatted batch of unsent notes (file/line anchored, quote-safe), stamping each note as sent; a running chain end is refused (use `pai worker say`). Prints the new worker id. --clear drops every note without sending.",
+  args: [{ name: "ID", required: true, summary: "Worker id (see `pai worker ps`)" }],
+  options: [
+    { name: "send", type: "boolean", summary: "Resume the chain end with the unsent notes and mark them sent" },
+    { name: "clear", type: "boolean", summary: "Drop every note of this worker (no send)" },
+  ],
+  examples: ["pai worker notes w-20260101-abc", "pai worker notes w-20260101-abc --send"],
+  seeAlso: ["pai worker note", "pai worker resume", "pai worker say"],
+  run: (ctx) =>
+    guard("pai worker ps", async () => {
+      const dir = logDir();
+      const id = ctx.args.ID as string;
+      if (!loadStatus(dir, id)) throw new Error(`no worker named "${id}"`);
+      if (flag(ctx, "clear")) {
+        out(`${id}: ${clearNotes(dir, id)} note(s) cleared`);
+        return;
+      }
+      if (flag(ctx, "send")) {
+        const res = await sendReviewNotes(dir, id);
+        if (res.followLine) out(res.followLine);
+        out(`sent to ${id} as ${res.newId}`);
+        return;
+      }
+      const notes = readNotes(dir, id);
+      if (!notes.length) {
+        out(`${id}: no review notes`);
+        return;
+      }
+      for (const n of notes) out(`${n.sentAt ? "sent" : "open"}  ${formatAnchor(n)}  ${n.body}`);
+    }),
+};
+
 const rerouteCommand: CommandDef = {
   name: "reroute",
   summary: "Move a queued or running worker to another provider",
@@ -1608,6 +1682,8 @@ export const workerCommand: CommandDef = {
     statusLineCommand,
     sayCommand,
     goalCommand,
+    noteCommand,
+    notesCommand,
     rerouteCommand,
     pauseCommand,
     workerFreezeCommand,

@@ -133,6 +133,7 @@ import { candidates as apCandidates, conflicts as apConflicts, label as apLabel,
 import { currentLocalStatus } from "../workers/local-provider.js";
 import { localStatusReport } from "../workers/local-status.js";
 import { currentInventory, inventoryRows, INVENTORY_HEADERS } from "../workers/model-inventory.js";
+import { formatAnchor, readNotes, reviewAdd, sendReviewNotes } from "../workers/review-notes.js";
 import {
   planAmend, planRun, planSave, planStatusText, planStop, queueAccept, queueAdd, queueAgain, queueReject, queueReview, queueRun,
   realDelegationDeps,
@@ -2181,6 +2182,86 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
         return workerText(
           `resumed ${args.id} as ${newId} — running\ncheck on it with worker_ps / worker_replay`
         );
+      } catch (e) {
+        return workerError(e);
+      }
+    }
+  );
+
+  server.tool(
+    "worker_note_add",
+    [
+      "Add a line-anchored review note on a worker's diff (`pai worker note`):",
+      "file + line range + comment, stored per worker next to its status.",
+      "",
+      "Notes are not sent until worker_notes_send; they survive a resume chain",
+      "and go to the run the chain ends at. Use this instead of typing file:line",
+      "pointers into a resume message by hand.",
+    ].join("\n"),
+    {
+      id: z.string().describe("Worker id (as shown by worker_ps)."),
+      file: z.string().min(1).describe("Path the reviewer saw (repo-relative or absolute)."),
+      startLine: z.number().int().min(1).describe("1-based first line of the range."),
+      endLine: z.number().int().min(1).optional().describe("Last line of the range (default: startLine)."),
+      side: z.enum(["added", "removed"]).optional().describe("Which side of the diff (default: added)."),
+      body: z.string().min(1).describe("The review comment."),
+    },
+    async (args) => {
+      try {
+        const logDir = workersLogDir(readWorkersSection().workers);
+        if (!loadStatus(logDir, args.id)) return workerError(new Error(`no worker named "${args.id}"`));
+        const n = reviewAdd(logDir, args.id, {
+          file: args.file,
+          startLine: args.startLine,
+          ...(args.endLine ? { endLine: args.endLine } : {}),
+          ...(args.side ? { side: args.side } : {}),
+          body: args.body,
+        });
+        return workerText(`ok ${n.id} on ${args.id}: ${formatAnchor(n)}`);
+      } catch (e) {
+        return workerError(e);
+      }
+    }
+  );
+
+  server.tool(
+    "worker_notes",
+    "List a worker's review notes (see worker_note_add), oldest first, each marked open or sent. Read-only.",
+    {
+      id: z.string().describe("Worker id (as shown by worker_ps)."),
+    },
+    async (args) => {
+      try {
+        const logDir = workersLogDir(readWorkersSection().workers);
+        if (!loadStatus(logDir, args.id)) return workerError(new Error(`no worker named "${args.id}"`));
+        const notes = readNotes(logDir, args.id);
+        if (!notes.length) return workerText(`${args.id}: no review notes`);
+        return workerText(notes.map((n) => `${n.sentAt ? "sent" : "open"}  ${formatAnchor(n)}  ${n.body}`).join("\n"));
+      } catch (e) {
+        return workerError(e);
+      }
+    }
+  );
+
+  server.tool(
+    "worker_notes_send",
+    [
+      "Send a worker's unsent review notes back to the agent (`pai worker notes --send`):",
+      "follows the continuation chain to its end and resumes that finished run",
+      "with the formatted batch (file/line anchored, quote-safe), stamping each",
+      "note sent. Returns the new worker id. A running chain end is refused —",
+      "say to it with worker_say instead.",
+    ].join("\n"),
+    {
+      id: z.string().describe("Worker id whose notes to send (as shown by worker_ps)."),
+    },
+    async (args) => {
+      try {
+        const logDir = workersLogDir(readWorkersSection().workers);
+        if (!loadStatus(logDir, args.id)) return workerError(new Error(`no worker named "${args.id}"`));
+        const res = await sendReviewNotes(logDir, args.id);
+        const lines = [res.followLine, `sent to ${args.id} as ${res.newId}`].filter(Boolean);
+        return workerText(lines.join("\n"));
       } catch (e) {
         return workerError(e);
       }
