@@ -46,6 +46,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | [`pai ls`](ls.md) | List sessions, newest first |
 | [`pai mcp`](mcp.md) | Install and manage MCP servers for Claude Code |
 | [`pai memory`](memory.md) | Search and index your notes and memory files |
+| [`pai memory-recorder`](memory-recorder.md) | Memory flight recorder: tail the daemon's per-minute samples (7 days) |
 | [`pai menubar`](menubar.md) | Install and check the PAI menu bar app (/Applications/PAI.app) |
 | [`pai models`](models.md) | Every local model runtime, its models, memory and users; start/stop/switch a runtime |
 | [`pai more`](more.md) | Every other command, by group |
@@ -271,6 +272,8 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai memory settings` | Show or change the search settings |
 | `pai memory sources` | Where the indexed content comes from |
 | `pai memory status` | How much the memory index holds |
+| `pai memory-recorder` | Memory flight recorder: tail the daemon's per-minute samples (7 days) |
+| `pai memory-recorder tail` | Print the recent samples as a table |
 | `pai menubar` | Install and check the PAI menu bar app (/Applications/PAI.app) |
 | `pai models` | Every local model runtime, its models, memory and users; start/stop/switch a runtime |
 | `pai more` | Every other command, by group |

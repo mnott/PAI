@@ -85,12 +85,13 @@ export function appendMemorySample(path: string, s: MemorySample, now: number, k
   }
   const cutoff = now - keepMs;
   const kept = samples.filter((x) => Date.parse(x.ts) >= cutoff);
+  const pruned = kept.length !== samples.length;
   kept.push(s);
   // retention is enforced on every append: past a day of slack the file is rewritten with
   // only the retained window, otherwise the old lines are pruned in place and the new one appended.
   if (samples.length > MEMORY_SLACK_SAMPLES + Math.ceil(keepMs / MIN)) {
     writeFileSync(path, kept.map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
-  } else if (kept.length !== samples.length) {
+  } else if (pruned) {
     writeFileSync(path, kept.map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
   } else {
     appendFileSync(path, JSON.stringify(s) + "\n", "utf8");
