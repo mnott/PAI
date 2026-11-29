@@ -83,8 +83,8 @@ final class WebPaneCache {
         guard let victim = order.first else { return }
         order.removeFirst()
         guard let dead = views.removeValue(forKey: victim) else { return }
-        dead.stopLoading()
-        dead.configuration = nil
+        // Drop all references so the view can deallocate (WKWebView releases its
+        // web content process once nothing holds it; configuration is get-only).
         dead.navigationDelegate = nil
     }
 }

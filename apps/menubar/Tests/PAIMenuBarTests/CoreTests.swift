@@ -176,7 +176,7 @@ final class CoreTests: XCTestCase {
         XCTAssertLessThan(workerStateRank("running"), workerStateRank("waiting"))
         XCTAssertLessThan(workerStateRank("waiting"), workerStateRank("paused"))
         // priority inside a rank: now > high > normal > low
-        func r(_ state: String, _ prio: String?, _ secs: Double, _ level: Int?) -> QueueResponse.Row {
+        func r(_ state: String, _ prio: String?, _ secs: Double?, _ level: Int?) -> QueueResponse.Row {
             QueueResponse.Row(slot: nil, kind: "job", id: nil, state: state, stateText: nil, priority: prio,
                               session: nil, model: nil, instance: nil, task: nil, activity: nil, now: nil,
                               seconds: secs, summary: nil, actions: nil, topic: nil, level: level, local: nil)
@@ -195,12 +195,17 @@ final class CoreTests: XCTestCase {
 
     // Row actions mirror the popover: pause/continue, stop (confirm), priorities offered.
     func testWorkerActionsMirrorPopover() throws {
-        let running = try queue().jobs().first(where: { $0.state == "running" })!
+        // A running row as the router offers it today (no bare stop; kill is for finished rows).
+        let json = #"{"id":"r","state":"running","actions":["pause","back-to-queue","freeze","deep-freeze","to-local","prio-low","prio-normal","prio-high","prio-now"]}"#
+        let running = try JSONDecoder().decode(QueueResponse.Row.self, from: Data(json.utf8))
         let acts = workerActions(running).map(\.action)
         XCTAssertTrue(acts.contains("pause"))
-        XCTAssertTrue(acts.contains("stop"))
-        XCTAssertEqual(workerActions(running).first(where: { $0.action == "stop" })?.confirm, true)
-        XCTAssertFalse(workerActions(running).first(where: { $0.action == "pause" })!.confirm)
+        XCTAssertFalse(acts.contains("stop")) // no destructive action offered while running
+        XCTAssertEqual(workerActions(running).first(where: { $0.action == "pause" })!.confirm, false)
+        // a finished row that offers kill gets a confirmed stop
+        let done = try JSONDecoder().decode(QueueResponse.Row.self, from: Data(#"{"id":"d","state":"done","actions":["kill"]}"#.utf8))
+        XCTAssertEqual(workerActions(done).map(\.label), ["stop"])
+        XCTAssertEqual(workerActions(done).first(where: { $0.action == "stop" })?.confirm, true)
         // a paused row with start-now gets "continue"
         let json = #"{"id":"p","state":"paused","actions":["resume","stop"]}"#
         let p = try JSONDecoder().decode(QueueResponse.Row.self, from: Data(json.utf8))
