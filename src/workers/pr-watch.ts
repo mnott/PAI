@@ -23,8 +23,6 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type { Database } from "better-sqlite3";
 import { resolveForgeToken } from "../builds/forge-token.js";
 import { setWorkerNote } from "./status.js";
@@ -149,38 +147,36 @@ function markClosed(db: Database, key: string): void {
 // ---------------------------------------------------------------------------
 
 export interface DeliverOpts {
-  /** Where session notes live (vault dir). Tests inject a temp dir. */
-  notesDir?: string;
   /** Worker log dir for resume notes. */
   workerLogDir?: string;
+  /** Session mailbox deposit; defaults to AIBroker send_to_session (mailboxOnly, noReply). Tests inject a fake. */
+  send?: (session: string, text: string) => Promise<{ ok: boolean; error?: string }>;
   now?: Date;
 }
 
+const defaultSend: NonNullable<DeliverOpts["send"]> = async (session, text) => {
+  const { sendToSession } = await import("../cli/lib/aibroker-client.js");
+  return sendToSession(session, text, undefined, { mailboxOnly: true, noReply: true });
+};
+
 /**
- * Deliver one report to the owner: session -> append under the session's note
- * file; worker -> resume note (queued, delivered by the PostToolUse hook).
- * Returns a short description of what happened.
+ * Deliver one report to the owner: session -> its AIBroker mailbox (no pane
+ * typing, no reply); worker -> resume note (queued, delivered by the
+ * PostToolUse hook). Returns a short description of what happened.
  */
-export function deliver(db: Database, key: string, text: string, opts: DeliverOpts = {}): string {
+export async function deliver(db: Database, key: string, text: string, opts: DeliverOpts = {}): Promise<string> {
   const row = getWatch(db, key);
   if (!row) throw new Error(`no watch for ${key}`);
   if (row.owner_worker && opts.workerLogDir) {
     setWorkerNote(opts.workerLogDir, row.owner_worker, text);
     return `resume note -> ${row.owner_worker}`;
   }
-  if (row.owner_session && opts.notesDir) {
-    const path = join(opts.notesDir, sanitizeSessionName(row.owner_session) + ".md");
-    mkdirSync(dirname(path), { recursive: true });
-    const prev = existsSync(path) ? readFileSync(path, "utf8") : "";
-    writeFileSync(path, `${prev}${prev.endsWith("\n") || prev === "" ? "" : "\n"}${text}\n`);
-    return `session note -> ${row.owner_session}`;
+  if (row.owner_session) {
+    const r = await (opts.send ?? defaultSend)(row.owner_session, text);
+    if (!r.ok) throw new Error(`mailbox deposit to ${row.owner_session} failed: ${r.error ?? "unknown"}`);
+    return `mailbox -> ${row.owner_session}`;
   }
   throw new Error(`watch ${key} has an owner but no delivery target configured`);
-}
-
-/** File-name-safe session name (slashes and dots are the vault's path separators). */
-export function sanitizeSessionName(name: string): string {
-  return name.replace(/[^\w.-]+/g, "_");
 }
 
 // ---------------------------------------------------------------------------
@@ -262,7 +258,7 @@ export async function runWatchPass(db: Database, provider: PrProvider, opts: Del
     try {
       const reports = await watchPassOnce(db, provider, row.key, opts);
       for (const r of reports) {
-        try { deliver(db, r.key, r.text, opts); } catch (e) {
+        try { await deliver(db, r.key, r.text, opts); } catch (e) {
           process.stderr.write(`[pr-watch] deliver ${r.key} failed: ${(e as Error).message}\n`);
         }
       }

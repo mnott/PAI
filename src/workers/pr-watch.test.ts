@@ -1,8 +1,5 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import DatabaseCtor from "better-sqlite3";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
   addWatch, getWatch, parsePrUrl, runWatchPass, verifyPushed, watchPassOnce, activeWatches, prWatchDue,
   LOG_TAIL_CAP_BYTES, type PrProvider, type PrSnapshot,
@@ -62,11 +59,14 @@ describe("pr-watch", () => {
     expect(prWatchDue(db, undefined)).toBe(false);
   });
 
-  it("runWatchPass delivers to a session note file", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "prw-"));
+  it("runWatchPass deposits to the session mailbox, no trailing newline", async () => {
+    const sent: Array<[string, string]> = [];
     const p = fake(base({ checks: [{ name: "ci", state: "failure" }] }), "boom");
-    await runWatchPass(db, p, { notesDir: dir });
-    expect(readFileSync(join(dir, "sess.md"), "utf8")).toContain('check "ci" failed');
+    await runWatchPass(db, p, { send: async (s, t) => { sent.push([s, t]); return { ok: true }; } });
+    expect(sent).toHaveLength(1);
+    expect(sent[0][0]).toBe("sess");
+    expect(sent[0][1]).toContain('check "ci" failed');
+    expect(sent[0][1].endsWith("\n")).toBe(false);
   });
 
   it("verifyPushed: head equality, ancestor, and miss", async () => {

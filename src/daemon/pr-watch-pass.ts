@@ -10,7 +10,6 @@ import { SQLiteBackend } from "../storage/sqlite.js";
 import { activeWatches, ensurePrWatchSchema, ForgejoProvider, GitHubProvider, parsePrKey, runWatchPass, type PrProvider } from "../workers/pr-watch.js";
 import { workersLogDir } from "../workers/paths.js";
 import { readWorkersSection } from "../workers/config.js";
-import { loadConfig } from "./config.js";
 
 export const PR_WATCH_TICK_MS = 60_000;
 
@@ -44,7 +43,6 @@ export async function runPrWatchPass(now = Date.now()): Promise<number> {
       async fetch(key) { return providerFor(key).fetch(key); },
       async logTail(key, name) { return providerFor(key).logTail(key, name); },
     }, {
-      notesDir: loadConfig().vaultPath || undefined,
       workerLogDir: workersLogDir(readWorkersSection().workers),
       now: new Date(now),
     });

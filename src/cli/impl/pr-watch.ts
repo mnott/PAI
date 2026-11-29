@@ -8,7 +8,6 @@ import { getStorageBackend } from "../../storage/factory.js";
 import { SQLiteBackend } from "../../storage/sqlite.js";
 import { workersLogDir } from "../../workers/paths.js";
 import { readWorkersSection } from "../../workers/config.js";
-import { loadConfig } from "../../daemon/config.js";
 import {
   addWatch, listWatches, parsePrKey, parsePrUrl, rmWatch, verifyPushed,
   ForgejoProvider, GitHubProvider, type PrProvider,
@@ -61,9 +60,8 @@ export async function prWatchVerify(key: string, sha: string): Promise<void> {
 }
 
 /** Delivery targets the daemon pass uses; exported so tests can assert config resolution. */
-export function prWatchDeliveryDirs(): { notesDir?: string; workerLogDir: string } {
+export function prWatchDeliveryDirs(): { workerLogDir: string } {
   return {
-    notesDir: loadConfig().vaultPath || undefined,
     workerLogDir: workersLogDir(readWorkersSection().workers),
   };
 }
