@@ -26,6 +26,7 @@ import { createHash } from "node:crypto";
 import type { Database } from "better-sqlite3";
 import { resolveForgeToken } from "../builds/forge-token.js";
 import { setWorkerNote } from "./status.js";
+import { SqlitePrWatchStore, localHost, type PrWatchStore } from "./pr-watch-store.js";
 
 /** Poll interval of the daemon pass; no polling at all when nothing is watched. */
 export const PR_WATCH_INTERVAL_MS = 60_000;
@@ -90,6 +91,8 @@ export interface PrRow {
   closed: number;
   seen_comments: string;
   failed_checks: string;
+  /** Machine that owns polling this watch (os.hostname()); other machines leave it alone. */
+  host: string;
 }
 
 const SCHEMA = `
@@ -101,36 +104,43 @@ CREATE TABLE IF NOT EXISTS prs (
   owner_worker     TEXT,
   closed           INTEGER NOT NULL DEFAULT 0,
   seen_comments    TEXT NOT NULL DEFAULT '[]',
-  failed_checks    TEXT NOT NULL DEFAULT '[]'
+  failed_checks    TEXT NOT NULL DEFAULT '[]',
+  host             TEXT NOT NULL DEFAULT ''
 );`;
 
+/** @deprecated use the PrWatchStore implementations in pr-watch-store.ts. */
 export function ensurePrWatchSchema(db: Database): void {
   db.exec(SCHEMA);
 }
 
+/** @deprecated use SqlitePrWatchStore / PostgresPrWatchStore. */
 export function addWatch(db: Database, key: string, ownerSession?: string, ownerWorker?: string): PrRow {
   ensurePrWatchSchema(db);
   db.prepare(
-    `INSERT INTO prs (key, owner_session, owner_worker, closed)
-     VALUES (?, ?, ?, 0)
+    `INSERT INTO prs (key, owner_session, owner_worker, closed, host)
+     VALUES (?, ?, ?, 0, ?)
      ON CONFLICT(key) DO UPDATE SET owner_session = excluded.owner_session, owner_worker = excluded.owner_worker, closed = 0`,
-  ).run(key, ownerSession ?? null, ownerWorker ?? null);
+  ).run(key, ownerSession ?? null, ownerWorker ?? null, localHost());
   return getWatch(db, key)!;
 }
 
+/** @deprecated use the store implementations. */
 export function rmWatch(db: Database, key: string): boolean {
   ensurePrWatchSchema(db);
   return db.prepare("DELETE FROM prs WHERE key = ?").run(key).changes > 0;
 }
 
+/** @deprecated use the store implementations. */
 export function listWatches(db: Database): PrRow[] {
   ensurePrWatchSchema(db);
-  return db.prepare("SELECT * FROM prs ORDER BY key").all() as PrRow[];
+  return (db.prepare("SELECT * FROM prs ORDER BY key").all() as Array<Record<string, unknown>>).map((r) => ({ ...r, host: (r.host as string) ?? "" } as PrRow));
 }
 
+/** @deprecated use the store implementations. */
 export function getWatch(db: Database, key: string): PrRow | undefined {
   ensurePrWatchSchema(db);
-  return db.prepare("SELECT * FROM prs WHERE key = ?").get(key) as PrRow | undefined;
+  const r = db.prepare("SELECT * FROM prs WHERE key = ?").get(key) as Record<string, unknown> | undefined;
+  return r ? ({ ...r, host: (r.host as string) ?? "" } as PrRow) : undefined;
 }
 
 /** Rows the daemon should still poll (open, owned). */
@@ -164,8 +174,8 @@ const defaultSend: NonNullable<DeliverOpts["send"]> = async (session, text) => {
  * typing, no reply); worker -> resume note (queued, delivered by the
  * PostToolUse hook). Returns a short description of what happened.
  */
-export async function deliver(db: Database, key: string, text: string, opts: DeliverOpts = {}): Promise<string> {
-  const row = getWatch(db, key);
+export async function deliver(store: PrWatchStore, key: string, text: string, opts: DeliverOpts = {}): Promise<string> {
+  const row = await store.get(key);
   if (!row) throw new Error(`no watch for ${key}`);
   if (row.owner_worker && opts.workerLogDir) {
     setWorkerNote(opts.workerLogDir, row.owner_worker, text);
@@ -195,9 +205,9 @@ function seenList(row: PrRow, column: "seen_comments" | "failed_checks"): string
  * log tail), new review comments, mergeable -> conflict. A closed/merged PR is
  * marked closed and produces nothing. Head movement resets check dedupe.
  */
-export async function watchPassOnce(db: Database, provider: PrProvider, key: string, opts: DeliverOpts = {}): Promise<WatchReport[]> {
-  ensurePrWatchSchema(db);
-  const row = getWatch(db, key);
+export async function watchPassOnce(store: PrWatchStore, provider: PrProvider, key: string, opts: DeliverOpts = {}): Promise<WatchReport[]> {
+  await store.ensureSchema();
+  const row = await store.get(key);
   if (!row) return [];
   let snap: PrSnapshot;
   try {
@@ -209,7 +219,7 @@ export async function watchPassOnce(db: Database, provider: PrProvider, key: str
   }
 
   if (!snap.open) {
-    markClosed(db, key);
+    await store.markClosed(key);
     return [{ key, kind: "closed", text: `PR ${key} closed/merged; watch stopped.` }];
   }
 
@@ -245,20 +255,24 @@ export async function watchPassOnce(db: Database, provider: PrProvider, key: str
 
   // Persist state for the next pass.
   const failedNames = [...failedNow.map((c) => c.name), ...(snap.mergeable === false ? ["__conflict__"] : [])];
-  db.prepare("UPDATE prs SET head_sha = ?, last_checks_hash = ?, failed_checks = ?, seen_comments = ? WHERE key = ?")
-    .run(snap.headSha, checksHash(snap.checks), JSON.stringify(failedNames), JSON.stringify(snap.comments.map((c) => c.id)), key);
+  await store.updateState(key, snap.headSha, checksHash(snap.checks), JSON.stringify(failedNames), JSON.stringify(snap.comments.map((c) => c.id)));
 
   return reports;
 }
 
-/** Poll every active watch; no-op when nothing is watched. */
-export async function runWatchPass(db: Database, provider: PrProvider, opts: DeliverOpts = {}): Promise<WatchReport[]> {
+/** Rows the daemon should poll: open, owned, and hosted on this machine. */
+export async function activeWatchesFor(store: PrWatchStore, host = localHost()): Promise<PrRow[]> {
+  return (await store.list()).filter((r) => !r.closed && (r.owner_session || r.owner_worker) && r.host === host);
+}
+
+/** Poll every active watch on this host; no-op when nothing is watched here. */
+export async function runWatchPass(store: PrWatchStore, provider: PrProvider, opts: DeliverOpts = {}): Promise<WatchReport[]> {
   const all: WatchReport[] = [];
-  for (const row of activeWatches(db)) {
+  for (const row of await activeWatchesFor(store)) {
     try {
-      const reports = await watchPassOnce(db, provider, row.key, opts);
+      const reports = await watchPassOnce(store, provider, row.key, opts);
       for (const r of reports) {
-        try { await deliver(db, r.key, r.text, opts); } catch (e) {
+        try { await deliver(store, r.key, r.text, opts); } catch (e) {
           process.stderr.write(`[pr-watch] deliver ${r.key} failed: ${(e as Error).message}\n`);
         }
       }
@@ -279,8 +293,8 @@ function truncate(s: string, n: number): string {
 // ---------------------------------------------------------------------------
 
 /** Confirm `sha` is an ancestor of the PR head. Throws when it is not. */
-export async function verifyPushed(db: Database, provider: PrProvider, key: string, sha: string): Promise<{ ok: boolean; message: string }> {
-  const row = getWatch(db, key);
+export async function verifyPushed(store: PrWatchStore, provider: PrProvider, key: string, sha: string): Promise<{ ok: boolean; message: string }> {
+  const row = await store.get(key);
   if (!row) throw new Error(`no watch for ${key}`);
   const snap = await provider.fetch(key);
   if (snap.headSha === sha || await provider.isAncestor?.(key, sha, snap.headSha)) {
@@ -441,7 +455,7 @@ export class GitHubProvider implements PrProviderWithAncestor {
 // ---------------------------------------------------------------------------
 
 /** Whether the daemon should schedule a pr-watch pass right now. */
-export function prWatchDue(db: Database, lastRunAt: number | undefined, now = Date.now()): boolean {
-  if (!activeWatches(db).length) return false;
+export async function prWatchDue(store: PrWatchStore, lastRunAt: number | undefined, now = Date.now(), host = localHost()): Promise<boolean> {
+  if (!(await activeWatchesFor(store, host)).length) return false;
   return lastRunAt === undefined || now - lastRunAt >= PR_WATCH_INTERVAL_MS;
 }
