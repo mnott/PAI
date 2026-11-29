@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { launchParent, checkOrphanedChildren, handOverAndRecord, reparentChildrenTo } from "./tree.js";
+import { launchParent, checkOrphanedChildren, handOverAndRecord, reparentChildrenTo, reparentIdsTo } from "./tree.js";
 import { loadStatus, loadStatuses, selfProcStart } from "./status.js";
 import { liveDescendantWorkerIds, selectReapable } from "./reap.js";
 import { killTree } from "./kill-tree.js";
@@ -79,17 +79,30 @@ describe("parent end and deadline never stop children", () => {
     const dir = logDirWith("l1");
     statusFile(dir, "run-child", { parent: "l1" });
     statusFile(dir, "queued-child", { parent: "l1", state: "queued" });
-    // rerunOn detaches the children from the origin before stopping it ("") …
-    const detached = reparentChildrenTo(dir, "l1", "");
+    // an unrelated top-level worker must not be touched by the handoff's re-parenting
+    statusFile(dir, "unrelated", {});
+    // rerunOn detaches the children from the origin before stopping it (session-owned) …
+    const detached = reparentChildrenTo(dir, "l1", undefined);
     expect(detached.sort()).toEqual(["queued-child", "run-child"]);
+    expect(loadStatus(dir, "run-child")?.parent).toBeUndefined();
+    expect(loadStatus(dir, "queued-child")?.parent).toBeUndefined();
     expect(loadStatus(dir, "run-child")?.state).toBe("running");
     expect(loadStatus(dir, "queued-child")?.state).toBe("queued"); // queue position untouched
-    // … and re-parents them onto the continuation once it announces
-    reparentChildrenTo(dir, "", "cont-2");
+    // … and re-parents exactly those ids onto the continuation once it announces
+    const moved = reparentIdsTo(dir, detached, "cont-2");
+    expect(moved.sort()).toEqual(["queued-child", "run-child"]);
     expect(loadStatus(dir, "run-child")?.parent).toBe("cont-2");
     expect(loadStatus(dir, "queued-child")?.parent).toBe("cont-2");
     expect(loadStatus(dir, "run-child")?.state).toBe("running");
     expect(loadStatus(dir, "queued-child")?.state).toBe("queued");
+    expect(loadStatus(dir, "unrelated")?.parent).toBeUndefined(); // untouched
+  });
+
+  it("reparentIdsTo skips ids that died or were never children", () => {
+    const dir = logDirWith("l1c");
+    statusFile(dir, "alive", { parent: "l1c" });
+    expect(reparentIdsTo(dir, ["alive", "ghost"], "cont-9")).toEqual(["alive"]);
+    expect(loadStatus(dir, "alive")?.parent).toBe("cont-9");
   });
 
   it("re-parenting leaves dead-pid children alone for checkOrphanedChildren", () => {
