@@ -158,6 +158,7 @@ export async function checkRestartHealth(runtimesUpBefore: string[], d: RestartH
     }),
   ]);
   const failures: string[] = [];
+  let slowNote = "";
   if (!daemonOk) {
     const pid = d.daemonPid();
     if (pid === undefined || !d.pidAlive(pid)) {
@@ -172,7 +173,7 @@ export async function checkRestartHealth(runtimesUpBefore: string[], d: RestartH
         /* a failed long probe reads not-up */
       }
       if (slowOk) {
-        failures.push(`the daemon is slow, not down: its pid ${pid} lives and answered the status call only on the extended ${Math.round(RESTART_SLOW_PROBE_TIMEOUT_MS / 1000)}s probe`);
+        slowNote = ` — daemon slow, not down: pid ${pid} lives and answered the status call only on the extended ${Math.round(RESTART_SLOW_PROBE_TIMEOUT_MS / 1000)}s probe`;
       } else {
         failures.push("the daemon does not answer its status call");
       }
@@ -189,7 +190,7 @@ export async function checkRestartHealth(runtimesUpBefore: string[], d: RestartH
   for (const f of runtimeStates) if (f) failures.push(f);
   const ms = (d.now ?? Date.now)() - t0;
   const loadNote = load ? ` under load5 ${load.load5.toFixed(1)} / limit ${load.limit}` : "";
-  d.log?.(`restart health check: ${failures.length ? `FAILED (${failures.join("; ")})` : "ok"} in ${Math.round(ms / 1000)}s${loadNote}`);
+  d.log?.(`restart health check: ${failures.length ? `FAILED (${failures.join("; ")})` : "ok"} in ${Math.round(ms / 1000)}s${loadNote}${slowNote}`);
   return { ok: failures.length === 0, failures, ms };
 }
 

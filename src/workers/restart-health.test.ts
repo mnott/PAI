@@ -72,9 +72,10 @@ describe("checkRestartHealth under load", () => {
     expect(r.ok).toBe(true);
     expect(slowCalls).toBe(1);
     expect(logs.join(" ")).toContain("load5 65.2 / limit 54");
+    expect(logs.join(" ")).toContain("slow, not down");
   });
 
-  it("an alive daemon that answers neither probe reports slow, not down", async () => {
+  it("an alive daemon that answers neither probe fails", async () => {
     const d = baseDeps({
       load: () => ({ load5: 65.2, limit: 54 }),
       daemonStatusOk: async () => false,
@@ -82,7 +83,7 @@ describe("checkRestartHealth under load", () => {
     });
     const r = await checkRestartHealth([], d);
     expect(r.ok).toBe(false);
-    expect(r.failures.join(" ")).toContain("slow, not down");
+    expect(r.failures.join(" ")).toContain("does not answer its status call");
   });
 
   it("a dead pid fails fast with no extra probe", async () => {
