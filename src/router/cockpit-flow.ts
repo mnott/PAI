@@ -93,7 +93,7 @@ export function buildFlowGraph(statuses: WorkerStatus[], now: number): FlowGraph
     if (s.session?.id) {
       const sid = `session:${s.session.id}`;
       if (!nodes.has(sid)) {
-        nodes.set(sid, { id: sid, kind: "session", label: s.session.name ?? s.session.id, state: "live", startedAt: parseMs(s.started) });
+        nodes.set(sid, { id: sid, kind: "session", label: s.session.name || s.session.id, state: "live", startedAt: parseMs(s.started) });
       }
     }
   }
