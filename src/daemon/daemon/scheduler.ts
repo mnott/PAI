@@ -45,6 +45,7 @@ import { runCodeGraphNightly } from "../../codegraph/nightly.js";
 import { runCodeSummariesDaily } from "../code-summaries-pass.js";
 import { startWorktreeGc } from "../worktree-gc.js";
 import { startBuildReapSweep } from "../build-reap.js";
+import { startPrWatchPass } from "../pr-watch-pass.js";
 import { startRuntimeAutostart } from "../runtime-autostart.js";
 import { lowPriorityConfig, startLowPriorityKeeper } from "../low-priority-keeper.js";
 // Static on purpose: a running daemon must never need a file from dist/ again.
@@ -788,6 +789,8 @@ export function startWorkerSupervisor(): void {
 
   startWorktreeGc();
   startBuildReapSweep();
+  // watched PRs (src/workers/pr-watch.ts): poll every 60 s, only while watches exist
+  startPrWatchPass();
 
   // every running process owns a live pane in its starting session's tab: judged every 30 s
   const paneAudit = setInterval(() => {

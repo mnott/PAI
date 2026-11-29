@@ -541,6 +541,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai worker pending` | Finished workers whose work is not merged yet |
 | `pai worker policy` | Where workers run: cloud, local, or a mix |
 | `pai worker pool` | Keep headless worker sessions warm between small runs |
+| `pai worker pr-watch` | Watch a PR and report failing checks, review comments and conflicts to its owner |
 | `pai worker priority` | Priority of a worker at the local engine, and of a session in the queue |
 | `pai worker priority clear` | Remove a session's queue priority (it goes back to normal) |
 | `pai worker priority list` | List the sessions with a queue priority |

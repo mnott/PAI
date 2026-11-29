@@ -989,6 +989,51 @@ const noteCommand: CommandDef = {
     }),
 };
 
+const prWatchCommand: CommandDef = {
+  name: "pr-watch",
+  summary: "Watch a PR and report failing checks, review comments and conflicts to its owner",
+  description:
+    "Registers a PR (host/owner/repo#n) as watched for a session or worker. The daemon polls it every 60 s while any watch is open and delivers transitions to the owner: a check that moved to failed (with the failing job log tail, capped at 4 KB), a new review comment, and a mergeable -> conflict transition; each is deduped by (head sha, check name) or comment id, and a head move resets the dedupe. A closed or merged PR stops the watch. `verify <key> <sha>` is the obligation check: it refuses to bless a commit that is not in the PR head yet.",
+  args: [
+    { name: "VERB", required: true, summary: "add | list | rm | verify" },
+    { name: "ARG1", summary: "add: PR URL; rm/verify: key host/owner/repo#n" },
+    { name: "SHA", summary: "verify only: the commit you claim to have pushed" },
+  ],
+  options: [
+    { name: "session", type: "string", value: "NAME", summary: "add: owning session (reports land in its note file)" },
+    { name: "worker", type: "string", value: "ID", summary: "add: owning worker (reports arrive as resume notes)" },
+  ],
+  examples: [
+    "pai worker pr-watch add https://git.mnsoft.org/team/app/pulls/42 --session my-session",
+    "pai worker pr-watch add https://github.com/org/repo/pull/7 --worker w-20261129-abc",
+    "pai worker pr-watch list",
+    "pai worker pr-watch rm git.mnsoft.org/team/app#42",
+    "pai worker pr-watch verify github.com/org/repo#7 1a2b3c4",
+  ],
+  seeAlso: ["pai worker note", "pai worker ps"],
+  run: async (ctx) => {
+    const verb = ctx.args.VERB as string;
+    const impl = await import("../impl/pr-watch.js");
+    switch (verb) {
+      case "add": {
+        if (!ctx.args.ARG1) throw new CliError("pr-watch add needs a PR URL");
+        await impl.prWatchAdd(ctx.args.ARG1 as string, ctx.opts.session as string | undefined, ctx.opts.worker as string | undefined);
+        return;
+      }
+      case "list": return impl.prWatchList();
+      case "rm": {
+        if (!ctx.args.ARG1) throw new CliError("pr-watch rm needs a key");
+        return impl.prWatchRm(ctx.args.ARG1 as string);
+      }
+      case "verify": {
+        if (!ctx.args.ARG1 || !ctx.args.SHA) throw new CliError("pr-watch verify needs <key> <sha>");
+        return impl.prWatchVerify(ctx.args.ARG1 as string, ctx.args.SHA as string);
+      }
+      default: throw new CliError(`unknown pr-watch verb "${verb}" (want add|list|rm|verify)`);
+    }
+  },
+};
+
 const notesCommand: CommandDef = {
   name: "notes",
   summary: "List a worker's review notes, or send them back to the agent",
@@ -1684,6 +1729,7 @@ export const workerCommand: CommandDef = {
     goalCommand,
     noteCommand,
     notesCommand,
+    prWatchCommand,
     rerouteCommand,
     pauseCommand,
     workerFreezeCommand,

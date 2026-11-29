@@ -521,6 +521,37 @@ pai worker notes w-20260101-abc --send
 
 See also: `pai worker note`, `pai worker resume`, `pai worker say`
 
+### pai worker pr-watch
+
+Watch a PR and report failing checks, review comments and conflicts to its owner
+
+```
+pai worker pr-watch VERB [ARG1] [SHA] [options]
+```
+
+Registers a PR (host/owner/repo#n) as watched for a session or worker. The daemon polls it every 60 s while any watch is open and delivers transitions to the owner: a check that moved to failed (with the failing job log tail, capped at 4 KB), a new review comment, and a mergeable -> conflict transition; each is deduped by (head sha, check name) or comment id, and a head move resets the dedupe. A closed or merged PR stops the watch. `verify <key> <sha>` is the obligation check: it refuses to bless a commit that is not in the PR head yet.
+
+| Argument | Required | Description |
+|---|---|---|
+| `VERB` | yes | add | list | rm | verify |
+| `ARG1` | no | add: PR URL; rm/verify: key host/owner/repo#n |
+| `SHA` | no | verify only: the commit you claim to have pushed |
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--session NAME` | string | — | add: owning session (reports land in its note file) |
+| `--worker ID` | string | — | add: owning worker (reports arrive as resume notes) |
+
+```sh
+pai worker pr-watch add https://git.mnsoft.org/team/app/pulls/42 --session my-session
+pai worker pr-watch add https://github.com/org/repo/pull/7 --worker w-20261129-abc
+pai worker pr-watch list
+pai worker pr-watch rm git.mnsoft.org/team/app#42
+pai worker pr-watch verify github.com/org/repo#7 1a2b3c4
+```
+
+See also: `pai worker note`, `pai worker ps`
+
 ### pai worker reroute
 
 Move a queued or running worker to another provider
@@ -2138,6 +2169,7 @@ See also: `pai worker providers`
 | `pai worker goal` | Leave a goal note on a running worker |
 | `pai worker note` | Add a line-anchored review note on a worker's diff |
 | `pai worker notes` | List a worker's review notes, or send them back to the agent |
+| `pai worker pr-watch` | Watch a PR and report failing checks, review comments and conflicts to its owner |
 | `pai worker reroute` | Move a queued or running worker to another provider |
 | `pai worker pause` | Park a worker's next engine request until resume |
 | `pai worker freeze` | Alias of `pai freeze` (--all) and `pai thaw` (--resume) |
