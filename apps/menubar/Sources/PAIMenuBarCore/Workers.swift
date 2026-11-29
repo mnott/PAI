@@ -75,3 +75,55 @@ public func workerActions(_ r: QueueResponse.Row) -> [WorkerAction] {
 
 /// A row is finished when it is neither running nor queued (done, stopped, paused…).
 public func workerFinished(_ r: QueueResponse.Row) -> Bool { workerStateRank(r.state) == 2 }
+
+/// Session/project column label: the router's session name ("Capgemini",
+/// "CaseLeaf", "PAI"), clipped so it never dominates the table; "–" when absent.
+public func sessionText(_ r: QueueResponse.Row) -> String {
+    let s = (r.session ?? "").trimmingCharacters(in: .whitespaces)
+    if s.isEmpty || s == "unknown" { return "–" }
+    return s.count > 14 ? String(s.prefix(13)) + "…" : s
+}
+
+/// Live sidebar counter for the Workers tab: "running / queued", e.g. "3 / 2".
+public func workerCounter(_ rows: [QueueResponse.Row]) -> String {
+    let running = rows.filter { $0.state == "running" }.count
+    let queued = rows.filter { ["waiting", "queued"].contains($0.state ?? "") }.count
+    return "\(running) / \(queued)"
+}
+
+/// Tooltip for a job row: the full task label plus the worker id, so a clipped
+/// name is never lost ("sandboxed ps… (20261129-224928-47168)").
+public func jobTooltip(_ r: QueueResponse.Row) -> String {
+    var parts = [r.task ?? r.id ?? "?"]
+    if let id = r.id, r.task != nil, id != r.task { parts.append(id) }
+    if let s = r.summary, !s.isEmpty { parts.append(s) }
+    return parts.joined(separator: " · ")
+}
+
+/// SF Symbol for a row action button (compact icon column, never wrapping):
+/// pause/play toggle, stop (destructive), priority arrows (up = raise,
+/// down = lower), and an arrow for start-now.
+public func workerActionIcon(_ act: WorkerAction) -> String {
+    switch act.action {
+    case "pause": return "pause.circle.fill"
+    case "start-now": return act.label == "continue" ? "play.circle.fill" : "arrow.right.circle.fill"
+    case "stop": return "stop.circle.fill"
+    case "prio-low": return "arrow.down.circle.fill"
+    case "prio-normal", "prio-high", "prio-now": return "arrow.up.circle.fill"
+    default: return "circle"
+    }
+}
+
+/// Tooltip text for a row action button.
+public func workerActionTooltip(_ act: WorkerAction) -> String {
+    switch act.action {
+    case "pause": return "Pause this job"
+    case "start-now": return act.label == "continue" ? "Resume this job" : "Start now (jump the queue)"
+    case "stop": return "Stop this job (needs confirmation)"
+    case "prio-low": return "Lower priority"
+    case "prio-normal": return "Set priority: normal"
+    case "prio-high": return "Raise priority"
+    case "prio-now": return "Set priority: now"
+    default: return act.label
+    }
+}
