@@ -205,7 +205,7 @@ function seenList(row: PrRow, column: "seen_comments" | "failed_checks"): string
  * log tail), new review comments, mergeable -> conflict. A closed/merged PR is
  * marked closed and produces nothing. Head movement resets check dedupe.
  */
-export async function watchPassOnce(store: PrWatchStore, provider: PrProvider, key: string, opts: DeliverOpts = {}, host = localHost()): Promise<WatchReport[]> {
+export async function watchPassOnce(store: PrWatchStore, provider: PrProvider, key: string, opts: DeliverOpts = {}): Promise<WatchReport[]> {
   await store.ensureSchema();
   const row = await store.get(key);
   if (!row) return [];

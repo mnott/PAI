@@ -77,7 +77,7 @@ export class SqlitePrWatchStore implements PrWatchStore {
     this.db.prepare(
       `INSERT INTO prs (key, owner_session, owner_worker, closed, host)
        VALUES (?, ?, ?, 0, ?)
-       ON CONFLICT(key) DO UPDATE SET owner_session = excluded.owner_session, owner_worker = excluded.owner_worker, closed = 0`,
+       ON CONFLICT(key) DO UPDATE SET owner_session = excluded.owner_session, owner_worker = excluded.owner_worker, closed = 0, host = excluded.host`,
     ).run(key, ownerSession ?? null, ownerWorker ?? null, this.host);
     return (await this.get(key))!;
   }
@@ -138,7 +138,7 @@ export class PostgresPrWatchStore implements PrWatchStore {
     await this.pool.query(
       `INSERT INTO prs (key, owner_session, owner_worker, closed, host)
        VALUES ($1, $2, $3, 0, $4)
-       ON CONFLICT(key) DO UPDATE SET owner_session = EXCLUDED.owner_session, owner_worker = EXCLUDED.owner_worker, closed = 0`,
+       ON CONFLICT(key) DO UPDATE SET owner_session = EXCLUDED.owner_session, owner_worker = EXCLUDED.owner_worker, closed = 0, host = EXCLUDED.host`,
       [key, ownerSession ?? null, ownerWorker ?? null, this.host],
     );
     return (await this.get(key))!;
