@@ -200,6 +200,9 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
   // the guard hook locks edits for an L1 (class orchestrate/plan) until a child has failed
   delete env.PAI_WORKER_CLASS;
   if (headless && a.className) env.PAI_WORKER_CLASS = a.className;
+  // --sandbox: force the Seatbelt write sandbox for this run despite workers.sandbox.enabled=false, so L0 can
+  // test sandboxed workers without flipping the global switch (read by sandboxSettings).
+  if (a.sandboxFlag) env.PAI_WORKER_SANDBOX = "1";
   // the run's declared deliverable: --deliverable, else the inherited PAI_WORKER_DELIVERABLE, else the class gate.
   // read by the no-edit-stall guard and the progress clock: only a "change" job can be asked to edit; a
   // "findings" job (research/review, or declared) gets write tools by default and must never be paused for reading

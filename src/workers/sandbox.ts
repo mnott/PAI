@@ -11,7 +11,9 @@
  * unsandboxed. The working directory (the worktree) is writable by default.
  *
  * Config: workers.sandbox.enabled (default true), workers.sandbox.allowWrite
- * (extra paths). Opt out per run with PAI_WORKER_NO_SANDBOX=1.
+ * (extra paths). Opt out per run with PAI_WORKER_NO_SANDBOX=1; force it for one
+ * run with `pai worker run --sandbox` (PAI_WORKER_SANDBOX=1) even when the
+ * global switch is off, so a sandboxed probe can be tested without flipping it.
  *
  * L1 orchestrators (class orchestrate/plan) are never sandboxed: a Seatbelt
  * profile is inherited by every child, so a sandboxed L1 could not spawn its
@@ -88,7 +90,10 @@ export function isOrchestratorClass(className?: string): boolean {
 
 /** The `sandbox` settings block, or undefined when the sandbox is off. */
 export function sandboxSettings(cfg: { enabled: boolean; allowWrite: string[] }, o: Omit<SandboxOpts, "extra"> & { className?: string }, env: NodeJS.ProcessEnv = process.env): Record<string, unknown> | undefined {
-  if (!cfg.enabled || env.PAI_WORKER_NO_SANDBOX === "1") return undefined;
+  // per-run overrides win over the global switch: --sandbox forces it on (PAI_WORKER_SANDBOX=1),
+  // PAI_WORKER_NO_SANDBOX=1 forces it off, whatever workers.sandbox.enabled says.
+  if (env.PAI_WORKER_NO_SANDBOX === "1") return undefined;
+  if (!cfg.enabled && env.PAI_WORKER_SANDBOX !== "1") return undefined;
   // an L1 spawns workers and needs ps/panes/sockets; a Seatbelt profile is inherited by every child.
   // The class comes from the run's own argv (--class) or its own PAI_WORKER_CLASS, never inherited:
   // buildRunEnv deletes the parent's at the spawn boundary (2026-11-29 bug: an L2 born of an L1 ran unsandboxed).

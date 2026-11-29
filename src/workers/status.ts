@@ -828,15 +828,22 @@ export async function waitForTerminalStatus(
 }
 
 /**
- * Signal-0 liveness probe. EPERM means the pid exists but belongs to another
- * user: `epermAlive` picks whether that counts as alive.
+ * Signal-0 liveness probe. EPERM means the pid EXISTS but we may not signal it:
+ * another user's process, or a sandboxed caller (Seatbelt denies kill(2) on
+ * foreign pids — 2026-11-29: `pai worker ps` inside an L2 read every healthy
+ * worker as dead because kill(pid,0) returned EPERM). So EPERM counts as alive
+ * by default; pass `{ epermAlive: false }` where a denied probe must not be
+ * trusted (there is no such caller today). Only ESRCH — "no such process" — is
+ * dead.
  */
 export function pidAlive(pid: number, opts: { epermAlive?: boolean } = {}): boolean {
   try {
     process.kill(pid, 0);
     return true;
   } catch (e) {
-    return !!opts.epermAlive && (e as NodeJS.ErrnoException).code === "EPERM";
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "EPERM") return opts.epermAlive !== false;
+    return false;
   }
 }
 
@@ -873,8 +880,10 @@ export function spawnTimeOf(status: OwnerFields): number | undefined {
 function psAsync(args: string[], timeoutMs = 5_000): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile("ps", args, { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, maxBuffer: 64 << 20, timeout: timeoutMs, killSignal: "SIGKILL" }, (err, stdout) => {
-      if (err) reject(err);
-      else resolve(stdout.trim());
+      if (err) {
+        lastPsSpawnFailed = true;
+        reject(err);
+      } else resolve(stdout.trim());
     });
   });
 }
@@ -908,6 +917,8 @@ export interface ProcTable {
   alive: (pid: number) => boolean;
   /** Start time (ms epoch) of the process; undefined when it cannot be read. */
   startMs: (pid: number) => number | undefined;
+  /** Whether `ps` itself failed (spawn denied, EPERM): the probe is blind, not the process dead. */
+  psError?: () => boolean;
   /** Full command line of the process; "" when it cannot be read. */
   command: (pid: number) => string;
   parentPid: (pid: number) => number | undefined;
@@ -916,8 +927,18 @@ export interface ProcTable {
 const psOut = (args: string[]): string =>
   execFileSync("ps", args, { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).trim();
 
+/**
+ * Whether the last `ps` failed to RUN at all (spawn denied — EPERM inside a
+ * Seatbelt sandbox — rather than reporting an unknown pid). A denied probe says
+ * nothing about whether a process is alive; ownership must treat it as unknown,
+ * never as dead (2026-11-29: `pai worker ps` from inside an L2 rewrote two live
+ * workers to "lost" because every `ps` threw EPERM).
+ */
+let lastPsSpawnFailed = false;
+
 export const realProcTable: ProcTable = {
   alive,
+  psError: () => lastPsSpawnFailed,
   startMs: (pid) => {
     try {
       // `ps -o lstart= -p <dead pid>` prints the "STARTED" header and exits 0 on
@@ -931,6 +952,7 @@ export const realProcTable: ProcTable = {
       const t = Date.parse(out.split("\n")[0] ?? "");
       return Number.isNaN(t) ? undefined : t;
     } catch {
+      lastPsSpawnFailed = true;
       return undefined;
     }
   },
@@ -938,6 +960,7 @@ export const realProcTable: ProcTable = {
     try {
       return psOut(["-ww", "-o", "command=", "-p", String(pid)]);
     } catch {
+      lastPsSpawnFailed = true;
       return "";
     }
   },
@@ -959,7 +982,10 @@ export function makeOwnsPid(t: ProcTable): (status: OwnerFields) => boolean {
     // A worker served by a pool spare: its claude was started before the worker had an id or a
     // `started` stamp, so the start-time check cannot apply. It lives only while the slot's claude
     // does, verified as a child of the pool host that spawned it; the host alone never keeps it alive.
-    if (status.pool) return status.pid > 0 && t.alive(status.pid) && t.parentPid(status.pid) === status.pool.hostPid;
+    if (status.pool) {
+      if (t.psError?.()) return true; // blind probe: assume live rather than kill a pool worker on a denied ps
+      return status.pid > 0 && t.alive(status.pid) && t.parentPid(status.pid) === status.pool.hostPid;
+    }
     if (status.pid <= 0 || !t.alive(status.pid)) return false;
     const psStart = t.startMs(status.pid);
     const started = status.procStart ?? spawnTimeOf(status) ?? (status.started ? Date.parse(status.started.replace(" ", "T")) : NaN);
@@ -978,6 +1004,8 @@ export interface AsyncProcTable {
   alive: (pid: number) => boolean;
   /** Start time (ms epoch) of the process; undefined when it cannot be read. */
   startMs: (pid: number) => Promise<number | undefined>;
+  /** Whether `ps` itself failed (spawn denied, EPERM): the probe is blind, not the process dead. */
+  psError?: () => boolean;
   /** Full command line of the process; "" when it cannot be read. */
   command: (pid: number) => Promise<string>;
   parentPid: (pid: number) => Promise<number | undefined>;
@@ -986,6 +1014,7 @@ export interface AsyncProcTable {
 /** realProcTable without blocking the event loop: every `ps` is execFile'd, killed at 5 s. */
 export const realProcTableAsync: AsyncProcTable = {
   alive,
+  psError: () => lastPsSpawnFailed,
   startMs: async (pid) => {
     try {
       // Same STARTED-header guard as realProcTable: `ps -o lstart= -p <dead pid>`
@@ -1011,7 +1040,10 @@ export const realProcTableAsync: AsyncProcTable = {
 /** ownsPid over an async process table — the daemon-loop variant. */
 export function makeOwnsPidAsync(t: AsyncProcTable): (status: OwnerFields) => Promise<boolean> {
   return async (status) => {
-    if (status.pool) return status.pid > 0 && t.alive(status.pid) && (await t.parentPid(status.pid)) === status.pool.hostPid;
+    if (status.pool) {
+      if (t.psError?.()) return true; // blind probe: assume live rather than kill a pool worker on a denied ps
+      return status.pid > 0 && t.alive(status.pid) && (await t.parentPid(status.pid)) === status.pool.hostPid;
+    }
     if (status.pid <= 0 || !t.alive(status.pid)) return false;
     const psStart = await t.startMs(status.pid);
     const started = status.procStart ?? spawnTimeOf(status) ?? (status.started ? Date.parse(status.started.replace(" ", "T")) : NaN);
@@ -1056,9 +1088,13 @@ export async function isLiveAsync(
  * Write "lost" for a run whose pid is gone, from a FRESH read: the listing the caller judged may be older than the
  * runner's own final write (the async variant awaits a `ps` per worker, and a run that ends in that window saves
  * done/failed first). A stale copy written over it recorded a finished worker as lost (rc null) and `wait` as failed.
- * False when the status is no longer running/queued.
+ * False when the status is no longer running/queued — or when this process cannot see processes: a CLI running
+ * inside a worker (PAI_WORKER_ID set), often under Seatbelt, gets EPERM from every liveness probe and would mark
+ * every healthy worker lost (2026-11-29: `pai worker ps` from an L2 rewrote two live workers to "lost"). Reconcile
+ * there is read-only.
  */
 function markLost(logDir: string, id: string, now: Date): boolean {
+  if (process.env.PAI_WORKER_ID) return false;
   const cur = loadStatus(logDir, id);
   if (!cur || (cur.state !== "running" && cur.state !== "queued")) return false;
   saveStatus(logDir, { ...cur, state: "lost", rc: null, last: "process ended without a final status" }, now);
