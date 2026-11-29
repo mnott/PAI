@@ -97,7 +97,7 @@ describe("pr-watch", () => {
 
     const sent: Array<[string, string]> = [];
     const p = fake(base({ checks: [{ name: "ci", state: "failure" }] }));
-    expect(await runWatchPass(other, p, { send: async (s, t) => { sent.push([s, t]); return { ok: true }; } })).toEqual([]);
+    expect(await runWatchPass(other, p, { send: async (s, t) => { sent.push([s, t]); return { ok: true }; } }, "other-machine")).toEqual([]);
     expect(sent).toEqual([]); // other machine never polls or delivers
     expect(await runWatchPass(store, p, { send: async (s, t) => { sent.push([s, t]); return { ok: true }; } })).toHaveLength(1);
     expect(sent).toHaveLength(1);
