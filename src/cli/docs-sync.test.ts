@@ -21,3 +21,44 @@ describe("docs/commands is in sync with the command definitions", () => {
     ).toEqual([]);
   });
 });
+
+import { DEST_PATH, installApp, maybeUpdate, parseLoginItem, localBuildPath, type MenubarDeps } from "./commands/menubar.js";
+
+describe("pai menubar", () => {
+  function fake(versions: Record<string, string>, existing: string[]) {
+    const calls: string[][] = [];
+    const d: MenubarDeps = {
+      exists: (p) => existing.includes(p),
+      exec: (cmd, args) => { calls.push([cmd, ...args]); return ""; },
+      version: (p) => versions[p] ?? null,
+    };
+    return { d, calls };
+  }
+
+  it("install copies with ditto, clears quarantine for self-built, opens", () => {
+    const { d, calls } = fake({ [DEST_PATH]: "1.2.137" }, []);
+    const r = installApp("/repo/PAI.app", DEST_PATH, true, d);
+    expect(calls.map((c) => c[0])).toEqual(["/usr/bin/ditto", "/usr/bin/xattr", "/usr/bin/open"]);
+    expect(r).toMatchObject({ action: "installed", version: "1.2.137" });
+  });
+
+  it("update installs when the build is newer", () => {
+    const build = localBuildPath("/repo");
+    const { d, calls } = fake({ [DEST_PATH]: "1.2.136", [build]: "1.2.137" }, [DEST_PATH, build]);
+    expect(maybeUpdate("/repo", d)?.action).toBe("installed");
+    expect(calls.length).toBe(3);
+  });
+
+  it("update skips when same version or not installed", () => {
+    const build = localBuildPath("/repo");
+    const same = fake({ [DEST_PATH]: "1.2.136", [build]: "1.2.136" }, [DEST_PATH, build]);
+    expect(maybeUpdate("/repo", same.d)?.action).toBe("up-to-date");
+    expect(same.calls).toEqual([]);
+    expect(maybeUpdate("/repo", fake({ [build]: "9.0" }, [build]).d)).toBeNull();
+  });
+
+  it("status parses the login item from launchctl list", () => {
+    expect(parseLoginItem("123\t0\tapplication.org.mnsoft.pai.menubar.1.2")).toBe(true);
+    expect(parseLoginItem("123\t0\tcom.apple.Finder")).toBe(false);
+  });
+});
