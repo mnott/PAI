@@ -7,7 +7,7 @@
  * merge line names the load. A dead pid still fails fast.
  */
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   checkRestartHealth,
   gateRestartAfterBuild,
@@ -18,6 +18,7 @@ import {
   type RestartHealthDeps,
 } from "./restart-health.js";
 
+let tick = 0;
 const baseDeps = (over: Partial<RestartHealthDeps> = {}): RestartHealthDeps => ({
   daemonPid: () => 100,
   pidAlive: () => true,
@@ -28,9 +29,15 @@ const baseDeps = (over: Partial<RestartHealthDeps> = {}): RestartHealthDeps => (
   routerPid: () => 200,
   runtimeUp: async () => true,
   runtimeAlive: async () => true,
-  now: () => 0,
-  sleep: async () => {},
+  now: () => tick,
+  sleep: async (ms) => {
+    tick += ms;
+  },
   ...over,
+});
+
+beforeEach(() => {
+  tick = 0;
 });
 
 describe("restartHealthWindowMs", () => {
@@ -121,7 +128,7 @@ describe("checkRestartHealth under load", () => {
     clock = 0;
     const loaded = await checkRestartHealth([], mk(65.2));
     expect(loaded.ms).toBeGreaterThan(RESTART_HEALTH_WINDOW_MS);
-    expect(loaded.ms).toBeCloseTo(restartHealthWindowMs(65.2, 54), 0);
+    expect(Math.abs(loaded.ms - restartHealthWindowMs(65.2, 54))).toBeLessThanOrEqual(2_000); // poll granularity
   });
 });
 
