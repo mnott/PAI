@@ -9,6 +9,10 @@ Data comes from the router's cockpit endpoints (`/cockpit/limits`, `/system`,
 
 ![PAI menu bar popover](docs/screenshot.png) <!-- screenshot placeholder -->
 
+## Main window
+
+"Open PAI window" in the popover opens a window with a sidebar: Workers (native table over the router queue: state, model, elapsed, tier, pause/continue, stop, priority), Flow (the router page /cockpit/flow in a web view), Cockpit (/cockpit) and Settings. The app stays menu-bar-only (LSUIElement); the Dock icon appears only while the window is open. At most two web views stay alive; they reload when the active endpoint changes.
+
 ## What it shows
 
 - Cloud limits per provider with a pace needle

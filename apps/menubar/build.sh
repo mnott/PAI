@@ -24,6 +24,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>$VERSION</string>
 <key>CFBundleVersion</key><string>$VERSION</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
+<!-- LSUIElement keeps the Dock icon hidden; the main window (Open PAI window in the popover) flips the activation policy to regular while open and back on close. -->
 <key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>PAI records your voice for hotkey dictation and sends it to your local whisper-server.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
