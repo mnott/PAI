@@ -207,8 +207,8 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(workerActions(done).map(\.label), ["stop"])
         XCTAssertEqual(workerActions(done).first(where: { $0.action == "stop" })?.confirm, true)
         // a paused row with start-now gets "continue"
-        let json = #"{"id":"p","state":"paused","actions":["resume","stop"]}"#
-        let p = try JSONDecoder().decode(QueueResponse.Row.self, from: Data(json.utf8))
+        let jsonP = #"{"id":"p","state":"paused","actions":["resume","stop"]}"#
+        let p = try JSONDecoder().decode(QueueResponse.Row.self, from: Data(jsonP.utf8))
         XCTAssertEqual(workerActions(p).map(\.label), ["continue", "stop"])
         // priority labels drop the prio- prefix
         let json2 = #"{"id":"q","state":"waiting","actions":["start-now","prio-low","prio-high"]}"#
