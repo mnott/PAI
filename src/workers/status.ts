@@ -124,6 +124,12 @@ export interface WorkerStatus {
   outputFormat?: "text" | "json" | "stream-json";
   /** Chain this stage belongs to (the chain id), when it is a chain stage. */
   parent?: string;
+  /**
+   * Live children handed over by their parent's exit or deadline
+   * (tree.ts handOverAndRecord): the ids still running after the parent let
+   * them go, so ps and the session see what is in flight under a finished run.
+   */
+  childrenRunning?: string[];
   /** Class name of the chain stage ("draft", "implement", …). */
   stage?: string;
   /** Worktree this run executed in, when it got one (see worktree.ts). */

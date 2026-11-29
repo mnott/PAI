@@ -14,9 +14,9 @@ import { readFileSync } from "node:fs";
 import { eventsPath } from "../paths.js";
 import { sumRunUsage } from "../usage.js";
 import { usageLogFile } from "../../router/usage.js";
-import { type WorkerStatus, saveStatus, UNLABELED } from "../status.js";
+import { type WorkerStatus, saveStatus, loadStatuses, UNLABELED } from "../status.js";
 import { committedFallThrough, invalidCloudReport } from "../policy.js";
-import { checkOrphanedChildren, isWorkerId } from "../tree.js";
+import { checkOrphanedChildren, handOverAndRecord, isWorkerId } from "../tree.js";
 import { deliverHandoff } from "../handoff.js";
 import { aibrokerMessenger } from "../run-events.js";
 import { ownerOf } from "../local-idle.js";
@@ -34,7 +34,7 @@ import { killTree } from "../kill-tree.js";
 import { deepfrozenIds } from "../deepfreeze.js";
 import { removeRunSettings } from "../settings-file.js";
 import { type RunLimit } from "../deadline.js";
-import { reapWorkerProcesses } from "../reap.js";
+import { reapWorkerProcesses, liveDescendantWorkerIds } from "../reap.js";
 import { blockedMsOf } from "../active-time.js";
 import { resumePreempted } from "../preempt.js";
 import { resultFromOutput } from "./provider-test.js";
@@ -70,7 +70,9 @@ export const SIGNAL_SALVAGE_MS = 5_000;
 export function fireBudgetStop(logDir: string, status: WorkerStatus, ledger: string, why: string): void {
   requestKill(logDir, ledger, status.id, "time-budget", false, `budget checkpoint: ${why}`);
   appendStopEvent(logDir, status.id, { killed_by: "time-budget", forced: false, reason: `budget checkpoint: ${why} (timer: workers.timeBudget)` });
-  void killTree(logDir, status.id, { skipRoot: true, by: "time-budget", reason: `budget checkpoint: ${why}` }).catch(() => undefined);
+  // the budget stop ends this run only; its children keep running and are
+  // handed to the session (re-parented so the daemon reaper spares them)
+  handOverAndRecord(logDir, status.id, ledger);
 }
 
 /** The deadline fired: record it on the status and in the ledger (the caller then stops the child). */
@@ -82,8 +84,9 @@ export function fireDeadline(logDir: string, status: WorkerStatus, ledger: strin
   saveStatus(logDir, status);
   appendLedger(ledger, "WORKER-DEADLINE", { id: status.id, minutes: limit.minutes, waitedMin: waited });
   appendStopEvent(logDir, status.id, { killed_by: "deadline", forced: false, reason: `${what} (timer: --max-minutes/--deadline, armed at spawn)` });
-  // the deadline stops the run's own process; its sub-workers go with it
-  void killTree(logDir, status.id, { skipRoot: true, by: "deadline", reason: `parent worker ${what}` }).catch(() => undefined);
+  // the deadline stops this run only; its children keep running to their own
+  // deadlines and are handed to the session (re-parented so the reaper spares them)
+  handOverAndRecord(logDir, status.id, ledger);
 }
 
 /**
@@ -206,8 +209,10 @@ export async function finaliseRun(f: FinaliseArgs): Promise<number> {
   // a keyless run's placeholder dies with it
   await revokeRunToken(wid);
   // nothing the worker started outlives it: descendants, its process group (the backgrounded Bash
-  // children), detached processes parked in its worktree, and escapees whose env still names this id
-  await reapWorkerProcesses({ rootPid: process.pid, dir: f.worktree?.dir, id: wid });
+  // children), detached processes parked in its worktree, and escapees whose env still names this id.
+  // Live sub-workers are NOT stopped here (spec c): they were handed to the session below.
+  const spare = new Set(liveDescendantWorkerIds(loadStatuses(logDir), wid));
+  await reapWorkerProcesses({ rootPid: process.pid, dir: f.worktree?.dir, id: wid }, undefined, undefined, spare);
   // first, whatever the outcome (rc 143 included): uncommitted edits in the
   // worktree must reach the branch before anything can drop the worktree
   const salvaged = f.worktree
@@ -226,7 +231,11 @@ export async function finaliseRun(f: FinaliseArgs): Promise<number> {
   }
   const loopStop = takeLoopStop(logDir, wid);
   if (loopStop) report = applyLoopStop(status, loopStop, report, f.fallbackText, f.worktree);
-  const orphanReason = checkOrphanedChildren(logDir, wid);
+  // live children are never killed here: they are re-parented to the session
+  // (checkOrphanedChildren) and listed on this run's status; dead-pid children
+  // are finalised as failed. A run that ends with work still in flight is
+  // partial (r=~), not done — the session merges the children when they land.
+  const handedOver = checkOrphanedChildren(logDir, wid);
   // a budget checkpoint stopped this run with no progress: the work above is on
   // the branch; the state says needs review, and nothing falls through to the
   // cloud from here — the owning session decides (resume / extend / cloud).
@@ -235,16 +244,18 @@ export async function finaliseRun(f: FinaliseArgs): Promise<number> {
     const reason = status.last || "stopped at a budget checkpoint";
     report = { ...(report ?? {}), result: "~", why: reason, notes: [reason, report?.notes ?? f.fallbackText].filter(Boolean).join("\n") };
   }
-  const succeeded = ok && !orphanReason && !f.timedOut && !loopStop;
+  const succeeded = ok && !handedOver.length && !f.timedOut && !loopStop;
   status.state = forReview ? "review" : succeeded ? "done" : "failed";
   status.rc = rc;
   status.secs = f.secs;
   // one outcome line per anti-pattern firing of this run
   recordRunOutcomes(wid, loopStop ? "stopped" : succeeded ? "succeeded" : "failed");
-  if (orphanReason) {
-    status.last = shortText(orphanReason, 90);
-    report = { ...(report ?? {}), notes: orphanReason, result: "-" };
-    appendLedger(ledger, "WORKER-ORPHAN-CHILDREN", { id: wid, reason: orphanReason });
+  if (handedOver.length) {
+    status.childrenRunning = handedOver;
+    const note = `children still running: ${handedOver.join(", ")} — handed to the session, merge them when they land`;
+    status.last = shortText(note, 90);
+    report = { ...(report ?? {}), notes: [report?.notes ?? f.fallbackText, note].filter(Boolean).join("\n"), result: report?.result ?? "~" };
+    appendLedger(ledger, "WORKER-HANDOVER", { id: wid, children: handedOver.join(","), note: `handed to the session: merge branches of ${handedOver.join(", ")} when they finish` });
   }
   const end = decideEndReason({ logDir, id: wid, timedOut: f.timedOut !== undefined, loopStopped: !!loopStop, childSignal: status.childSignal });
   status.endReason = end.reason;
