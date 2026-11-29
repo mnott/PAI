@@ -187,3 +187,19 @@ describe("escalateIfDue", () => {
     expect(escalateIfDue(dir, new Date("2026-11-29T05:00:00Z"), 20 * 60_000)).toEqual([]);
   });
 });
+
+describe("ps line", () => {
+  it("shows asking: <first 60 chars> and not a red failed row", async () => {
+    const dir = logDir();
+    makeWorker(dir, "parent");
+    makeWorker(dir, "child", { parent: "parent" });
+    const q = "Which port should the daemon bind to when 8798 is already taken by another process?";
+    await askFromInside(dir, { PAI_WORKER_ID: "child" }, q, { now: T0 });
+    const { renderTable, makeColor } = await import("./render.js");
+    const { loadStatuses } = await import("./status.js");
+    const text = renderTable(makeColor(false), loadStatuses(dir), "all", T0, {}, { providers: {}, nativeModels: {} } as never, dir);
+    expect(text).toContain(`asking: ${q.slice(0, 60)}`);
+    expect(text).not.toContain(`asking: ${q.slice(0, 61)}`);
+    expect(text).not.toContain("failed");
+  });
+});

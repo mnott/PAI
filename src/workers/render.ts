@@ -23,6 +23,7 @@ import { bashExitCode, WAIT_EXIT_STILL_RUNNING } from "./wait.js";
 import { fmtElapsed,waitingLine, waitOnCallLine, waitOnResultLine, detachedLine, realWaitDeps } from "./waiting.js";
 import { ageOf, elapsedOf, contextLabel, contextFooter,contextPercent, isChatPane, type WorkerStatus, isLive, slotLent, UNLABELED } from "./status.js";
 import { ownedTree } from "./worktree.js";
+import { openAsk } from "./ask.js";
 import { workerDepth } from "./tree.js";
 import { sessionTag } from "./scope.js";
 import { endLabel } from "./endreason.js";
@@ -255,7 +256,7 @@ export function chatStatusRow(c: Paint, s: StatusRow): string {
   }
   parts.push(`turns ${s.turns}`, `tools ${s.tools}`, fmtElapsed(s.elapsed));
   if (s.state && s.state !== "running" && s.state !== "queued") {
-    parts.push(s.state === "done" ? c("green", "✓ done") : s.state === "review" ? c("yellow", "? needs review") : c("red", "✗ failed"));
+    parts.push(s.state === "done" ? c("green", "✓ done") : s.state === "review" ? c("yellow", "? needs review") : s.state === "asking" ? c("yellow", "? asking") : c("red", "✗ failed"));
   } else if (s.capacity) {
     parts.push(c("yellow", capacityText(s.capacity)));
   } else if (s.warmup) {
@@ -555,9 +556,17 @@ export function renderTable(
   const branchMark = (s: WorkerStatus): string =>
     s.branch && !s.merged ? "  " + c("yellow", "⎇" + (s.commits ? String(s.commits) : "")) : "";
   // tree path relative to the worktrees dir, and the resume chain links
+  // "asking: <first 60 chars>" of the open question (S5 worker ask); the marker line in `last` when the record is unreadable
+  const askingText = (s: WorkerStatus): string => {
+    let q = "";
+    try { q = logDir ? openAsk(logDir, s.id)?.question ?? "" : ""; } catch { /* unreadable record: fall back */ }
+    if (!q) q = /"(.*)"/.exec(s.last ?? "")?.[1] ?? "";
+    return `asking: ${q.replace(/\s+/g, " ").trim().slice(0, 60)}`;
+  };
   const treeMark = (s: WorkerStatus): string => {
     const t = ownedTree(s);
     const parts = [
+      ...(s.state === "asking" ? [askingText(s)] : []),
       ...(t ? [`tree ${basename(t.dir)}`] : []),
       ...(s.pool?.slot ? [`slot ${basename(s.pool.slot)} #${s.pool.task}${s.pool.warm ? ` ${s.pool.warm}` : ""}`] : []),
       ...(s.resumedFrom ? [`resumed from ${s.resumedFrom}`] : []),
@@ -722,7 +731,7 @@ export function renderTable(
     const depth = workerDepth(statuses, s.id);
     const subLast =
       !chain && (i + 1 >= doneSlice.length || doneSlice[i + 1].parent !== s.parent);
-    const col = s.state === "done" ? "green" : s.state === "lost" || s.state === "review" ? "yellow" : "red";
+    const col = s.state === "done" ? "green" : s.state === "lost" || s.state === "review" || s.state === "asking" ? "yellow" : "red";
     const tag = sessionTag(s);
     lines.push(
       treeLine(
