@@ -10,13 +10,14 @@ import { ANTHROPIC_NATIVE, getProviderOrNative } from "../config.js";
 import { isLoopbackProvider } from "../run-env.js";
 import { appendLedger } from "../ledger.js";
 import { ledgerPath } from "../paths.js";
-import { type WorkerStatus, saveStatus, loadStatus, UNLABELED } from "../status.js";
+import { isLive, type WorkerStatus, saveStatus, loadStatus, UNLABELED } from "../status.js";
 import { planEscalation } from "../escalation.js";
 import { runEscalation } from "../escalate-run.js";
 import { localFailures } from "../route-classifier.js";
 import { type WorkerReport } from "../report.js";
 import { type ExecuteArgs } from "./types.js";
 import { relaunchOptions } from "./finalise.js";
+import { reparentChildrenTo, reparentIdsTo } from "../tree.js";
 import { runWorker } from "./worker-ref.js";
 import { branchCommits, handoffSpec } from "./handoff.js";
 import { CONTINUED_LOCALLY, continuationTarget } from "../local-only.js";
@@ -213,7 +214,16 @@ export type RerunSource = Pick<ExecuteArgs, "logDir" | "cwd" | "claudeArgs" | "l
  */
 export async function rerunOn(a: RerunSource, wid: string, why: string, st: WorkerStatus, to: RerunTarget = CLOUD): Promise<number> {
   const { logDir } = a;
+  // A stop of the origin must not take its children down (2026-11-29: an L1 handoff killed its queued L2s):
+  // detach them from the origin first, so the fall-through's killTree finds no descendants under it. The ids
+  // are kept and re-parented onto the continuation in onWorkerStart below — no global sentinel, so two
+  // concurrent handoffs never swap each other's children; a child that never gets one goes to the session.
+  const detached = reparentChildrenTo(logDir, wid, undefined);
   if (!(await stopOriginFirst(logDir, wid))) {
+    for (const cid of detached) {
+      const cs = loadStatus(logDir, cid);
+      if (cs && isLive(cs)) saveStatus(logDir, { ...cs, parent: undefined });
+    }
     process.stderr.write(`pai worker: ${wid} could not be stopped — no continuation started\n`);
     return st.rc ?? 1;
   }
@@ -248,6 +258,9 @@ export async function rerunOn(a: RerunSource, wid: string, why: string, st: Work
       st.fallThroughTo = id2;
       if (st.handoffMin) st.handoffNote = `handed off to ${to.provider} as ${id2} at ${st.handoffMin} min`;
       saveStatus(logDir, st);
+      // the children detached from the origin above now belong to the continuation: it sees them in its
+      // tree and gets their reports; a child that died meanwhile is left for checkOrphanedChildren.
+      reparentIdsTo(logDir, detached, id2);
       a.onWorkerStart?.(id2);
     },
   });
