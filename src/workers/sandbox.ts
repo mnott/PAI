@@ -12,6 +12,13 @@
  *
  * Config: workers.sandbox.enabled (default true), workers.sandbox.allowWrite
  * (extra paths). Opt out per run with PAI_WORKER_NO_SANDBOX=1.
+ *
+ * L1 orchestrators (class orchestrate/plan) are never sandboxed: a Seatbelt
+ * profile is inherited by every child, so a sandboxed L1 could not spawn its
+ * L2s — `ps` and the pane-exec socket listen died EPERM and the children went
+ * "lost" (2026-11-29, L1 20261129-183738-43589). Each L2 gets its own sandbox
+ * from its own launch settings; a sandboxed process must never be the parent
+ * of a worker run.
  */
 
 import { execFileSync } from "node:child_process";
@@ -64,7 +71,8 @@ export function sandboxAllowWrite(o: SandboxOpts): string[] {
   const tmp = o.tmp ?? tmpdir();
   const out: string[] = [];
   if (o.cwd) out.push(o.cwd);
-  out.push(o.logDir, paiHomePath("logs"), tmp, "/tmp", "/private/tmp", "/private/var/folders");
+  // locks + state: the `pai` CLI a worker legitimately runs writes these (test-slot locks, queue/state files, pane-exec sockets)
+  out.push(o.logDir, paiHomePath("logs"), paiHomePath("locks"), paiHomePath("state"), tmp, "/tmp", "/private/tmp", "/private/var/folders");
   const git = o.gitDir !== undefined ? o.gitDir : o.cwd ? gitCommonDir(o.cwd) : null;
   if (git) out.push(git);
   for (const c of SANDBOX_HOME_CACHES) out.push(join(home, c));
@@ -72,9 +80,19 @@ export function sandboxAllowWrite(o: SandboxOpts): string[] {
   return [...new Set(out)];
 }
 
+/** L1 orchestrator classes (class orchestrate/plan): they spawn workers, so no sandbox. */
+export function isOrchestratorClass(className?: string): boolean {
+  return className === "orchestrate" || className === "plan";
+}
+
 /** The `sandbox` settings block, or undefined when the sandbox is off. */
-export function sandboxSettings(cfg: { enabled: boolean; allowWrite: string[] }, o: Omit<SandboxOpts, "extra">, env: NodeJS.ProcessEnv = process.env): Record<string, unknown> | undefined {
+export function sandboxSettings(cfg: { enabled: boolean; allowWrite: string[] }, o: Omit<SandboxOpts, "extra"> & { className?: string }, env: NodeJS.ProcessEnv = process.env): Record<string, unknown> | undefined {
   if (!cfg.enabled || env.PAI_WORKER_NO_SANDBOX === "1") return undefined;
+  // an L1 spawns workers and needs ps/panes/sockets; a Seatbelt profile is inherited by every child.
+  // The class comes from the run's own argv (--class) or its own PAI_WORKER_CLASS, never inherited:
+  // buildRunEnv deletes the parent's at the spawn boundary (2026-11-29 bug: an L2 born of an L1 ran unsandboxed).
+  const cls = o.className ?? env.PAI_WORKER_CLASS;
+  if (isOrchestratorClass(cls)) return undefined;
   return {
     enabled: true,
     failIfUnavailable: true,

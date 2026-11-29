@@ -166,8 +166,8 @@ export function slimSettings(
 }
 
 /** The sandbox block for a run (workers.sandbox), or undefined when switched off. */
-function sandboxFor(logDir: string, cwd: string | undefined, env: NodeJS.ProcessEnv): Record<string, unknown> | undefined {
-  return sandboxSettings(readWorkersSection().workers.sandbox, { cwd, logDir }, env);
+function sandboxFor(logDir: string, cwd: string | undefined, env: NodeJS.ProcessEnv, className?: string): Record<string, unknown> | undefined {
+  return sandboxSettings(readWorkersSection().workers.sandbox, { cwd, logDir, className }, env);
 }
 
 function noteHookCommand(logDir: string): string | undefined {
@@ -188,9 +188,10 @@ export function slimProfileArgs(
   provider?: WorkerProvider,
   pin?: { env: Record<string, string> } & Record<string, unknown>,
   cwd?: string,
+  className?: string,
 ): string[] {
   if (rest.some((a) => a === "--settings" || a.startsWith("--settings=") || a.startsWith("--setting-sources"))) return [];
-  const sandbox = sandboxFor(logDir, cwd, env);
+  const sandbox = sandboxFor(logDir, cwd, env, className);
   const fullProfile = env.PAI_WORKER_FULL_PROFILE === "1";
   let user: Record<string, unknown> | undefined;
   if (!fullProfile && existsSync(userSettingsPath)) {
