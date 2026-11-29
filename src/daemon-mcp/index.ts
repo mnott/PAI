@@ -41,6 +41,7 @@ import { PAI_INSTRUCTIONS } from "./instructions.js";
 import { readSkill, SKILL_PROMPT, SKILL_URI } from "./skill.js";
 import { batteryStatus, daemonService, memoryRun, modelRuntime, poolStatus, release, routerService, testsAudit, testsKeep, testsPrune, workerGc, workerKill, updateCheck, workerMerge } from "./tools/ops.js";
 import { dropItermBundleId } from "../utils/env.js";
+import { inventory, probe, classify, planFix, usage, realDeps, RECONNECT_HINT, type FixStep } from "../mcp/manage.js";
 
 dropItermBundleId();
 import {
@@ -822,6 +823,49 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
   );
   apTool("antipatterns_label", "Label a firing (by ts) or all firings of a pattern (by id) tp, fp or benign_tp.", { target: z.string(), disposition: z.enum(["tp", "fp", "benign_tp", "undetermined"]) }, (a) => ({ labelled: apLabel(a.target, a.disposition) }));
   apTool("antipatterns_conflicts", "Duplicate ids and active patterns matching each other's fixtures with different actions.", {}, () => apConflicts());
+
+  // -------------------------------------------------------------------------
+  // Tools: mcp_* (inventory, health, usage of configured MCP servers) — all read-only
+  // -------------------------------------------------------------------------
+
+  apTool(
+    "mcp_status",
+    "Inventory every configured MCP server (user scope, per-project, .mcp.json) and probe stdio ones with a JSON-RPC initialize handshake. Read-only.",
+    { name: z.string().optional().describe("Only this server"), timeout_ms: z.number().int().min(1000).max(60000).optional().describe("Probe timeout, default 10000") },
+    async (a) => {
+      const deps = realDeps();
+      let entries = inventory(deps);
+      if (a.name) entries = entries.filter((e) => e.name === a.name);
+      const probes = await Promise.all(entries.map((e) => probe(e, deps, a.timeout_ms ?? 10000)));
+      return { servers: entries.length, probes };
+    },
+  );
+  apTool(
+    "mcp_doctor",
+    "Probe configured MCP servers, classify failures (deps/build/target/other) and PLANNED repairs only. Never applies anything — apply via `pai mcp doctor --fix`.",
+    { name: z.string().optional().describe("Only this server"), timeout_ms: z.number().int().min(1000).max(60000).optional().describe("Probe timeout, default 10000") },
+    async (a) => {
+      const deps = realDeps();
+      let entries = inventory(deps);
+      if (a.name) entries = entries.filter((e) => e.name === a.name);
+      const probes = await Promise.all(entries.map((e) => probe(e, deps, a.timeout_ms ?? 10000)));
+      const plan: FixStep[] = [];
+      for (const [idx, r] of probes.entries()) {
+        if (r.status === "error") {
+          r.kind = classify(r.error, entries[idx]);
+          const step = planFix(r, entries[idx], deps);
+          if (step) plan.push(step);
+        }
+      }
+      return { probes, plan, hint: RECONNECT_HINT };
+    },
+  );
+  apTool(
+    "mcp_usage",
+    "Count MCP tool calls from ~/.claude/projects transcripts over the last N days: calls per server, last use, zero-use configured servers, connector overlap. Read-only.",
+    { days: z.number().int().min(1).max(365).optional().describe("Look-back window, default 30") },
+    (a) => usage(realDeps(), a.days ?? 30),
+  );
 
   // -------------------------------------------------------------------------
   // Tool: memory_taxonomy
