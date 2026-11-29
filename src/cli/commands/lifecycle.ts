@@ -18,7 +18,7 @@ import { cmdFind } from "./lifecycle/find.js";
 import { runLaunch } from "./lifecycle/launch.js";
 import { runRestore } from "./lifecycle/restore.js";
 import { runUpdate } from "./lifecycle/update.js";
-import { maybeUpdate } from "./menubar.js";
+import { maybeUpdate, repoDir } from "./menubar.js";
 import { clearNamesCmd } from "./session-notes.js";
 import { updateCmd } from "./release.js";
 
@@ -243,7 +243,7 @@ export const updateTop: CommandDef = {
     const code = ctx.opts.source === true ? await legacy(() => runUpdate()) : await updateCmd.run!(ctx, io);
     // keep the menu bar app in /Applications current with the new build
     try {
-      const r = maybeUpdate(process.cwd());
+      const r = maybeUpdate(repoDir());
       if (r && r.action === "installed") io?.out(`menu bar app updated to ${r.version ?? "?"}`);
     } catch {
       /* a missing or broken app copy must never fail an update */

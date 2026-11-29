@@ -20,7 +20,8 @@ Data comes from the router's cockpit endpoints (`/cockpit/limits`, `/system`,
 
 1. Download `PAI-MenuBar-<version>.zip` from the GitHub release of PAI.
 2. Unzip it and move `PAI.app` to `/Applications`.
-3. Release builds are Developer ID signed and notarized: no further steps.
+3. Or run `pai menubar install`: it copies the newest built app (`apps/menubar/build/PAI.app`, else the latest release zip) to `/Applications/PAI.app` with ditto, clears the quarantine flag for self-built copies and opens it. `pai update` refreshes an installed copy; `pai menubar status` shows version, running and login-item state. The app registers itself as a login item on first run (toggle: Settings, Launch at login).
+4. Release builds are Developer ID signed and notarized: no further steps.
 
 Self-built copies (`./package.sh` without `PAI_SIGN_IDENTITY`) are ad-hoc signed and not notarized: open them the first time with right-click, Open, or remove the quarantine flag: `xattr -dr com.apple.quarantine /Applications/PAI.app`.
 

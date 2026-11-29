@@ -24,7 +24,7 @@ export function localBuildPath(repo: string): string {
 /** `1.2.3` from Info.plist (plutil), or null when unreadable. */
 export function appVersion(appPath: string): string | null {
   try {
-    const out = execFileSync("/usr/bin/plutil", ["-extractor", "xml", "-print", "CFBundleShortVersionString", join(appPath, "Contents", "Info.plist")], {
+    const out = execFileSync("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", join(appPath, "Contents", "Info.plist")], {
       encoding: "utf8",
       timeout: 10_000,
     }).trim();
@@ -63,19 +63,22 @@ export function appRunning(): boolean {
 }
 
 /** The app's own login-item registration (SMAppService.mainApp), read via `launchctl list`. */
+export function parseLoginItem(launchctlList: string): boolean {
+  return /org\.mnsoft\.pai\.menubar/.test(launchctlList);
+}
+
 export function loginItemRegistered(): boolean {
   try {
-    const out = execFileSync("/bin/launchctl", ["list"], { encoding: "utf8", timeout: 10_000 });
-    return /org\.mnsoft\.pai\.menubar/.test(out);
+    return parseLoginItem(execFileSync("/bin/launchctl", ["list"], { encoding: "utf8", timeout: 10_000 }));
   } catch {
     return false;
   }
 }
 
 /** The newest app to install: the local build when present, else a downloaded release zip. */
-export function findSource(repo: string): { path: string; selfBuilt: boolean } | null {
+export function findSource(repo: string, d: MenubarDeps = realDeps): { path: string; selfBuilt: boolean } | null {
   const built = localBuildPath(repo);
-  if (existsSync(built)) return { path: built, selfBuilt: true };
+  if (d.exists(built)) return { path: built, selfBuilt: true };
   return null;
 }
 
@@ -93,6 +96,19 @@ export async function downloadReleaseZip(destDir: string): Promise<string | null
   return zip;
 }
 
+/** Injectable side effects (tests pass fakes). */
+export interface MenubarDeps {
+  exists: (p: string) => boolean;
+  exec: (cmd: string, args: string[]) => string;
+  version: (appPath: string) => string | null;
+}
+
+export const realDeps: MenubarDeps = {
+  exists: existsSync,
+  exec: (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", timeout: 120_000 }),
+  version: (p) => appVersion(p),
+};
+
 export interface InstallResult {
   action: "installed" | "up-to-date" | "missing";
   from?: string;
@@ -101,30 +117,30 @@ export interface InstallResult {
 }
 
 /** Copy `src` to /Applications/PAI.app with ditto, clear quarantine for self-built copies, open it. */
-export function installApp(src: string, dest = DEST_PATH, selfBuilt = false): InstallResult {
-  execFileSync("/usr/bin/ditto", [src, dest], { stdio: "ignore", timeout: 120_000 });
+export function installApp(src: string, dest = DEST_PATH, selfBuilt = false, d: MenubarDeps = realDeps): InstallResult {
+  d.exec("/usr/bin/ditto", [src, dest]);
   if (selfBuilt) {
     try {
-      execFileSync("/usr/bin/xattr", ["-dr", "com.apple.quarantine", dest], { stdio: "ignore", timeout: 30_000 });
+      d.exec("/usr/bin/xattr", ["-dr", "com.apple.quarantine", dest]);
     } catch {
       // quarantine flag absent: nothing to clear
     }
   }
-  execFileSync("/usr/bin/open", [dest], { stdio: "ignore", timeout: 30_000 });
-  return { action: "installed", from: src, version: appVersion(dest), selfBuilt };
+  d.exec("/usr/bin/open", [dest]);
+  return { action: "installed", from: src, version: d.version(dest), selfBuilt };
 }
 
 /** Install only when /Applications/PAI.app exists and is older than the available build. */
-export function maybeUpdate(repo: string): InstallResult | null {
-  if (!existsSync(DEST_PATH)) return null; // never installs from update — that is `pai menubar install`
-  const src = findSource(repo);
+export function maybeUpdate(repo: string, d: MenubarDeps = realDeps): InstallResult | null {
+  if (!d.exists(DEST_PATH)) return null; // never installs from update — that is `pai menubar install`
+  const src = findSource(repo, d);
   if (!src) return null;
-  const cmp = versionCompare(appVersion(DEST_PATH), appVersion(src.path));
-  if (cmp === null || cmp <= 0) return { action: "up-to-date", from: src.path, version: appVersion(DEST_PATH) };
-  return installApp(src.path, DEST_PATH, src.selfBuilt);
+  const cmp = versionCompare(d.version(DEST_PATH), d.version(src.path));
+  if (cmp === null || cmp <= 0) return { action: "up-to-date", from: src.path, version: d.version(DEST_PATH) };
+  return installApp(src.path, DEST_PATH, src.selfBuilt, d);
 }
 
-function repoDir(): string {
+export function repoDir(): string {
   try {
     return packageRoot(import.meta.url);
   } catch {
