@@ -86,6 +86,7 @@ import type { Messenger, RunOrigin } from "./run-events.js";
 const runMessengerLazy = async (logDir: string): Promise<Messenger> => (await import("./run-report-wiring.js")).runMessenger(logDir);
 import { cachedLowPowerActive, lowPowerFactor } from "../daemon/low-power.js";
 import { endContinuedOrigins, escalateOverdue, escalationMessage } from "./reroute.js";
+import { escalateIfDue } from "./ask.js";
 import { checkLoops, type LoopDeps } from "./loop-watch.js";
 import { activeMsOf, frozenSince, ownMsOf } from "./freeze.js";
 import { detectSleepGap, monoNow, wallNow } from "./sleep-clock.js";
@@ -836,6 +837,13 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
         (f.action === "stop" ? " - run stopped, diff kept" : f.local ? " - correction injected" : "") +
         ` - see pai worker replay ${owner.id}`,
     });
+  }
+
+  // unanswered worker questions (pai worker ask) escalate one level up after workers.ask.timeoutMinutes, once (ask.ts)
+  try {
+    escalateIfDue(logDir, now);
+  } catch {
+    // a damaged ask record never stops the supervision pass
   }
 
   // time-bound escalation: an overdue job moves to the fallback provider (reroute.ts), once, and the owner hears

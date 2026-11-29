@@ -672,6 +672,47 @@ pai worker handoff '{"kind":"blocker","text":"Tests need a database","data":{"ta
 
 See also: `pai worker say`
 
+### pai worker ask
+
+From inside a worker: ask the parent a question and end the run as asking
+
+```
+pai worker ask QUESTION
+```
+
+Records the question next to the worker's status, routes it to the parent through the handoff path and marks the run asking (not failed). Print the marker, then END YOUR TURN: the run resumes with the answer as the next user message once the parent runs `pai worker answer`. Unanswered after workers.ask.timeoutMinutes (default 20) the question escalates one level, once.
+
+| Argument | Required | Description |
+|---|---|---|
+| `QUESTION` | yes | The question |
+
+```sh
+pai worker ask "Which port should the daemon bind to?"
+```
+
+See also: `pai worker answer`, `pai worker handoff`
+
+### pai worker answer
+
+Answer a worker's question and resume it with the answer
+
+```
+pai worker answer ID TEXT
+```
+
+Records the answer on the asking worker and resumes its continuation chain end with the answer as the next user message. Refuses a worker without an open question and a chain end that is still running.
+
+| Argument | Required | Description |
+|---|---|---|
+| `ID` | yes | The asking worker (see pai worker ps) |
+| `TEXT` | yes | The answer |
+
+```sh
+pai worker answer 20261129-0101-1 "Use port 8798"
+```
+
+See also: `pai worker ask`, `pai worker ps`
+
 ### pai worker help
 
 From inside a worker: ask a stronger model to do one sub-task (budgeted)
@@ -2175,6 +2216,8 @@ See also: `pai worker providers`
 | `pai worker freeze` | Alias of `pai freeze` (--all) and `pai thaw` (--resume) |
 | `pai worker thaw` | Continue one frozen worker |
 | `pai worker handoff` | From inside a worker: pass a question or result to its parent |
+| `pai worker ask` | From inside a worker: ask the parent a question and end the run as asking |
+| `pai worker answer` | Answer a worker's question and resume it with the answer |
 | `pai worker help` | From inside a worker: ask a stronger model to do one sub-task (budgeted) |
 | `pai worker merge` | Merge a worker's branch into your checkout |
 | `pai worker verify` | Check that a worker's changes are already in your checkout |
