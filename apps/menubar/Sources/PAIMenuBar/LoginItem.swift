@@ -1,4 +1,5 @@
 import Foundation
+import ServiceManagement
 import SwiftUI
 
 /// Registers the app as a login item (SMAppService.mainApp, macOS 13+) so it
