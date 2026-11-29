@@ -210,7 +210,8 @@ export function inventory(deps: ManageDeps): McpEntry[] {
           push(entriesFrom((proj as Record<string, unknown>).mcpServers, `project:${path}`));
           const mcpJson = join(path, ".mcp.json");
           if (deps.exists(mcpJson)) {
-            push(entriesFrom(parseJson(deps.read(mcpJson)), `mcp.json:${path}`));
+            const raw = parseJson(deps.read(mcpJson));
+            push(entriesFrom((raw as Record<string, unknown> | undefined)?.mcpServers ?? raw, `mcp.json:${path}`));
           }
         }
       }
@@ -364,8 +365,8 @@ export function packageDir(entry: McpEntry, deps: ManageDeps): string | null {
 
   for (const start of starts) {
     let dir = resolve(start);
-    // If the path is a file itself, start from its directory.
-    if (!deps.exists(dir + sep)) dir = dirname(dir);
+    // A path may be a file, a directory, or not exist yet: try the path itself
+    // first, then walk up from its parent.
     while (true) {
       if (deps.exists(join(dir, "package.json"))) return dir;
       const parent = dirname(dir);
@@ -498,7 +499,9 @@ export function usage(deps: ManageDeps, days = 30, entries?: McpEntry[]): UsageR
   for (const name of configuredNames) {
     if (!counts.has(name)) rows.push({ server: name, calls: 0, lastUse: "", configured: true });
   }
-  rows.sort((a, b) => b.calls - a.calls);
+  // calls desc; configured servers first on ties so a configured server is never
+  // shadowed by an ad-hoc transcript name with the same count.
+  rows.sort((a, b) => b.calls - a.calls || (Number(b.configured) - Number(a.configured)) || a.server.localeCompare(b.server));
 
   const notes: string[] = [];
   for (const r of rows) {

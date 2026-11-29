@@ -40,8 +40,10 @@ function makeDeps(fs: FakeFs, opts: Partial<ManageDeps> = {}): ManageDeps {
       if (c === undefined) throw new Error(`ENOENT: ${p}`);
       return c;
     },
-    // direct children of dir only
-    list: (dir) => [...fs.files.keys(), ...fs.dirs].filter((p) => p.startsWith(dir + "/") && !p.slice(dir.length + 1).includes("/")),
+    // direct child NAMES of dir only (matches readdirSync contract)
+    list: (dir) => [...fs.files.keys(), ...fs.dirs]
+      .filter((p) => p.startsWith(dir + "/") && !p.slice(dir.length + 1).includes("/"))
+      .map((p) => p.slice(dir.length + 1)),
     mtimeMs: (p) => fs.mtimes.get(p) ?? 0,
     now: () => Date.parse("2026-11-29T12:00:00Z"),
     spawn: () => {
@@ -98,7 +100,7 @@ describe("inventory", () => {
 
   it("reads user, project and .mcp.json scopes; classifies transports", () => {
     const entries = inventory(makeDeps(fsWith()));
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(5);
     const byName = Object.fromEntries(entries.map((e) => [e.name, e]));
     expect(byName.user_stdio.scope).toBe("user");
     expect(byName.user_stdio.transport).toBe("stdio");
