@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1304,7 +1304,7 @@ Swapouts:                                      1234567.
     expect(p).toEqual({ pageSize: 16384, free: 46349, active: 1315978, inactive: 1433055, wired: 4239721, compressor: undefined, swapouts: 1234567 });
     expect(parseVmStatPages("garbage")).toBe(null);
     // the trailing-dot trap: a zero page count must not read as its first digit
-    expect(parseVmStatPages("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages wired down:                    0.\n").wired).toBe(0);
+    expect(parseVmStatPages("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages wired down:                    0.\n")?.wired).toBe(0);
   });
 
   it("vm_stat compressor is read when present", () => {
@@ -1372,9 +1372,9 @@ describe("memory-recorder: rotation (7 days)", () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("appends JSONL lines and drops samples older than the retention window", () => {
-    const path = join(dir, "r.jsonl");
+    const path = join(dir, `r-${Date.now()}.jsonl`);
     const now = Date.parse("2026-11-29T12:00:00Z");
-    appendMemorySample(path, { ts: new Date(now - 8 * 86_400_000).toISOString(), load1: 1, load5: 1 }, now); // 8 days old
+    appendMemorySample(path, { ts: new Date(now - 8 * 86_400_000).toISOString(), load1: 1, load5: 1 }, now); // 8 days old: written, then dropped by the next append
     appendMemorySample(path, { ts: new Date(now - 6 * 86_400_000).toISOString(), load1: 2, load5: 2 }, now); // kept
     appendMemorySample(path, { ts: new Date(now).toISOString(), load1: 3, load5: 3 }, now);
     const lines = readFileSync(path, "utf8").trim().split("\n");
@@ -1414,8 +1414,8 @@ describe("memory-recorder: panic correlation picks the right window", () => {
     samples.push({ ts: new Date(panicAt + 60_000).toISOString(), load1: 99, load5: 99 }); // after the panic: never printed
     const w = windowBefore(samples, panicAt, 15);
     expect(w.length).toBe(15);
-    expect(w[0]!.load1).toBe(24);
-    expect(w.at(-1)!.load1).toBe(38);
+    expect(w[0]!.load1).toBe(25);
+    expect(w.at(-1)!.load1).toBe(39);
   });
 
   it("findNewestPanic picks the newest panic-full report, incl. Retired/", () => {

@@ -21,7 +21,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadavg } from "node:os";
 import { paiHomePath } from "../config/pai-home.js";
@@ -84,10 +84,14 @@ export function appendMemorySample(path: string, s: MemorySample, now: number, k
     /* no file yet */
   }
   const cutoff = now - keepMs;
-  samples = samples.filter((x) => Date.parse(x.ts) >= cutoff);
-  samples.push(s);
+  const kept = samples.filter((x) => Date.parse(x.ts) >= cutoff);
+  kept.push(s);
+  // retention is enforced on every append: past a day of slack the file is rewritten with
+  // only the retained window, otherwise the old lines are pruned in place and the new one appended.
   if (samples.length > MEMORY_SLACK_SAMPLES + Math.ceil(keepMs / MIN)) {
-    writeFileSync(path, samples.map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
+    writeFileSync(path, kept.map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
+  } else if (kept.length !== samples.length) {
+    writeFileSync(path, kept.map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
   } else {
     appendFileSync(path, JSON.stringify(s) + "\n", "utf8");
   }
