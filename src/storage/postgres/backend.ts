@@ -45,6 +45,7 @@ import { ensureIndexes } from "./ensure-index.js";
 import type { CodeGraphStore } from "../../codegraph/store.js";
 import { PostgresCodeGraphStore } from "../../codegraph/store-postgres.js";
 import { ensureCodeGraphSchemaPostgres } from "../../codegraph/schema-postgres.js";
+import { ensurePrWatchSchemaPostgres } from "./pr-watch.js";
 
 const { Pool: PgPool } = pg;
 
@@ -304,6 +305,10 @@ export class PostgresBackend implements StorageBackend {
     // Migration: code knowledge graph tables (code_files/code_symbols/code_refs
     // + generated tsvector), repo_root-scoped. Idempotent; see src/codegraph.
     await ensureCodeGraphSchemaPostgres(pool);
+
+    // Migration: PR watch state (prs, src/workers/pr-watch.ts). Shared across
+    // machines via this database; the host column says which machine polls it.
+    await ensurePrWatchSchemaPostgres(pool);
   }
 
   /** Code knowledge graph store over this backend's pool. */
