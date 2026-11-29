@@ -2313,6 +2313,47 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
   );
 
   server.tool(
+    "worker_ask_list",
+    "List workers with an open question (`pai worker ask`), oldest status first: id, when asked, the question. Answer one with worker_answer. Read-only.",
+    {},
+    async () => {
+      try {
+        const logDir = workersLogDir(readWorkersSection().workers);
+        const { listOpenAsks } = await import("../workers/ask.js");
+        const open = listOpenAsks(logDir);
+        if (!open.length) return workerText("no open worker questions");
+        return workerText(open.map((q) => `${q.id}  ${q.askedAt}  ${q.question}`).join("\n"));
+      } catch (e) {
+        return workerError(e);
+      }
+    }
+  );
+
+  server.tool(
+    "worker_answer",
+    [
+      "Answer a worker's open question (`pai worker answer`): records the answer,",
+      "follows the continuation chain to its end and resumes that finished run with",
+      "the answer as the next user message. Returns the new worker id. A worker",
+      "without an open question, or a running chain end, is refused.",
+    ].join("\n"),
+    {
+      id: z.string().describe("The asking worker's id (as shown by worker_ask_list)."),
+      text: z.string().min(1).describe("The answer."),
+    },
+    async (args) => {
+      try {
+        const logDir = workersLogDir(readWorkersSection().workers);
+        const { answerWorker } = await import("../workers/ask.js");
+        const res = await answerWorker(logDir, args.id, args.text);
+        return workerText([res.followLine, `answered ${args.id}; resumed as ${res.newId}`].filter(Boolean).join("\n"));
+      } catch (e) {
+        return workerError(e);
+      }
+    }
+  );
+
+  server.tool(
     "worker_kill",
     "Stop a RUNNING or queued worker and every live descendant (`pai worker kill`): SIGTERM, then SIGKILL; a pooled worker is stopped through the pool host. A session may only kill workers it started; force=true with a reason overrides.",
     {

@@ -1089,6 +1089,45 @@ const rerouteCommand: CommandDef = {
     }),
 };
 
+const askCommand: CommandDef = {
+  name: "ask",
+  summary: "From inside a worker: ask the parent a question and end the run as asking",
+  description:
+    "Records the question next to the worker's status, routes it to the parent through the handoff path and marks the run asking (not failed). " +
+    "Print the marker, then END YOUR TURN: the run resumes with the answer as the next user message once the parent runs `pai worker answer`. " +
+    "Unanswered after workers.ask.timeoutMinutes (default 20) the question escalates one level, once.",
+  args: [{ name: "QUESTION", required: true, summary: "The question" }],
+  examples: [`pai worker ask "Which port should the daemon bind to?"`],
+  seeAlso: ["pai worker answer", "pai worker handoff"],
+  run: (ctx) =>
+    guard('pai worker ask "<question>"', async () => {
+      const { askFromInside } = await import("../../workers/ask.js");
+      const r = await askFromInside(logDir(), process.env, ctx.args.QUESTION as string);
+      out(r.marker);
+    }),
+};
+
+const answerCommand: CommandDef = {
+  name: "answer",
+  summary: "Answer a worker's question and resume it with the answer",
+  description:
+    "Records the answer on the asking worker and resumes its continuation chain end with the answer as the next user message. " +
+    "Refuses a worker without an open question and a chain end that is still running.",
+  args: [
+    { name: "ID", required: true, summary: "The asking worker (see pai worker ps)" },
+    { name: "TEXT", required: true, summary: "The answer" },
+  ],
+  examples: [`pai worker answer 20261129-0101-1 "Use port 8798"`],
+  seeAlso: ["pai worker ask", "pai worker ps"],
+  run: (ctx) =>
+    guard('pai worker answer <id> "<text>"', async () => {
+      const { answerWorker } = await import("../../workers/ask.js");
+      const r = await answerWorker(logDir(), ctx.args.ID as string, ctx.args.TEXT as string);
+      if (r.followLine) out(r.followLine);
+      out(`answered; resumed as ${r.newId}`);
+    }),
+};
+
 const handoffCommand: CommandDef = {
   name: "handoff",
   summary: "From inside a worker: pass a question or result to its parent",
@@ -1735,6 +1774,8 @@ export const workerCommand: CommandDef = {
     workerFreezeCommand,
     workerThawCommand,
     handoffCommand,
+    askCommand,
+    answerCommand,
     helpCommand,
     mergeCommand,
     verifyCommand,

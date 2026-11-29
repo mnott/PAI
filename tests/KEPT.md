@@ -108,3 +108,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/review-notes.test.ts | a | S1 review-notes: formatter golden cases, jsonl round-trip, send marks sentAt and resumes chain end (spec item S1 of orca-compare 2026-11-29) |
 | src/workers/pr-watch.test.ts | c | pins pr-watch dedupe, head-move reset, 4KB tail cap, conflict and closed-stop contract (S2) |
 | src/mcp/manage.test.ts | a | MCP manage inventory/probe/doctor/usage logic |
+| src/workers/ask.test.ts | a | S5 worker ask: question record + asking state, answer resumes chain end, escalation once after timeout, reconcile never marks asking lost — the new src/workers/ask.ts module needs its own unit tests |

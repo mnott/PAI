@@ -451,6 +451,12 @@ export interface WorkersSupervisionConfig {
   stallMinutes: number;
 }
 
+/** Worker questions (workers.ask): the resumable question a worker sends up (src/workers/ask.ts). */
+export interface WorkersAskConfig {
+  /** Minutes an unanswered question waits before it escalates one level up (default 20). */
+  timeoutMinutes: number;
+}
+
 /** Sub-worker caps: how deep the worker tree may grow, how wide per parent. */
 export interface WorkersTreeConfig {
   /** Maximum nesting depth of sub-workers (top-level = 0). */
@@ -638,6 +644,8 @@ export interface WorkersConfig {
   tree: WorkersTreeConfig;
   /** Worker supervision options (workers.supervision). */
   supervision: WorkersSupervisionConfig;
+  /** Worker questions (workers.ask); see src/workers/ask.ts. */
+  ask: WorkersAskConfig;
   /** Worker session pool (workers.pool); default off. */
   pool: WorkersPoolConfig;
   /** PAI openai-protocol proxy (workers.proxy). */
@@ -785,6 +793,7 @@ export function defaultWorkersConfig(): WorkersConfig {
       push: supervision.push === "all" ? "all" : "harness",
       stallMinutes: num(supervision.stallMinutes, 10),
     },
+    ask: { timeoutMinutes: num(obj(w.ask).timeoutMinutes, 20) },
     proxy: { port: num(obj(w.proxy).port, 8797) },
     pool: {
       enabled: bool(pool.enabled, false),
@@ -1463,6 +1472,18 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     };
   }
 
+  let ask: WorkersAskConfig = { ...d.ask };
+  if (w.ask !== undefined) {
+    if (typeof w.ask !== "object" || w.ask === null || Array.isArray(w.ask)) {
+      bad(".ask", "must be an object");
+    }
+    const a = w.ask as Record<string, unknown>;
+    if (a.timeoutMinutes !== undefined && !(typeof a.timeoutMinutes === "number" && Number.isFinite(a.timeoutMinutes) && a.timeoutMinutes > 0)) {
+      bad(".ask.timeoutMinutes", "must be a positive number");
+    }
+    ask = { timeoutMinutes: typeof a.timeoutMinutes === "number" ? a.timeoutMinutes : d.ask.timeoutMinutes };
+  }
+
   let tree = { ...d.tree };
   if (w.tree !== undefined) {
     if (typeof w.tree !== "object" || w.tree === null || Array.isArray(w.tree)) {
@@ -1815,6 +1836,7 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     routing,
     tree,
     supervision,
+    ask,
     pool,
     proxy,
     cacheKeepaliveSecs,

@@ -500,6 +500,8 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai whisper` | Whisper rule maintenance: prune |
 | `pai whisper prune` | Remove expired UNTIL rule lines from whisper-rules.md |
 | `pai worker` | Run tasks on other providers: run, ps, follow, merge, providers, classes, config, ... |
+| `pai worker answer` | Answer a worker's question and resume it with the answer |
+| `pai worker ask` | From inside a worker: ask the parent a question and end the run as asking |
 | `pai worker bench` | Compare providers on a set of real tasks |
 | `pai worker capability` | Choose which provider serves a capability (e.g. image) |
 | `pai worker classes` | Which provider serves draft, implement, review, … |
