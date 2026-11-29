@@ -29,6 +29,7 @@
 
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { cpus, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveBindAddress } from "../router/cockpit-auth.js";
 import { LOOPBACK_HOST } from "../utils/loopback.js";
@@ -37,6 +38,7 @@ import { pidAlive } from "./status.js";
 import { appendLedger } from "./ledger.js";
 import { ledgerPath } from "./paths.js";
 import { loadConfig } from "../daemon/config.js";
+import { loadWatchConfig, type LoadWatchConfig } from "../daemon/load-watch.js";
 import { resolveDaemonPid, LAUNCHD_LABEL, currentUid } from "../daemon/daemon-pid.js";
 import { PaiClient } from "../daemon/ipc-client.js";
 import { routerPort } from "../router/router.js";
@@ -47,9 +49,31 @@ import { workersYamlPath } from "./workers-config.js";
 import { runtimeAutostartConfig, liveRuntimeAlive } from "../daemon/runtime-autostart.js";
 import { originFromEnv, aibrokerMessenger } from "./run-events.js";
 
-/** The health check waits at most this long for each component to answer. */
+/** The health check waits at most this long for each component to answer, at or below the load limit. */
 export const RESTART_HEALTH_WINDOW_MS = 60_000;
+/** The window when load5 exceeds the configured load limit (a starved machine answers slowly; 2026-11-29 15:15 revert of a good merge under load5 65.2/54). */
+export const RESTART_HEALTH_WINDOW_MAX_MS = 180_000;
+/** One extra status probe, with a longer per-call timeout, before declaring an alive-but-unanswering daemon down. */
+export const RESTART_SLOW_PROBE_TIMEOUT_MS = 30_000;
 const POLL_MS = 2_000;
+
+/**
+ * The health-check window scaled by load: 60 s at or below the load limit, up to 180 s when
+ * load5 exceeds it (linear in the overrun). `limit` is the load-watch threshold
+ * (workers.loadWatch.maxLoadPerCore x cores); a non-finite limit falls back to the base window.
+ */
+export function restartHealthWindowMs(load5: number, limit: number): number {
+  if (!Number.isFinite(load5) || !Number.isFinite(limit) || limit <= 0) return RESTART_HEALTH_WINDOW_MS;
+  if (load5 <= limit) return RESTART_HEALTH_WINDOW_MS;
+  const ratio = Math.min(1, (load5 - limit) / limit);
+  return RESTART_HEALTH_WINDOW_MS + ratio * (RESTART_HEALTH_WINDOW_MAX_MS - RESTART_HEALTH_WINDOW_MS);
+}
+
+/** The machine's load5 and the configured load limit (workers.loadWatch.maxLoadPerCore x cores). */
+export function currentLoad(): { load5: number; limit: number } {
+  const cfg = loadWatchConfig(loadConfig().workers as unknown);
+  return { load5: loadavg()[1], limit: cfg.maxLoadPerCore * cpus().length };
+}
 
 export interface RestartHealthDeps {
   /** The daemon's pid, undefined when nothing runs. */
@@ -58,6 +82,8 @@ export interface RestartHealthDeps {
   pidAlive: (pid: number) => boolean;
   /** The daemon answers its status call (the same IPC `pai daemon status` uses). */
   daemonStatusOk: () => Promise<boolean>;
+  /** One extra status probe with a longer per-call timeout, for an alive-but-slow daemon. Default: {@link daemonStatusOk}. */
+  daemonStatusSlowOk?: () => Promise<boolean>;
   /** GET url → true only on HTTP 200. */
   http200: (url: string) => Promise<boolean>;
   routerPort: () => number;
@@ -69,6 +95,8 @@ export interface RestartHealthDeps {
   runtimeUp: (name: string) => Promise<boolean>;
   /** Liveness of that runtime: port accepts, or requests in flight — busy, not down. */
   runtimeAlive: (name: string) => Promise<boolean>;
+  /** The machine's load5 and the configured load limit; undefined = no load reading (base window). */
+  load?: () => { load5: number; limit: number };
   log?: (line: string) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -107,7 +135,9 @@ async function awaitUp(what: () => Promise<boolean>, d: RestartHealthDeps, deadl
  */
 export async function checkRestartHealth(runtimesUpBefore: string[], d: RestartHealthDeps): Promise<HealthOutcome> {
   const t0 = (d.now ?? Date.now)();
-  const deadline = t0 + RESTART_HEALTH_WINDOW_MS;
+  const load = d.load?.() ?? undefined;
+  const windowMs = load ? restartHealthWindowMs(load.load5, load.limit) : RESTART_HEALTH_WINDOW_MS;
+  const deadline = t0 + windowMs;
   const port = d.routerPort();
   const bind = d.bindAddress();
   const routerUrl = (host: string): string => `http://${host}:${port}/cockpit/data`;
@@ -130,7 +160,23 @@ export async function checkRestartHealth(runtimesUpBefore: string[], d: RestartH
   const failures: string[] = [];
   if (!daemonOk) {
     const pid = d.daemonPid();
-    failures.push(pid === undefined ? "no daemon is running" : !d.pidAlive(pid) ? `daemon pid ${pid} is not alive` : "the daemon does not answer its status call");
+    if (pid === undefined || !d.pidAlive(pid)) {
+      // a daemon that is not alive fails fast, exactly as before
+      failures.push(pid === undefined ? "no daemon is running" : `daemon pid ${pid} is not alive`);
+    } else {
+      // the pid lives but never answered inside the window: one more probe with a longer per-call timeout before declaring failure
+      let slowOk = false;
+      try {
+        slowOk = await (d.daemonStatusSlowOk ?? d.daemonStatusOk)();
+      } catch {
+        /* a failed long probe reads not-up */
+      }
+      if (slowOk) {
+        failures.push(`the daemon is slow, not down: its pid ${pid} lives and answered the status call only on the extended ${Math.round(RESTART_SLOW_PROBE_TIMEOUT_MS / 1000)}s probe`);
+      } else {
+        failures.push("the daemon does not answer its status call");
+      }
+    }
   }
   const routerDown = !loopOk || !bindOk;
   if (routerDown) {
@@ -142,7 +188,8 @@ export async function checkRestartHealth(runtimesUpBefore: string[], d: RestartH
   }
   for (const f of runtimeStates) if (f) failures.push(f);
   const ms = (d.now ?? Date.now)() - t0;
-  d.log?.(`restart health check: ${failures.length ? `FAILED (${failures.join("; ")})` : "ok"} in ${Math.round(ms / 1000)}s`);
+  const loadNote = load ? ` under load5 ${load.load5.toFixed(1)} / limit ${load.limit}` : "";
+  d.log?.(`restart health check: ${failures.length ? `FAILED (${failures.join("; ")})` : "ok"} in ${Math.round(ms / 1000)}s${loadNote}`);
   return { ok: failures.length === 0, failures, ms };
 }
 
@@ -249,6 +296,16 @@ export const liveRestartHealthDeps = (): RestartHealthDeps => ({
   routerPid: () => routerRunningPid() ?? undefined,
   runtimeUp: liveRuntimeUp,
   runtimeAlive: (name) => liveRuntimeAlive(name),
+  load: currentLoad,
+  // the extra probe for an alive-but-slow daemon: the same status call, allowed to take its time
+  daemonStatusSlowOk: async () => {
+    try {
+      await new PaiClient(loadConfig().socketPath).call("status", {}, RESTART_SLOW_PROBE_TIMEOUT_MS);
+      return true;
+    } catch {
+      return false;
+    }
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -370,8 +427,10 @@ export async function gateRestartAfterBuild(distDir: string, d: RestartGateDeps,
   // the set of runtimes to demand was fixed BEFORE any restart happened (a restarted daemon does not know what was up before)
   const runtimes = prepared.runtimesUpBefore;
   const first = await checkRestartHealth(runtimes, d);
+  const load = d.load?.();
+  const loadNote = load ? ` (health check under load5 ${load.load5.toFixed(1)} / limit ${load.limit})` : "";
   if (first.ok) {
-    const line = `restart health: ok (daemon and router answer${runtimes.length ? `, ${runtimes.length} local runtime(s) up or busy` : ""}, ${Math.round(first.ms / 1000)}s)`;
+    const line = `restart health: ok (daemon and router answer${runtimes.length ? `, ${runtimes.length} local runtime(s) up or busy` : ""}, ${Math.round(first.ms / 1000)}s)${loadNote}`;
     d.ledger("RESTART-HEALTH", { result: "ok", ms: first.ms, dist_prev_kept: String(prepared.prevKept) });
     return { ok: true, line };
   }
@@ -389,7 +448,7 @@ export async function gateRestartAfterBuild(distDir: string, d: RestartGateDeps,
     recheck = { ok: second.ok, failures: second.failures };
   }
   const version = buildVersion(dirname(distDir));
-  const line = `restart failed health check: ${what}; rolled back to ${version}${recheck.ok ? " — daemon and router answer on it" : ` — WARNING: the rollback did not come up either (${recheck.failures.join("; ")}); run \`pai daemon restart\``}`;
+  const line = `restart failed health check${loadNote}: ${what}; rolled back to ${version}${recheck.ok ? " — daemon and router answer on it" : ` — WARNING: the rollback did not come up either (${recheck.failures.join("; ")}); run \`pai daemon restart\``}`;
   d.ledger("RESTART-HEALTH", { result: "rolled-back", reason: what.slice(0, 300), rolled_back: String(rolled), to: version, recheck_ok: String(recheck.ok) });
   try {
     await d.notify?.(line);
