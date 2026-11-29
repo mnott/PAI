@@ -8,6 +8,8 @@ public final class Store: ObservableObject {
     @Published public private(set) var system: SystemResponse?
     @Published public private(set) var queue: QueueResponse?
     @Published public private(set) var data: DataResponse?
+    /// The work-flow graph from /cockpit/flow.json (Workers/Flow views).
+    @Published public private(set) var flow: FlowResponse?
     @Published public private(set) var error: String?
     /// What the charts read: the router's bucketed series as seed, then one live sample appended per poll.
     @Published public private(set) var history: [SystemResponse.Sample] = []
@@ -74,6 +76,7 @@ public final class Store: ObservableObject {
             let reader = aneReader
             ingest(ane: await Task.detached { reader.read() }.value)
             if heavyDue, let d: DataResponse = try? await get("cockpit/data?window=1h", baseURL) { data = d }
+            if heavyDue, let f: FlowResponse = try? await get("cockpit/flow.json?window=today", baseURL) { flow = f }
             error = nil
             lastSuccess = Date()
         } catch {

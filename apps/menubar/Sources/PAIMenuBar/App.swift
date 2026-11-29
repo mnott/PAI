@@ -115,7 +115,7 @@ struct PAIApp: App {
             PopoverRoot(store: Store.shared, endpoints: EndpointManager.shared, visible: $poller.visible)
         } label: {
             Image(nsImage: makeMenuBarIcon())
-            Text(poller.title).task { poller.start(); DictationController.shared.start() }
+            Text(poller.title).task { poller.start(); DictationController.shared.start(); MainWindowController.shared.show() }
         }
         .menuBarExtraStyle(.window)
     }
