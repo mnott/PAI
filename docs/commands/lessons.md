@@ -74,9 +74,13 @@ Creates a lesson in the candidate state; approve it after review.
 | `--applies-when W` | string | — | One sentence: when the lesson applies |
 | `--project P` | string | — | Project slug (default: global) |
 | `--body B` | string | — | The lesson in 1-5 sentences |
+| `--source S` | string | — | Provenance written by the system: session, worker id or channel+sender |
+| `--sender E` | string | — | Channel sender address; a non-operator marks the lesson third-party |
+| `--force` | flag | — | Re-add text that was deleted before (default: refused) |
 
 ```sh
 pai lessons add --title "Run tsc first" --kind workflow --applies-when "before committing"
+pai lessons add --title ... --source "session 2026-11-29"
 ```
 
 ### pai lessons approve
@@ -113,6 +117,28 @@ Reject a candidate. Only candidates can be rejectd.
 
 ```sh
 pai lessons reject my-lesson
+```
+
+### pai lessons delete
+
+Delete a lesson and remember it was deleted
+
+```
+pai lessons delete ID [options]
+```
+
+Removes the lesson file and records a tombstone of its text; re-adding the same text is refused unless --force. A fact you deleted must not silently come back.
+
+| Argument | Required | Description |
+|---|---|---|
+| `ID` | yes | Lesson id (its file name without .md) |
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--yes` | flag | — | Actually delete (without it only the plan is printed) |
+
+```sh
+pai lessons delete my-lesson --yes
 ```
 
 ### pai lessons promote
@@ -195,6 +221,7 @@ pai lessons propose --draft --dry-run
 | `pai lessons add` | Add a candidate lesson |
 | `pai lessons approve` | Approve a candidate |
 | `pai lessons reject` | Reject a candidate |
+| `pai lessons delete` | Delete a lesson and remember it was deleted |
 | `pai lessons promote` | Promote an approved lesson to a project skill |
 | `pai lessons supersede` | Replace an approved lesson by another approved one |
 | `pai lessons propose` | Add candidates from a transcript |
