@@ -210,9 +210,12 @@ function shortId(id){return id.length>10?id.slice(0,8):id;}
 /** Truncate text to fit w px (≈CHAR_W px/char at 11px), appending "…". */
 function fitText(text,w){var cap=Math.max(1,Math.floor(w/CHAR_W));if(text.length<=cap)return text;return text.slice(0,Math.max(1,cap-1))+"…";}
 
-/** Fold state lives in the URL hash: #open=topic:x,chain:y — survives reload. */
-function readOpen(){var h=location.hash.replace(/^#?open=/,"");if(!h||h==="none")return [];return h.split(",").filter(Boolean);}
-function writeOpen(ids){history.replaceState(null,"",location.pathname+location.search+(ids.length?"#open="+encodeURIComponent(ids.join(",")):"#open=none"));}
+/** Fold state lives in the URL hash as explicit lists: #open=a,b&closed=c,d — survives reload. */
+function readFold(){var h=location.hash.replace(/^#/,"");var o=[],c=[];
+  for(var p of h.split("&")){var kv=p.split("=");if(kv[0]==="open")o=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];else if(kv[0]==="closed")c=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];}
+  return {open:o,closed:c};}
+function writeFold(open,closed){var q="#open="+encodeURIComponent(open.join(","))+(open.length?"":"none")+"&closed="+encodeURIComponent(closed.join(","))+(closed.length?"":"none");
+  history.replaceState(null,"",location.pathname+location.search+q);}
 
 function buildLegend(){
   var el=document.getElementById("legend"),h="";
@@ -353,17 +356,21 @@ function render(data){
   renderAxis(data);
 }
 
-/** Click a gutter box or a collapsed bar/chain to toggle its fold state. */
+/** Click a gutter box or a collapsed bar/chain to toggle its fold state.
+ * One delegated listener on the svg: WKWebView re-creates nodes on every
+ * innerHTML swap, so per-node listeners are lost and clicks go dead. */
 function wireFold(){
-  var gs=svg.querySelectorAll("g[data-fold]");
-  for(var i=0;i<gs.length;i++){(function(g){
-    g.addEventListener("click",function(){
-      var id=g.getAttribute("data-fold");if(!id)return;
-      var open=readOpen();var idx=open.indexOf(id);
-      if(idx>=0)open.splice(idx,1);else open.push(id);
-      writeOpen(open);lastJsonRaw=null;load();
-    });
-  })(gs[i]);}
+  if(svg._foldWired)return;
+  svg._foldWired=true;
+  svg.addEventListener("click",function(e){
+    var g=e.target.closest?e.target.closest("[data-fold]"):null;if(!g)return;
+    var id=g.getAttribute("data-fold");if(!id)return;
+    var f=readFold();
+    if(f.open.indexOf(id)>=0){f.open.splice(f.open.indexOf(id),1);f.closed.push(id);}
+    else if(f.closed.indexOf(id)>=0){f.closed.splice(f.closed.indexOf(id),1);}
+    else{f.open.push(id);}
+    writeFold(f.open,f.closed);lastJsonRaw=null;load();
+  });
 }
 
 function wireTips(){
@@ -397,7 +404,8 @@ function todayIsThin(data,now){
 function allLaneIds(data){var out={};for(var i=0;i<data.nodes.length;i++){var n=data.nodes[i];if(n.lane)out[n.lane]=1;}return Object.keys(out);}
 
 function load(){
-  var url="/cockpit/flow.json?window="+encodeURIComponent(win)+"&open="+encodeURIComponent(readOpen().join(","));
+  var f=readFold();
+  var url="/cockpit/flow.json?window="+encodeURIComponent(win)+"&open="+encodeURIComponent(f.open.join(","))+"&closed="+encodeURIComponent(f.closed.join(","));
   fetch(url,{cache:"no-store"}).then(function(r){return r.text();}).then(function(txt){
     if(lastJson&&txt===lastJsonRaw){stamp.textContent="live · "+new Date().toLocaleTimeString();return;}
     lastJsonRaw=txt;var data=JSON.parse(txt);lastJson=data;
@@ -418,8 +426,10 @@ document.getElementById("tabs").addEventListener("click",function(e){
   setTab(win);
   load();
 });
-document.getElementById("expandAll").addEventListener("click",function(){if(!lastJson)return;writeOpen(allLaneIds(lastJson));lastJsonRaw=null;load();});
-document.getElementById("collapseAll").addEventListener("click",function(){writeOpen([]);lastJsonRaw=null;load();});
+// Expand all / Collapse all are explicit states, not toggles: the server maps
+// the value "all" to every lane and chain open (or closed), regardless of defaults.
+document.getElementById("expandAll").addEventListener("click",function(){writeFold(["all"],[]);lastJsonRaw=null;load();});
+document.getElementById("collapseAll").addEventListener("click",function(){writeFold([],["all"]);lastJsonRaw=null;load();});
 
 /** Zoom the TIME axis: multiply px-per-minute around the pointer, re-render (labels stay crisp). */
 function setZoom(m){zoomMul=Math.min(16,Math.max(0.25,m));lastJson&&render(lastJson);}
