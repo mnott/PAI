@@ -415,7 +415,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
   const open = opts.open ?? new Set<string>();
   const closed = opts.closed ?? new Set<string>();
   const isOpen = (id: string, hasRunning: boolean): boolean =>
-    allOpen || open.has(id) || (!allClosed && !closed.has(id) && hasRunning);
+    closed.has(id) ? false : open.has(id) ? true : allClosed ? false : allOpen ? true : hasRunning;
   const filters = opts.filters ?? emptyFilterState();
 
   // topics: one lane per project display name; workers without a session share "none"
