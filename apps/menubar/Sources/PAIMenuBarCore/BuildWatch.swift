@@ -37,6 +37,7 @@ public func parseBuildId(header: String?, jsonBody: Data?) -> String? {
 /// it and reports true so callers reload their live views.
 @MainActor
 public final class BuildWatcher: ObservableObject {
+    public init() {}
     /// The build id currently believed to be served (nil until first read).
     @Published public private(set) var seen: String?
     /// Bumps whenever the served build changes; web panes observe this to reload.
