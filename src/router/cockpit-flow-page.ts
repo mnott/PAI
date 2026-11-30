@@ -214,6 +214,7 @@ function fitText(text,w){var cap=Math.max(1,Math.floor(w/CHAR_W));if(text.length
 function readFold(){var h=location.hash.replace(/^#/,"");var o=[],c=[];
   for(var p of h.split("&")){var kv=p.split("=");if(kv[0]==="open")o=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];else if(kv[0]==="closed")c=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];}
   return {open:o,closed:c};}
+function rm(a,x){var i=a.indexOf(x);if(i>=0)a.splice(i,1);}
 function writeFold(open,closed){var q="#open="+encodeURIComponent(open.join(","))+(open.length?"":"none")+"&closed="+encodeURIComponent(closed.join(","))+(closed.length?"":"none");
   history.replaceState(null,"",location.pathname+location.search+q);}
 
@@ -325,12 +326,13 @@ function render(data){
     var x=n.x||GUTTER,y=n.y||0,w=n.w||MIN_W;
     var inner=Math.max(8,w-12); // text starts 10 px in, keeps ≥2 px of right margin
     var foldId=collapsed?n.id:(n.kind==="session"?n.id:"");
+    var openAttr=(foldId&&!collapsed&&n.id.slice(-7)==="/gutter")?' data-open="1"':"";
     var fullText,title2;
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);fullText=(n.label||"")+"\n"+parts.join(" · ");}
     else if(n.kind==="session"){fullText=(n.label||shortId(tail(n.id)))+"\n"+(n.sessions?n.sessions.map(shortId).join(" "):tail(n.id));}
     else{fullText=tail(n.id)+(n.label?"\n"+n.label:"")+(n.provider||n.model?"\n"+(n.provider||"")+" "+(n.model||""):"")+(n.tier?" · "+n.tier:"");title2=n.cloud?" ☁":"";}
     var hit=foldId?' style="cursor:pointer"':'';
-    out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+(foldId?' data-fold="'+esc(foldId)+'"':"")+'><title>'+esc(fullText)+'</title>'
+    out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+(foldId?' data-fold="'+esc(foldId)+'"':"")+openAttr+'><title>'+esc(fullText)+'</title>'
       +'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+NODE_H+'" rx="8" fill="'+fill+'"'+hit
       +(n.cloud?' stroke-dasharray="5 3" stroke="#e8873a"':"")+(n.merged?' stroke="#46c47a" stroke-width="2.4"':"")+'/>';
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);
@@ -366,10 +368,12 @@ function wireFold(){
   svg.addEventListener("click",function(e){
     var g=e.target.closest?e.target.closest("[data-fold]"):null;if(!g)return;
     var id=g.getAttribute("data-fold");if(!id)return;
+    id=id.replace(/\/(bar|gutter)$/,"");
     var f=readFold();
-    if(f.open.indexOf(id)>=0){f.open.splice(f.open.indexOf(id),1);f.closed.push(id);}
-    else if(f.closed.indexOf(id)>=0){f.closed.splice(f.closed.indexOf(id),1);}
-    else{f.open.push(id);}
+    var allO=f.open.indexOf("all")>=0, allC=f.closed.indexOf("all")>=0;
+    var isOpen = f.closed.indexOf(id)>=0 ? false : f.open.indexOf(id)>=0 ? true : allC ? false : allO ? true : !!g.getAttribute("data-open");
+    if(isOpen){rm(f.open,id);f.closed.push(id);}
+    else{rm(f.closed,id);f.open.push(id);}
     writeFold(f.open,f.closed);lastJsonRaw=null;load();
   });
 }
