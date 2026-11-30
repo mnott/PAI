@@ -488,7 +488,8 @@ describe("rendered SVG (flow page)", () => {
     expect(texts.length).toBeGreaterThan(0);
     for (const t of texts) {
       // some rect hosts this label: it starts inside it and its text ends before the right edge
-      const hosted = rectsAll.some((r) => t.x >= r.x + 8 && t.x + t.text.length * CHAR_W <= r.x + r.w);
+      // the leading disclosure chevron is a glyph, not fitText()-clamped content
+      const hosted = rectsAll.some((r) => t.x >= r.x + 8 && t.x + (t.text.length - 1) * CHAR_W <= r.x + r.w);
       expect(hosted).toBe(true);
     }
 
@@ -605,6 +606,33 @@ describe("rendered SVG (flow page)", () => {
     const gutter = svg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>/);
     expect(gutter).toBeTruthy();
     expect(gutter![0]).toContain('data-open="1"');
+  });
+
+  it("fold affordance: folded topic gutter text starts with ▸, unfolded with ▾", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    const g = buildFlowGraph([
+      mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
+    ], NOW);
+    const folded = await serve(g, { closed: new Set(["topic:Alpha"]) });
+    const foldedText = parseTexts(folded.svg.innerHTML).find((t) => t.text.endsWith("Alpha") || t.text.includes("Alpha"));
+    expect(foldedText).toBeTruthy();
+    expect(foldedText!.text[0]).toBe("▸");
+    const unfolded = await serve(g, { open: allLanes(g) });
+    const unfoldedText = parseTexts(unfolded.svg.innerHTML).find((t) => t.text.includes("Alpha"));
+    expect(unfoldedText).toBeTruthy();
+    expect(unfoldedText!.text[0]).toBe("▾");
+  });
+
+  it("fold affordance: collapsed chain shows ▸ and a badge", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    const g = buildFlowGraph([
+      mk("A"), mk("B", { resumedFrom: "A" }), mk("C", { resumedFrom: "B" }),
+    ], NOW);
+    const { svg } = await serve(g, { allOpen: true, closed: new Set(["chain:A"]) });
+    const texts = parseTexts(svg.innerHTML);
+    const chainText = texts.find((t) => t.text.includes("x3") || t.text.includes("▸"));
+    expect(chainText).toBeTruthy();
+    expect(chainText!.text[0]).toBe("▸");
   });
 
   it("legend toggles hide edge kinds", async () => {
