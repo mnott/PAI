@@ -221,6 +221,12 @@ function spanOf(n: FlowNode): { start: number; end: number } {
   return { start, end: Math.max(n.endedAt ?? start + LIVE_SPAN_MS, start + LIVE_SPAN_MS) };
 }
 
+/** A run is "active" while it is not in a terminal state — these stay unfolded by default. */
+const ACTIVE_STATES = new Set(["running", "queued", "asking"]);
+function isActive(n: FlowNode): boolean {
+  return ACTIVE_STATES.has(n.state);
+}
+
 /**
  * Timeline layout with folding. Topics (project display names, sessions of the
  * same project merged) stack top-down; each topic owns a vertical band: its
@@ -232,7 +238,8 @@ function spanOf(n: FlowNode): { start: number; end: number } {
  */
 export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?: Set<string> } = {}): FlowLayout {
   const pxPerMs = opts.pxPerMs ?? DEFAULT_PX_PER_MS;
-  const unfolded = opts.unfolded ?? new Set<string>();
+  // explicit toggles win; otherwise a topic/chain is open when it holds a running run
+  const toggled = opts.unfolded ?? new Set<string>();
 
   let t0 = Infinity;
   for (const n of graph.nodes) if (n.startedAt < t0) t0 = n.startedAt;
@@ -297,6 +304,16 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
   const children = new Map<string, string[]>();
   for (const e of graph.edges) if (e.kind === "parent") children.set(e.from, [...(children.get(e.from) ?? []), e.to]);
 
+  // default-open: a topic or chain whose members include a running/queued run
+  const autoOpenTopic = new Map<string, boolean>();
+  for (const laneId of lanes) {
+    autoOpenTopic.set(laneId, graph.nodes.some((n) => topicOf(n, sessionTopics) === laneId && isActive(n)));
+  }
+  const autoOpenChain = new Map<string, boolean>();
+  for (const g of groups) {
+    autoOpenChain.set(g[0]!, g.some((id) => isActive(graph.nodes.find((x) => x.id === id)!)));
+  }
+
   const laid: FlowLayoutNode[] = [];
   let cursor = 0;
   for (const laneId of lanes) {
@@ -304,8 +321,8 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
     const workers = members.filter((n) => n.kind === "worker");
     const sessions = members.filter((n) => n.kind === "session").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
 
-    // the topic is collapsed unless explicitly unfolded
-    const topicOpen = unfolded.has(laneId);
+    // the topic is collapsed unless explicitly unfolded; anything running stays open
+    const topicOpen = toggled.has(laneId) || autoOpenTopic.get(laneId) === true;
 
     if (!topicOpen) {
       // ONE row: summary bar spanning the topic's active time, counts per state
@@ -338,8 +355,8 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
     const placed: FlowLayoutNode[] = [];
     for (const w of workers.sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1))) {
       const group = groupOf.get(w.id);
-      // a chain folds unless its head (or the group id) is unfolded
-      const chainOpen = !group || group.length === 1 || unfolded.has(group[0]!) || unfolded.has(`${laneId}/chain:${group[0]}`);
+      // a chain folds unless its head (or the group id) is unfolded; running chains stay open
+      const chainOpen = !group || group.length === 1 || toggled.has(group[0]!) || toggled.has(`${laneId}/chain:${group[0]}`) || autoOpenChain.get(group[0]!) === true;
       if (!chainOpen) {
         // skip: this worker is rendered as part of its collapsed chain head below
         continue;
@@ -361,10 +378,17 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
       occupied[r].push({ start, end });
       localRows = Math.max(localRows, r + 1);
       const head = graph.nodes.find((x) => x.id === w.id)!;
-      const folded = group && group.length > 1 ? group[group.length - 1]! : undefined;
-      const finalState = folded ? graph.nodes.find((x) => x.id === folded)!.state : head.state;
+      // final state: the member that ended last (chronological), not insertion order
+      let finalNode = head, finalEnd = spanOf(head).end;
+      if (group && group.length > 1) {
+        for (const m of group) {
+          const ms = graph.nodes.find((x) => x.id === m)!;
+          const sp = spanOf(ms);
+          if (sp.end >= finalEnd) { finalNode = ms; finalEnd = sp.end; }
+        }
+      }
       placed.push({
-        ...head, id: `${laneId}/chain:${w.id}`, state: finalState, startedAt: start,
+        ...head, id: `${laneId}/chain:${w.id}`, state: finalNode.state, startedAt: start,
         x: GUTTER + PAD + Math.max(0, start - t0) * pxPerMs, y: (cursor + 1 + r) * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs),
         lane: laneId, row: cursor + 1 + r, spanEnd: end, topic: laneId.slice("topic:".length),
         collapsed: !!group && group.length > 1, chainLen: group?.length, memberIds: ids,

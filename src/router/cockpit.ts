@@ -1829,7 +1829,9 @@ export function handleCockpit(
       // renders exactly what layoutFlow computed, and the overlap guarantee
       // holds on the coordinates actually drawn
       const graph = buildFlowGraph(kept, now);
-      const lay = layoutFlow(graph);
+      // client-side fold state arrives as a comma-separated list of open ids (?open=)
+      const open = (url.searchParams.get("open") ?? "").split(",").filter(Boolean);
+      const lay = layoutFlow(graph, { unfolded: new Set(open) });
       send(200, "application/json", JSON.stringify({ nodes: lay.nodes, edges: graph.edges, t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, gutter: lay.gutter, ticks: lay.ticks, width: lay.width, height: lay.height, generatedAt: now }));
     } catch (e) {
       send(500, "application/json", JSON.stringify({ error: (e as Error).message }));

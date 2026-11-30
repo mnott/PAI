@@ -137,9 +137,14 @@ describe("layoutFlow", () => {
     expect(lay.nodes).toHaveLength(2);
   });
 
+  /** All lane ids present in a graph (topic lanes + the sessionless "none"). */
+  function allLanes(g: FlowGraph): Set<string> {
+    return new Set(layoutFlow(g).nodes.map((n) => n.lane));
+  }
+
   it("x position derives from start time on the axis", () => {
     const g = buildFlowGraph([mk("early", { started: "2026-11-29 08:00:00" }), mk("late", { started: "2026-11-29 14:00:00" })], NOW);
-    const lay = layoutFlow(g);
+    const lay = layoutFlow(g, { unfolded: allLanes(g) });
     const e = lay.nodes.find((n) => n.id === "early")!;
     const l = lay.nodes.find((n) => n.id === "late")!;
     expect(l.x).toBeGreaterThan(e.x);
@@ -357,7 +362,7 @@ describe("rendered SVG (flow page)", () => {
     const els: Record<string, ShimEl> = {};
     for (const id of ["wrap", "svg", "tip", "stamp", "legend", "tabs"]) els[id] = mkEl(id);
     const fetchCalls: string[] = [];
-    const fn = new Function("document", "fetch", "setInterval", pageScript());
+    const fn = new Function("document", "fetch", "setInterval", "window", "location", "history", pageScript());
     fn(
       { getElementById: (id: string) => els[id] ?? mkEl(id), querySelector: () => null, querySelectorAll: () => [] },
       (url: string) => {
@@ -365,6 +370,9 @@ describe("rendered SVG (flow page)", () => {
         return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ nodes, edges, ...layout })) });
       },
       () => {},
+      { addEventListener() {}, innerWidth: 1200 },
+      { hash: "", pathname: "/cockpit/flow", search: "" },
+      { replaceState() {} },
     );
     await new Promise((r) => setTimeout(r, 50)); // settle the promise chain the script started
     return { svg: els.svg!, legend: els.legend!, fetchCalls };
