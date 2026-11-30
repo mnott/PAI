@@ -34,6 +34,7 @@ import { renderUsage, usageJson, parseWhen, workerUsage } from "../../workers/us
 import { aggregateInstances, formatInstanceStats, type RunAttribution } from "../../workers/instance-stats.js";
 import { readLiveInstances } from "../../workers/local-instances.js";
 import { instanceLabels } from "../../workers/served-instances.js";
+import { readRuntimeCommands } from "../../workers/model-runtimes.js";
 import { workerFreezeCommand, workerThawCommand } from "./freeze.js";
 import { setWorkerPaused } from "../../workers/engine-control.js";
 import { resumeWorker } from "../../workers/preempt.js";
@@ -685,7 +686,7 @@ const statsCommand: CommandDef = {
         live: s.state === "running" || s.state === "queued",
         instanceCounts: s.instanceCounts,
       }));
-      const labels = instanceLabels(readLiveInstances(dir), dir, readWorkersCached().providers);
+      const labels = instanceLabels(readLiveInstances(dir), dir, readWorkersCached().providers, readRuntimeCommands());
       const durMsOf = (s: WorkerStatus): number | null => {
         if (typeof s.secs === "number") return s.secs * 1000;
         const at = new Date(s.started.includes("T") ? s.started : s.started.replace(" ", "T"));
