@@ -393,6 +393,8 @@ export interface EndedRun {
   rc?: number | null;
   state?: string;
   endReason?: string;
+  /** Validation errors of an invalid AG2 report (reportValid false). */
+  reportErrors?: string[];
 }
 
 /**
@@ -425,6 +427,42 @@ export function fallThroughReason(
   if (report?.result === "-" || report?.result === "!") return `r=${report.result}`;
   if (!report && status.state === "failed") return "no report";
   return null;
+}
+
+/**
+ * A local-first run's bad-report outcome never falls through to the cloud: the
+ * worker mode is `local` (workers.yaml `mode:`) or the run was started with
+ * --local. Those outcomes get one local report-fix nudge instead (see
+ * REPORT_FIX_NUDGE_TEXT in run/report-nudge.ts); the run then ends failed
+ * carrying the validation message, for the owning session to decide.
+ * Time-limit and loop-guard handoffs keep their existing rules (out of scope).
+ */
+export function localFirstReportGuard(mode: string | undefined | null, localFlag: boolean | undefined): boolean {
+  return mode === "local" || localFlag === true;
+}
+
+/**
+ * The cloud fall-through reason for a run whose report is invalid or missing,
+ * guarded by the local-first rule: in a local-first run an "invalid report" or
+ * "no report" outcome never names the cloud (null), everything else keeps the
+ * existing rules. Pure: takes what `pai worker mode` reports and the --local flag.
+ */
+export function fallThroughReasonGuarded(
+  route: RouteInfo | undefined,
+  status: EndedRun,
+  report: { result?: string } | null,
+  label?: string,
+  ranLocal?: boolean,
+  localFirst = false
+): string | null {
+  const why = fallThroughReason(route, status, report, label, ranLocal);
+  if (localFirst && (why === "invalid report" || why === "no report")) return null;
+  return why;
+}
+
+/** The validation message an invalid report ends the run with: what the session reads. */
+export function reportInvalidMessage(status: Pick<EndedRun, "reportErrors">): string {
+  return `invalid report: ${status.reportErrors?.join("; ") || "report failed its checks"}`;
 }
 
 /**
