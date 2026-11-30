@@ -1976,6 +1976,19 @@ export interface PaneSeam {
   verify?: typeof verifyPane;
   hostSelected?: (hostUid: string) => Promise<boolean>;
   daemon?: () => boolean;
+  /** Is the process listing (ps) denied to this process (Seatbelt sandbox)? Default: probe `ps` for EPERM. */
+  listingDenied?: () => boolean | Promise<boolean>;
+}
+
+/** True when `ps` is refused by the OS ("Operation not permitted"), as inside the worker sandbox. */
+export function processListingDenied(): boolean {
+  try {
+    execFileSync("/bin/ps", ["-o", "pid=", "-p", String(process.pid)], { stdio: ["ignore", "pipe", "pipe"], timeout: 5000 });
+    return false;
+  } catch (e) {
+    const x = e as { code?: string; stderr?: Buffer | string; message?: string };
+    return x.code === "EPERM" || x.code === "EACCES" || /not permitted/i.test(`${x.stderr ?? ""} ${x.message ?? ""}`);
+  }
 }
 
 /**
@@ -2003,7 +2016,16 @@ export async function openVerifiedPane(
     return "tmux pane";
   }
   const envUid = itermUuid(env.ITERM_SESSION_ID ?? "");
-  const hostUid = itermUuid(term);
+  let hostUid = itermUuid(term);
+  let trustedEnv = false;
+  if (envUid && !hostUid && (await (seam.listingDenied ?? processListingDenied)())) {
+    // inside the Seatbelt sandbox /bin/ps is denied, so the tty lookup that yields the host is empty — that
+    // says nothing about the session being gone. Trust the session ITERM_SESSION_ID names; if the pane still
+    // cannot open there the run goes paneless (below), never failed.
+    hostUid = envUid;
+    term = env.ITERM_SESSION_ID ?? "";
+    trustedEnv = true;
+  }
   if (!envUid && !hostUid) {
     const daemon = (seam.daemon ?? (() => underBackgroundDaemon()))();
     const refusal = `neither TMUX nor ITERM_SESSION_ID is set: this process does not run in a terminal pane the operator sees${daemon ? " (runs under the Claude background daemon; no attached terminal found)" : ""}`;
@@ -2017,8 +2039,17 @@ export async function openVerifiedPane(
   }
   // Every pane is a split of the host's own tab: never a window, never another tab. A host tab that is not
   // the selected one still gets its split (the operator finds it there); only the visibility proof is skipped.
-  const hostShown = await (seam.hostSelected ?? hostTabSelected)(hostUid);
-  let r = await split(logDir, config, wid, term, env, seam.command);
+  let hostShown: boolean;
+  let r: Awaited<ReturnType<typeof openPaneForWorker>>;
+  try {
+    hostShown = await (seam.hostSelected ?? hostTabSelected)(hostUid);
+    r = await split(logDir, config, wid, term, env, seam.command);
+  } catch (e) {
+    if (!trustedEnv) throw e;
+    const why = (e as Error).message?.split("\n")[0] ?? String(e);
+    process.stderr.write(`[pai worker] pane: process listing denied (sandbox) and ITERM_SESSION_ID ${envUid} could not open a pane; running without a pane\n`);
+    throw new PaneUnverifiedError(`host from ITERM_SESSION_ID (listing denied): ${why}`);
+  }
   if (!r.session) {
     // "already open" for a new id: an earlier, timed-out attempt's pane (osascript timed out after iTerm opened it).
     // Close it and go paneless: a pane problem never refuses a start.
