@@ -160,21 +160,22 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
       fullText = tail(id) + (n.label ? "\n" + n.label : "") + (n.provider || n.model ? "\n" + (n.provider ?? "") + " " + (n.model ?? "") : "") + (n.tier ? " · " + n.tier : "");
     }
 
+    const chev = collapsed || kind === "session" ? (collapsed ? "▸" : "▾") : "";
     out += `<g class="${cls}${extra}" data-id="${escXml(id)}" data-fold="${collapsed || kind === "session" ? escXml(id) : ""}"><title>${escXml(fullText)}</title>`
       + `<rect x="${x}" y="${y}" width="${w}" height="${NODE_H}" rx="8" fill="${fill}"`
       + (n.cloud ? ' stroke-dasharray="5 3" stroke="#e8873a"' : "") + (n.merged ? ' stroke="#46c47a" stroke-width="2.4"' : "") + "/>";
 
     if (collapsed && n.counts) {
       const parts = Object.entries(n.counts as Record<string, number>).map(([k, v]) => `${v} ${k}`).join(" · ");
-      out += `<text x="${x + 10}" y="${y + 16}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
+      out += `<text x="${x + 10}" y="${y + 16}">${escXml(chev)}${escXml(fitText(String(n.label ?? ""), inner))}</text>`
         + `<text x="${x + 10}" y="${y + 30}" fill="#c9d2e0">${escXml(fitText(parts, inner))}</text>`;
     } else if (collapsed) {
-      out += `<text x="${x + 10}" y="${y + 16}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`;
+      out += `<text x="${x + 10}" y="${y + 16}">${escXml(chev)}${escXml(fitText(String(n.label ?? ""), inner))}</text>`;
       const badge = n.chainLen ? `x${n.chainLen}` : n.l2Count ? `+${n.l2Count} L2` : "";
       if (badge) out += `<text x="${x + w - 30}" y="${y + 16}" fill="#c9d2e0" font-size="10">${escXml(badge)}</text>`;
     } else if (kind === "session") {
       const subs = n.sessions ? (n.sessions as string[]).map((s) => s.slice(0, 8)).join(" ") : "";
-      out += `<text x="${x + 10}" y="${y + 16}">${escXml(fitText(String(n.label ?? tail(id)), inner))}</text>`
+      out += `<text x="${x + 10}" y="${y + 16}">${escXml(chev)}${escXml(fitText(String(n.label ?? tail(id)), inner))}</text>`
         + `<text x="${x + 10}" y="${y + 30}" fill="#8b93a7">${escXml(fitText(subs || tail(id), inner))}</text>`;
     } else {
       out += `<text x="${x + 10}" y="${y + 16}">${escXml(fitText(tail(id), inner))}</text>`
@@ -331,25 +332,32 @@ function render(data){
     var x=n.x||GUTTER,y=n.y||0,w=n.w||MIN_W;
     var inner=Math.max(8,w-12); // text starts 10 px in, keeps ≥2 px of right margin
     var foldId=collapsed?n.id:(n.kind==="session"?n.id:"");
+    // a collapsed chain toggles under its canonical key chain:<head> — the same key
+    // layoutFlow checks, so a click actually opens the chain
+    if(collapsed&&n.chainLen){var p=String(n.id).split(":");if(p.length>1)foldId="chain:"+p[p.length-1];}
     var openAttr=(foldId&&!collapsed&&n.id.slice(-7)==="/gutter"&&!foldedTopics[String(n.id).slice(0,-7)])?' data-open="1"':"";
     var fullText,title2;
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);fullText=(n.label||"")+"\n"+parts.join(" · ");}
     else if(n.kind==="session"){fullText=(n.label||shortId(tail(n.id)))+"\n"+(n.sessions?n.sessions.map(shortId).join(" "):tail(n.id));}
     else{fullText=tail(n.id)+(n.label?"\n"+n.label:"")+(n.provider||n.model?"\n"+(n.provider||"")+" "+(n.model||""):"")+(n.tier?" · "+n.tier:"");title2=n.cloud?" ☁":"";}
     var hit=foldId?' style="cursor:pointer"':'';
-    out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+(foldId?' data-fold="'+esc(foldId)+'"':"")+openAttr+'><title>'+esc(fullText)+'</title>'
+    // disclosure chevron at the left edge of every foldable item: ▸ folded, ▾ unfolded
+    var chev=foldId?(collapsed?"▸":"▾"):"";
+    // the full text goes in data-tip, consumed by the custom #tip div; a native <title>
+    // would stack a second browser tooltip on top of it
+    out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+(foldId?' data-fold="'+esc(foldId)+'"':"")+openAttr+' data-tip="'+esc(fullText)+'"'
       +'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+NODE_H+'" rx="8" fill="'+fill+'"'+hit
       +(n.cloud?' stroke-dasharray="5 3" stroke="#e8873a"':"")+(n.merged?' stroke="#46c47a" stroke-width="2.4"':"")+'/>';
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);
-      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(fitText(n.label||"",inner))+'</text>'
+      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(chev)+esc(fitText(n.label||"",inner))+'</text>'
         +'<text x="'+(x+10)+'" y="'+(y+30)+'" fill="#c9d2e0">'+esc(fitText(parts.join(" · "),inner))+'</text>';
     }else if(collapsed){
-      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(fitText(n.label||"",inner))+'</text>';
+      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(chev)+esc(fitText(n.label||"",inner))+'</text>';
       var badge=n.chainLen?"x"+n.chainLen:(n.l2Count?"+"+n.l2Count+" L2":"");
       if(badge)out+='<text x="'+(x+w-30)+'" y="'+(y+16)+'" fill="#c9d2e0" font-size="10">'+esc(badge)+'</text>';
     }else if(n.kind==="session"){
       var subs=n.sessions?n.sessions.map(shortId).join(" "):tail(n.id);
-      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(fitText(n.label||shortId(tail(n.id)),inner))+'</text>'
+      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(chev)+esc(fitText(n.label||shortId(tail(n.id)),inner))+'</text>'
         +'<text x="'+(x+10)+'" y="'+(y+30)+'" fill="#8b93a7">'+esc(fitText(subs,inner))+'</text>';
     }else{
       out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(fitText(tail(n.id),inner))+'</text>'

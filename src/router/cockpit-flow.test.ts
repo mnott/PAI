@@ -351,6 +351,21 @@ describe("layoutFlow", () => {
     expect(closedAll.nodes.filter((n) => n.kind === "worker")).toHaveLength(0);
   });
 
+  it("open=all opens every chain: 3-member chain renders 3 nodes, 0 collapsed; all folded renders 1 collapsed node", () => {
+    const g = buildFlowGraph([mk("A"), mk("B", { resumedFrom: "A" }), mk("C", { resumedFrom: "B" })], NOW);
+    const openAll = layoutFlow(g, { allOpen: true });
+    const chainNodes = openAll.nodes.filter((n) => n.kind === "worker");
+    expect(chainNodes).toHaveLength(3);
+    expect(chainNodes.filter((n) => n.collapsed)).toHaveLength(0);
+    expect(chainNodes.map((n) => n.id).sort()).toEqual(["none/chain:A", "none/chain:B", "none/chain:C"]);
+    // topic open but the chain folded: exactly one collapsed node spanning the chain
+    const chainFolded = layoutFlow(g, { allOpen: true, closed: new Set(["chain:A"]) });
+    const workers = chainFolded.nodes.filter((n) => n.kind === "worker");
+    expect(workers).toHaveLength(1);
+    expect(workers[0]!.collapsed).toBe(true);
+    expect(workers[0]!.chainLen).toBe(3);
+  });
+
   it("a running lane stays open by default; an explicit closed list folds it anyway", () => {
     const g = buildFlowGraph([
       mk("live1", { state: "running", started: "2026-11-29 10:00:00", session: { id: "sA", name: "Alpha" } }),
@@ -473,12 +488,14 @@ describe("rendered SVG (flow page)", () => {
     expect(texts.length).toBeGreaterThan(0);
     for (const t of texts) {
       // some rect hosts this label: it starts inside it and its text ends before the right edge
-      const hosted = rectsAll.some((r) => t.x >= r.x + 8 && t.x + t.text.length * CHAR_W <= r.x + r.w);
+      // the leading disclosure chevron is a glyph, not fitText()-clamped content
+      const hosted = rectsAll.some((r) => t.x >= r.x + 8 && t.x + (t.text.length - 1) * CHAR_W <= r.x + r.w);
       expect(hosted).toBe(true);
     }
 
-    // full text is available as a tooltip
-    expect(markup).toContain("<title>");
+    // full text is available as a data-tip (the custom #tip tooltip), not a native <title>
+    expect(markup).not.toContain("<title>");
+    expect(markup).toContain("data-tip=");
     expect(markup).toContain("Archiware migration orchestrator pipeline with a very long name indeed");
   });
 
@@ -589,6 +606,33 @@ describe("rendered SVG (flow page)", () => {
     const gutter = svg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>/);
     expect(gutter).toBeTruthy();
     expect(gutter![0]).toContain('data-open="1"');
+  });
+
+  it("fold affordance: folded topic gutter text starts with ▸, unfolded with ▾", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    const g = buildFlowGraph([
+      mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
+    ], NOW);
+    const folded = await serve(g, { closed: new Set(["topic:Alpha"]) });
+    const foldedText = parseTexts(folded.svg.innerHTML).find((t) => t.text.endsWith("Alpha") || t.text.includes("Alpha"));
+    expect(foldedText).toBeTruthy();
+    expect(foldedText!.text[0]).toBe("▸");
+    const unfolded = await serve(g, { open: allLanes(g) });
+    const unfoldedText = parseTexts(unfolded.svg.innerHTML).find((t) => t.text.includes("Alpha"));
+    expect(unfoldedText).toBeTruthy();
+    expect(unfoldedText!.text[0]).toBe("▾");
+  });
+
+  it("fold affordance: collapsed chain shows ▸ and a badge", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    const g = buildFlowGraph([
+      mk("A"), mk("B", { resumedFrom: "A" }), mk("C", { resumedFrom: "B" }),
+    ], NOW);
+    const { svg } = await serve(g, { allOpen: true, closed: new Set(["chain:A"]) });
+    const texts = parseTexts(svg.innerHTML);
+    const chainText = texts.find((t) => t.text.includes("x3") || t.text.includes("▸"));
+    expect(chainText).toBeTruthy();
+    expect(chainText!.text[0]).toBe("▸");
   });
 
   it("legend toggles hide edge kinds", async () => {

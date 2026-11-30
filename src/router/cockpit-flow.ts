@@ -432,6 +432,32 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
   const queryActive = !!filters.query;
   const filterActive = !!(filters.states.size || filters.routes.size || filters.classes.size || filters.topics.size || filters.hosts.size);
 
+  // chain groups: maximal runs of continuation / fallthrough / handoff edges;
+  // a group folds into one node spanning first start → last end unless unfolded.
+  const adj = new Map<string, string[]>();
+  for (const e of graph.edges) {
+    if (e.kind === "parent") continue; // parent links stay visible when the topic is open
+    adj.set(e.from, [...(adj.get(e.from) ?? []), e.to]);
+    adj.set(e.to, [...(adj.get(e.to) ?? []), e.from]);
+  }
+  const groups: string[][] = [];
+  const assigned = new Set<string>();
+  for (const n of graph.nodes) {
+    if (n.kind !== "worker" || assigned.has(n.id)) continue;
+    const stack = [n.id];
+    const comp: string[] = [];
+    while (stack.length) {
+      const cur = stack.pop()!;
+      if (assigned.has(cur)) continue;
+      assigned.add(cur);
+      comp.push(cur);
+      for (const nb of adj.get(cur) ?? []) if (!assigned.has(nb)) stack.push(nb);
+    }
+    groups.push(comp);
+  }
+  const groupOf = new Map<string, string[]>();
+  for (const g of groups) for (const id of g) groupOf.set(id, g);
+
   // a lane auto-unfolds when the query hits one of its members (folded bars hide them)
   const searchOpen = new Set<string>();
   if (queryActive) {
@@ -439,8 +465,12 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       if (!matching.has(n.id)) continue;
       const lane = topicOf(n, sessionTopics);
       searchOpen.add(lane);
-      // chains inside an unfolded lane also need to open so the match is visible
-      if (n.kind === "worker") searchOpen.add(`chain:${n.id}`);
+      // chains inside an unfolded lane also need to open so the match is visible;
+      // the fold key is the canonical `chain:<head>` form
+      if (n.kind === "worker") {
+        const g = groupOf.get(n.id);
+        if (g && g.length > 1) searchOpen.add(`chain:${g[0]}`);
+      }
     }
   }
 
@@ -473,32 +503,6 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
     const sb = graph.nodes.filter((n) => topicOf(n, sessionTopics) === b).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
     return sa - sb || (a < b ? -1 : 1);
   });
-
-  // chain groups: maximal runs of continuation / fallthrough / handoff edges;
-  // a group folds into one node spanning first start → last end unless unfolded.
-  const adj = new Map<string, string[]>();
-  for (const e of graph.edges) {
-    if (e.kind === "parent") continue; // parent links stay visible when the topic is open
-    adj.set(e.from, [...(adj.get(e.from) ?? []), e.to]);
-    adj.set(e.to, [...(adj.get(e.to) ?? []), e.from]);
-  }
-  const groups: string[][] = [];
-  const assigned = new Set<string>();
-  for (const n of graph.nodes) {
-    if (n.kind !== "worker" || assigned.has(n.id)) continue;
-    const stack = [n.id];
-    const comp: string[] = [];
-    while (stack.length) {
-      const cur = stack.pop()!;
-      if (assigned.has(cur)) continue;
-      assigned.add(cur);
-      comp.push(cur);
-      for (const nb of adj.get(cur) ?? []) if (!assigned.has(nb)) stack.push(nb);
-    }
-    groups.push(comp);
-  }
-  const groupOf = new Map<string, string[]>();
-  for (const g of groups) for (const id of g) groupOf.set(id, g);
 
   // direct children (parent edges) of each node — L2 badges for collapsed chains
   const children = new Map<string, string[]>();
@@ -562,15 +566,17 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       // filter chips hide non-matching workers and the rows re-pack around them
       if (filterActive && !matching.has(w.id)) continue;
       const group = groupOf.get(w.id);
-      // a chain folds unless its head (or the group id) is unfolded; running chains stay open
-      // a search match inside a chain also opens it (searchOpen carries every member id)
-      const chainOpen = !group || group.length === 1 || isOpen(group[0]!, autoOpenChain.get(group[0]!) === true) || searchOpen.has(w.id);
+      // canonical fold key for a chain is `chain:<head>`; open=all opens every chain,
+      // closed=all folds them; a click on a collapsed chain stores that same key.
+      // A search match inside a chain also opens it (searchOpen carries member ids).
+      const chainId = group && group.length > 1 ? `chain:${group[0]}` : "";
+      const chainOpen = !group || group.length === 1 || isOpen(chainId, autoOpenChain.get(group[0]!) === true) || searchOpen.has(w.id);
       if (!chainOpen) {
-        // skip: this worker is rendered as part of its collapsed chain head below
-        continue;
+        // folded: only the head renders as one aggregated node; other members are hidden
+        if (w.id !== group[0]) continue;
       }
       let start = w.startedAt, end = spanOf(w).end, ids = [w.id];
-      if (group && group.length > 1) {
+      if (!chainOpen && group && group.length > 1) {
         // collapsed chain: one node spanning first start → last end, final state
         for (const m of group) {
           const ms = graph.nodes.find((x) => x.id === m)!;
@@ -592,7 +598,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       }
       // final state: the member that ended last (chronological), not insertion order
       let finalNode = head, finalEnd = spanOf(head).end;
-      if (group && group.length > 1) {
+      if (!chainOpen && group && group.length > 1) {
         for (const m of group) {
           const ms = graph.nodes.find((x) => x.id === m)!;
           const sp = spanOf(ms);
@@ -603,7 +609,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
         ...head, match: queryActive && matching.has(w.id), id: `${laneId}/chain:${w.id}`, state: finalNode.state, startedAt: start,
         x: GUTTER + PAD + Math.max(0, start - t0) * pxPerMs, y: (cursor + 1 + r) * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs),
         lane: laneId, row: cursor + 1 + r, spanEnd: end, topic: laneId.slice("topic:".length),
-        collapsed: !!group && group.length > 1, chainLen: group?.length, memberIds: ids,
+        collapsed: !chainOpen && !!group && group.length > 1, chainLen: !chainOpen ? group?.length : undefined, memberIds: ids,
         l2Count: children.get(w.id)?.filter((c) => !group?.includes(c)).length || undefined,
       });
     }
