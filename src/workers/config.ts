@@ -711,6 +711,8 @@ export interface WorkersConfig {
   benchTreesDir: string;
   /** Continuations of a run whose final text is an unparsed tool call (workers.unparsedCallContinuations; 0 disables). */
   unparsedCallContinuations: number;
+  /** Automatic continues of a run that ended narrating with no R report (workers.noReportContinues; default 5). */
+  noReportContinues: number;
   /** Runs strip browser tools unless --browser is passed (workers.noBrowserByDefault). */
   noBrowserByDefault: boolean;
   /** Hourly gc archives finished workers' worktrees older than this many hours (workers.gcOlderThanHours). */
@@ -864,6 +866,7 @@ export function defaultWorkersConfig(): WorkersConfig {
     loopGuard: { echoLines: num(loopGuard.echoLines, 40), echoChars: num(loopGuard.echoChars, 3000), echoRunnerLines: num(loopGuard.echoRunnerLines, 40) },
     failLedger: { enabled: bool(failLedger.enabled, false), maxEntries: num(failLedger.maxEntries, 5) },
     unparsedCallContinuations: num(w.unparsedCallContinuations, 1),
+    noReportContinues: num(w.noReportContinues, 5),
     noBrowserByDefault: bool(w.noBrowserByDefault, false),
     gcOlderThanHours: num(w.gcOlderThanHours, 6),
     archiveAfterDays: num(w.archiveAfterDays, 14),
@@ -1791,6 +1794,9 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
   if (w.unparsedCallContinuations !== undefined && (typeof w.unparsedCallContinuations !== "number" || !Number.isInteger(w.unparsedCallContinuations) || w.unparsedCallContinuations < 0)) {
     bad(".unparsedCallContinuations", "must be a non-negative integer");
   }
+  if (w.noReportContinues !== undefined && (typeof w.noReportContinues !== "number" || !Number.isInteger(w.noReportContinues) || w.noReportContinues < 0)) {
+    bad(".noReportContinues", "must be a non-negative integer");
+  }
   if (w.noBrowserByDefault !== undefined && typeof w.noBrowserByDefault !== "boolean") {
     bad(".noBrowserByDefault", "must be true or false");
   }
@@ -1891,6 +1897,7 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     failLedger,
     benchTreesDir: (w.benchTreesDir as string | undefined) ?? d.benchTreesDir,
     unparsedCallContinuations: (w.unparsedCallContinuations as number | undefined) ?? d.unparsedCallContinuations,
+    noReportContinues: (w.noReportContinues as number | undefined) ?? d.noReportContinues,
     noBrowserByDefault,
     gcOlderThanHours,
     archiveAfterDays,
@@ -2119,6 +2126,7 @@ export function writeWorkersSection(
         failLedger: workers.failLedger,
         benchTreesDir: workers.benchTreesDir,
         unparsedCallContinuations: workers.unparsedCallContinuations,
+        noReportContinues: workers.noReportContinues,
         tiers: workers.tiers,
         noBrowserByDefault: workers.noBrowserByDefault,
         gcOlderThanHours: workers.gcOlderThanHours,

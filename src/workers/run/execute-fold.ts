@@ -85,9 +85,11 @@ import {
   adoptInitModel,
   shouldRetryReport,
   isEmptyResponse,
+  endsWithoutReport,
   runSucceeded,
   initContextWindow,
 } from "./stream.js";
+import { NO_REPORT_NUDGE_TEXT } from "./report-nudge.js";
 import { backgroundArgv } from "../priority.js";
 import { spawnOwned, preEventFailure, announcePane } from "./pane-handles.js";
 import {
@@ -742,8 +744,31 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
       await continueSession(d.message);
     }
   }
+  // A narration-only ending (last message: no tool_use, no R report) is a harness defect, not a finished
+  // run (seen 3x on 2026-11-29/30 with signal-2): continue the SAME session with a short nudge, up to
+  // workers.noReportContinues times. A report appearing ends it; the cap ends it failed "no report after N continues".
+  let noReportContinues = 0;
+  if (headless && status.claudeSession && resultEvent && !unparsedName) {
+    const hasTools = grantedTools.some((t) => /^(Read|Write|Edit|Bash|Glob|Grep|NotebookEdit)$/.test(t));
+    const cap = config.noReportContinues;
+    while (hasTools && endsWithoutReport(resultEvent.result, status.tools) && noReportContinues < cap) {
+      noReportContinues += 1;
+      status.noReportContinues = noReportContinues;
+      saveStatus(logDir, status);
+      appendLedger(ledger, "WORKER-CONTINUED", { id: wid, reason: `no report after narration (continue ${noReportContinues}/${cap})` });
+      status.last = `continued: no R report (narration-only ending) ${noReportContinues}/${cap}`;
+      saveStatus(logDir, status);
+      await continueSession(NO_REPORT_NUDGE_TEXT);
+    }
+  }
+  const noReportCap = headless && noReportContinues > 0 && endsWithoutReport(resultEvent?.result, status.tools) && noReportContinues >= config.noReportContinues;
+  if (noReportCap) {
+    status.last = `no report after ${noReportContinues} continues`;
+    saveStatus(logDir, status);
+    appendLedger(ledger, "WORKER-NO-REPORT", { id: wid, reason: `no report after ${noReportContinues} continues (workers.noReportContinues)`, continues: noReportContinues });
+  }
   const empty = headless && rc === 0 && resultEvent !== null && isEmptyResponse(resultEvent.result, status.tools);
-  const ok = !empty && runSucceeded(headless, rc, resultEvent);
+  const ok = !empty && !noReportCap && runSucceeded(headless, rc, resultEvent);
   if (resultEvent) status.last = shortText(resultEvent.result ?? "", 90);
   else if (headless) status.last = preEventFailure(rc, status.turns, state.stderrTail, logDir, wid) ?? status.last;
   if (state.resultReport?.notes) status.last = shortText(state.resultReport.notes, 90);

@@ -202,6 +202,8 @@ export interface WorkerStatus {
   contractAddendum?: { path: string; sha: string };
   /** Whether an invalid AG2 final message triggered the one bounded re-ask (see run.ts). */
   reportRetried?: boolean;
+  /** Automatic continues issued because the run ended narrating with no R report (see run/execute-fold.ts); capped by workers.noReportContinues. */
+  noReportContinues?: number;
   /**
    * Consecutive failed tool executions in this run, maintained by the runner's
    * stream loop (0 after any success). Absent on old status files — every

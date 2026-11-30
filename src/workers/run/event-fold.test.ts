@@ -6,7 +6,8 @@ import { loopStopResult, foldContinuationResult } from "./finalise.js";
 import type { StreamEvent } from "./types.js";
 import { createResultFold, finalResultEvent, type StreamEventLike } from "./event-fold.js";
 import { preEventFailure } from "./pane-handles.js";
-import { bashResultFailed, isBrainstormCommand, toolResultFailed } from "./stream.js";
+import { bashResultFailed, isBrainstormCommand, toolResultFailed, endsWithoutReport } from "./stream.js";
+import { NO_REPORT_NUDGE_TEXT } from "./report-nudge.js";
 import { createToolFold } from "./tool-fold.js";
 
 // The resumed worker's stream (20261119-045451-23508): the replayed task notification and its num_turns-0 result
@@ -165,6 +166,35 @@ describe("foldContinuationResult", () => {
     expect(base.usage?.input_tokens).toBe(8);
     expect((base as Record<string, unknown>).total_cost_usd).toBeCloseTo(0.53);
     expect(base.result).toBe("All 40 files written");
+  });
+});
+
+// 2026-11-29/30, three times on signal-2: a worker ended its turn with a narration line
+// ("Now I have the live shapes. Let me write the core proxy module."), no tool_use and no R
+// report; the run recorded "done rc=0" and the work was only salvaged. Detection (this) plus
+// the capped continue loop in execute-fold.ts fix it: narration -> continue, report -> done,
+// cap reached -> failed "no report after N continues".
+describe("narration-only ending detection", () => {
+  const NARRATION = "Now I have the live shapes. Let me write the core proxy module.";
+  const REPORT = "R\ni=task\nr=+\nG=+\nc=none\nt=Probe+\np=echo ok\nz=done";
+
+  it("a narration ending with no tools is flagged", () => {
+    expect(endsWithoutReport(NARRATION, 0)).toBe(true);
+  });
+  it("a valid R report is not flagged (report present -> done)", () => {
+    expect(endsWithoutReport(REPORT, 3)).toBe(false);
+    expect(endsWithoutReport(REPORT, 0)).toBe(false);
+  });
+  it("an empty response is left to the empty-response handler", () => {
+    expect(endsWithoutReport("", 0)).toBe(false);
+    expect(endsWithoutReport(undefined, 0)).toBe(false);
+  });
+  it("prose after real work is not flagged here (that path is the AG2 re-ask)", () => {
+    expect(endsWithoutReport(NARRATION, 5)).toBe(false);
+  });
+  it("the nudge text says continue with tools and finish with the R report", () => {
+    expect(NO_REPORT_NUDGE_TEXT).toContain("Continue with the next step using tools");
+    expect(NO_REPORT_NUDGE_TEXT).toContain("finish with the R report");
   });
 });
 
