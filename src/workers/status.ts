@@ -328,6 +328,15 @@ export interface WorkerStatus {
    */
   pool?: { spare?: boolean; task: number; slotSession: string | null; hostPid: number; clientPid?: number; slot?: string; warm?: "warm" | "cold"; firstShare?: number };
   /**
+   * Which engine instance served this run, per turn: counts by engine key
+   * (`signal-2`, `signal-2#2`) and the last serving instance (engine, url, the
+   * model it actually serves, time). Written by the router on every routed
+   * local turn — a worker moves between instances across turns, so one field
+   * per worker would only ever show the latest; A/B attribution reads the counts.
+   */
+  instanceCounts?: Record<string, number>;
+  lastInstance?: { engine: string; url?: string; servedModel?: string | null; ts: string };
+  /**
    * This run carries the gatekeeper's cloud approval (local-only.ts): its start
    * passed a local-only window on `--approved-by <gatekeeper>`, or it inherited
    * the flag from the worker it resumes. A resume of such a worker passes the
@@ -488,6 +497,9 @@ export function saveStatus(logDir: string, status: WorkerStatus, d: Date = new D
     if (status.waitingOn === undefined && onDisk.waitingOn) status.waitingOn = onDisk.waitingOn;
     // Recorded by `pai issue claim` (another process).
     if (status.claims === undefined && onDisk.claims) status.claims = onDisk.claims;
+    // Recorded per turn by the router (another process); the runner's copy never knows them.
+    if (status.instanceCounts === undefined && onDisk.instanceCounts) status.instanceCounts = onDisk.instanceCounts;
+    if (status.lastInstance === undefined && onDisk.lastInstance) status.lastInstance = onDisk.lastInstance;
   }
   // The one owner of "an ended worker holds no claims" (like its pane, below): every end path saves through here.
   // "queued" is not ended: a run parked at the capacity gate keeps its claims.

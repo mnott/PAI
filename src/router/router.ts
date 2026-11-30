@@ -78,6 +78,7 @@ import { resolveSelector } from "../workers/route-table.js";
 import { refuseUnlessLoopback, isTailnetOrLocalName } from "../utils/loopback-guard.js";
 import { hostAllowed, originAllowed, isCockpitPath } from "./cockpit-auth.js";
 import { captureRunId, defaultLoopCaptureRing, LOOP_CAPTURE_FLUSH_PATH, routerCaptureLogDir, routerFlushLoopCapture, routerFlushRunNow, routerRecordTurn } from "./router-loop-capture.js";
+import { loadStatus, saveStatus, type WorkerStatus } from "../workers/status.js";
 import { LOOP_CAPTURE_MAX_BYTES, type LoopCaptureRing } from "../workers/proxy/loop-capture.js";
 
 /** The router's port (router.port in config.yaml). */
