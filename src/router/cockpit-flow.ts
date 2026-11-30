@@ -166,6 +166,8 @@ const HOUR_MS = 3_600_000;
 const ROW_H = 74;
 /** Minimum visible span when a run has no recorded end (live runs). */
 const LIVE_SPAN_MS = 30 * 60_000;
+/** Interval margin in packing: keeps rects ≥ ~1 px apart despite float pxPerMs noise. */
+const GAP_MS = 5_000;
 
 /** Short display label for a session: name when set, else the leading 8 chars of the id. */
 export function sessionLabel(name: string | undefined, id: string): string {
@@ -247,7 +249,11 @@ export function layoutFlow(graph: FlowGraph): FlowLayout {
       const start = w.startedAt || t0;
       const end = Math.max(w.endedAt ?? start + LIVE_SPAN_MS, start + LIVE_SPAN_MS);
       let r = 1; // row 0 is reserved for the lane's session label
-      while (occupied[r]?.some((o) => o.end > start && o.start < end)) r++;
+      // strict overlap AND a shared boundary: a run that starts exactly when
+      // another ends (fallthrough chains) must not touch its rect edge-to-edge.
+      // Float pxPerMs noise can put two rects within a pixel of each other, so
+      // the interval test keeps a 1 ms margin on both sides of every neighbour.
+      while (occupied[r]?.some((o) => o.end + GAP_MS >= start && o.start - GAP_MS <= end)) r++;
       occupied[r] ??= [];
       occupied[r].push({ start, end });
       maxWorkerRow = Math.max(maxWorkerRow, r);
