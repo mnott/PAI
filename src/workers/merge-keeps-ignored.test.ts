@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { detectSupervisionEvents } from "./supervision.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { archiveWorktree, copyScratchReports, mergeWorker, worktreePath } from "./worktree.js";
 
@@ -145,6 +146,69 @@ describe("merge keeps a worker's ignored outputs", () => {
     writeFileSync(join(dir, ".pai-scratch/R.md"), "r");
     const got = copyScratchReports(logDir, "find2b", dir);
     expect(got).toEqual([join(logDir, "findings", "find2a", "R.md")]);
+  });
+
+  it("a nested git clone and node_modules under .pai-scratch are skipped (2026-11-29 orca flood)", () => {
+    const id = "find5";
+    const { logDir } = setup(id);
+    const dir = worktreePath(logDir, id);
+    const scratch = join(dir, ".pai-scratch");
+    mkdirSync(join(scratch, "orca/.github"), { recursive: true });
+    git(join(scratch, "orca"), ["init", "-q"]);
+    writeFileSync(join(scratch, "orca/README.md"), "clone readme");
+    writeFileSync(join(scratch, "orca/CONTRIBUTING.md"), "clone contributing");
+    mkdirSync(join(scratch, "node_modules/pkg"), { recursive: true });
+    writeFileSync(join(scratch, "node_modules/pkg/README.md"), "dep readme");
+    writeFileSync(join(scratch, "REPORT.md"), "# real report\n");
+    const got = copyScratchReports(logDir, id, dir);
+    const dest = join(logDir, "findings", id);
+    expect(got).toEqual([join(dest, "REPORT.md")]);
+    expect(existsSync(join(dest, "orca/README.md"))).toBe(false);
+    expect(existsSync(join(dest, "node_modules/pkg/README.md"))).toBe(false);
+  });
+
+  it("copies at most 50 files, shallowest and report-named first", () => {
+    const id = "find6";
+    const { logDir } = setup(id);
+    const dir = worktreePath(logDir, id);
+    const scratch = join(dir, ".pai-scratch");
+    mkdirSync(scratch, { recursive: true });
+    writeFileSync(join(scratch, "REPORT.md"), "top report");
+    for (let i = 0; i < 60; i++) {
+      mkdirSync(join(scratch, "docs/deep/sub"), { recursive: true });
+      writeFileSync(join(scratch, `docs/deep/sub/doc-${String(i).padStart(2, "0")}.md`), "deep doc");
+    }
+    const got = copyScratchReports(logDir, id, dir);
+    expect(got).toHaveLength(50);
+    expect(got).toContain(join(logDir, "findings", id, "REPORT.md"));
+    // the cap keeps shallowest-first: REPORT.md (depth 0), then docs/ files; the 60 deep files never win a slot
+    const dest = join(logDir, "findings", id);
+    expect(got.map((p) => p.slice(dest.length + 1).split("/").length - 1)).toEqual([0, ...Array.from({ length: 49 }, () => 3)]);
+  });
+
+  it("the finish notice shows at most 5 findings paths plus (+N more)", async () => {
+    const id = "find7";
+    const { logDir } = setup(id);
+    const dir = worktreePath(logDir, id);
+    const scratch = join(dir, ".pai-scratch");
+    mkdirSync(scratch, { recursive: true });
+    for (let i = 0; i < 12; i++) writeFileSync(join(scratch, `note-${String(i).padStart(2, "0")}.md`), "n");
+    copyScratchReports(logDir, id, dir);
+    const st = loadStatus(logDir, id)!;
+    saveStatus(logDir, {
+      ...st,
+      reportFiles: Array.from({ length: 12 }, (_, i) => join(logDir, "findings", id, `note-${String(i).padStart(2, "0")}.md`)),
+      spawnerSession: "owner-session",
+    });
+    const events = await detectSupervisionEvents([loadStatus(logDir, id)!], {
+      now: new Date(),
+      stallMs: 60_000,
+      isAlive: () => true,
+    });
+    const finished = events.find((e) => e.kind === "finished");
+    expect(finished).toBeDefined();
+    expect(finished!.text).toContain("(+7 more)");
+    expect(finished!.text.split("findings: ")[1]!.split(", ").length).toBe(5);
   });
 
   it("discard after finish leaves the copy and records reportFiles; gc archive copies before removing", () => {

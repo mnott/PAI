@@ -333,14 +333,21 @@ export function escalationClause(s: WorkerStatus, statuses: WorkerStatus[]): str
 /** One event's one-liner — the exact line the orchestrator reads. */
 function eventText(kind: SupervisionKind, s: WorkerStatus, rc: number | null, stalledMin: number | null, origin?: string, statuses: WorkerStatus[] = []): string {
   const tail = `- see pai worker replay ${s.id}`;
+  // hundreds of copied paths (a cloned repo's docs) must not flood the notice: first 5 + "(+N more)"
+  const findingsClause = (files: string[]): string => {
+    if (!files.length) return "";
+    const shown = files.slice(0, 5).join(", ");
+    const more = files.length > 5 ? ` (+${files.length - 5} more)` : "";
+    return `; findings: ${shown}${more}`;
+  };
   // a continuation (reroute/escalation, new id, same branch) names the run it continues and how to land it
   if (origin && (kind === "finished" || kind === "failed")) {
     const res = kind === "finished" ? "rc=0" : rc === null ? "runner gone" : `rc=${rc}`;
-    const reports = s.reportFiles?.length ? `; findings: ${s.reportFiles.join(", ")}` : "";
+    const reports = findingsClause(s.reportFiles ?? []);
     return `continuation ${s.id} of ${origin} (${s.label}) ${kind === "finished" ? "finished" : "failed"}: ${res}; merge with pai worker merge ${s.id}${reports} ${tail}`;
   }
   if (kind === "finished") {
-    const reports = s.reportFiles?.length ? `; findings: ${s.reportFiles.join(", ")}` : "";
+    const reports = findingsClause(s.reportFiles ?? []);
     return `worker ${s.id} ${s.label} finished rc=0${reports} ${tail}`;
   }
   if (kind === "stalled") return `worker ${s.id} ${s.label} stalled ${stalledMin}m no turns ${tail}`;

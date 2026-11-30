@@ -905,13 +905,21 @@ export function formatKnowledge(k: Knowledge): string[] {
 /** Cap per copied report file; anything bigger is left with the tree. */
 const REPORT_FILE_MAX_BYTES = 2 * 1024 * 1024;
 
+/** Max report files kept per worker: a cloned repo's docs must not flood findings (2026-11-29). */
+const REPORT_COPY_MAX = 50;
+
+/** A nested clone or dependency tree is not this worker's report material. */
+function isSkippedDir(name: string): boolean {
+  return name === "node_modules" || name === "vendor";
+}
+
 /**
- * Copy every `*.md` under a worktree's `.pai-scratch/` (any depth, so the nested
- * `<wt>/.pai-scratch/.pai-scratch/x.md` a continuation hit is covered) into the
- * durable per-chain folder `<logDir>/findings/<chain root>/`, keeping relative
- * paths. A findings worker's report must outlive the worktree it was written in:
- * without this, discard/gc/merge deletes it (lost twice 2026-11-29). Skips
- * binaries and files over 2 MB; never throws. Returns the copied paths.
+ * Copy `*.md` under a worktree's `.pai-scratch/` into the durable per-chain folder
+ * `<logDir>/findings/<chain root>/`, keeping relative paths. A findings worker's
+ * report must outlive the worktree it was written in: without this, discard/gc/merge
+ * deletes it (lost twice 2026-11-29). Skips binaries, files over 2 MB, nested git
+ * clones and node_modules/vendor dirs, and caps at 50 files — shallowest first,
+ * report-named files first. Never throws. Returns the copied paths.
  */
 export function copyScratchReports(logDir: string, id: string, wtDir: string): string[] {
   const out: string[] = [];
@@ -921,7 +929,7 @@ export function copyScratchReports(logDir: string, id: string, wtDir: string): s
     const srcRoot = join(wtDir, ".pai-scratch");
     if (!existsSync(srcRoot)) return out;
     const destRoot = join(logDir, "findings", root);
-    for (const rel of listMdUnder(srcRoot)) {
+    for (const rel of listMdUnder(srcRoot).slice(0, REPORT_COPY_MAX)) {
       const src = join(srcRoot, rel);
       try {
         const st = lstatSync(src);
@@ -957,7 +965,18 @@ function chainRootId(logDir: string, id: string): string {
   return cur;
 }
 
-/** Relative paths of every `*.md` under `root`, recursively, any depth. */
+/** A file's path depth below the scan root (0 = at the root itself). */
+function mdDepth(rel: string): number {
+  return rel.split("/").length - 1;
+}
+
+/** Report-named files rank above a clone's docs: REPORT.md, FINDINGS.md, *-report.md. */
+function isReportNamed(name: string): boolean {
+  const base = name.slice(name.lastIndexOf("/") + 1);
+  return /^(REPORT|FINDINGS)(\.md)?$/.test(base) || /-report\.md$/i.test(base);
+}
+
+/** Relative paths of every `*.md` under `root`, skipping nested git clones and dep trees, shallowest and report-named first. */
 function listMdUnder(root: string): string[] {
   const found: string[] = [];
   const walk = (dir: string, rel: string): void => {
@@ -968,13 +987,19 @@ function listMdUnder(root: string): string[] {
       return;
     }
     for (const e of entries) {
-      const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) walk(join(dir, e.name), r);
-      else if (e.isFile() && e.name.endsWith(".md")) found.push(r);
+      if (!e.isDirectory()) continue;
+      // a nested clone (its own .git) or a dependency tree is not report material
+      if (isSkippedDir(e.name)) continue;
+      if (existsSync(join(dir, e.name, ".git"))) continue;
+      walk(join(dir, e.name), rel ? `${rel}/${e.name}` : e.name);
+    }
+    for (const e of entries) {
+      if (!e.isFile() || !e.name.endsWith(".md")) continue;
+      found.push(rel ? `${rel}/${e.name}` : e.name);
     }
   };
   walk(root, "");
-  return found.sort();
+  return found.sort((a, b) => mdDepth(a) - mdDepth(b) || (isReportNamed(a) ? 0 : 1) - (isReportNamed(b) ? 0 : 1) || a.localeCompare(b));
 }
 
 /**
