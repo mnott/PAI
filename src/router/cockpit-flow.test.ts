@@ -569,6 +569,28 @@ describe("rendered SVG (flow page)", () => {
     expect(Number(fallback.attrs.height)).toBeGreaterThan(150);
   });
 
+  it("folded topic: gutter has no data-open", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    const g = buildFlowGraph([
+      mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
+    ], NOW);
+    const { svg } = await serve(g, { closed: new Set(["topic:Alpha"]) });
+    const gutter = svg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>/);
+    expect(gutter).toBeTruthy();
+    expect(gutter![0]).not.toContain("data-open");
+  });
+
+  it("unfolded topic: gutter has data-open=\"1\"", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    const g = buildFlowGraph([
+      mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
+    ], NOW);
+    const { svg } = await serve(g, { open: allLanes(g) });
+    const gutter = svg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>/);
+    expect(gutter).toBeTruthy();
+    expect(gutter![0]).toContain('data-open="1"');
+  });
+
   it("legend toggles hide edge kinds", async () => {
     const NOW = Date.parse("2026-11-30T00:50:00");
     const nodes = [

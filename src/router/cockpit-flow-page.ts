@@ -318,6 +318,11 @@ function render(data){
   }
   // nodes: topic gutter boxes in the fixed left column, workers/bars on the axis;
   // every label is clipped to its rect and the full text goes in a <title> tooltip
+  // a topic is folded when its summary bar (id ending "/bar") is collapsed; the
+  // gutter box is open only when its topic has no collapsed bar in the current data
+  var foldedTopics={};
+  for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];
+    if(n.collapsed&&String(n.id).slice(-4)==="/bar")foldedTopics[String(n.id).slice(0,-4)]=true;}
   for(var i=0;i<s.nodes.length;i++){
     var n=s.nodes[i];var collapsed=!!n.collapsed;
     var cls=n.kind==="session"?("node sess"+(collapsed?" bar":"")):"node worker";
@@ -326,7 +331,7 @@ function render(data){
     var x=n.x||GUTTER,y=n.y||0,w=n.w||MIN_W;
     var inner=Math.max(8,w-12); // text starts 10 px in, keeps ≥2 px of right margin
     var foldId=collapsed?n.id:(n.kind==="session"?n.id:"");
-    var openAttr=(foldId&&!collapsed&&n.id.slice(-7)==="/gutter")?' data-open="1"':"";
+    var openAttr=(foldId&&!collapsed&&n.id.slice(-7)==="/gutter"&&!foldedTopics[String(n.id).slice(0,-7)])?' data-open="1"':"";
     var fullText,title2;
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);fullText=(n.label||"")+"\n"+parts.join(" · ");}
     else if(n.kind==="session"){fullText=(n.label||shortId(tail(n.id)))+"\n"+(n.sessions?n.sessions.map(shortId).join(" "):tail(n.id));}
