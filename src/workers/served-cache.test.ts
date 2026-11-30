@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createServedModelCache, parseServedModel } from "./served-cache.js";
-import { __resetServed, instanceLabels, persistServed, refreshServed, servedFile, servedModelOfInstance } from "./served-instances.js";
+import { __resetServed, __seedServed, instanceLabels, persistServed, servedFile, servedModelOfInstance } from "./served-instances.js";
 import type { LocalInstance } from "./local-instances.js";
 
 const inst = (id: string, provider: string, url: string): LocalInstance => ({
