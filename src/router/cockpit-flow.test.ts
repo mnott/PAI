@@ -451,10 +451,10 @@ describe("rendered SVG (flow page)", () => {
     return m[1]!;
   }
 
-  interface ShimEl { id: string; innerHTML: string; attrs: Record<string, string>; addEventListener(): void; setAttribute(k: string, v: string): void; querySelectorAll(sel: string): unknown[]; }
+  interface ShimEl { id: string; innerHTML: string; attrs: Record<string, string>; style: Record<string, string>; addEventListener(): void; setAttribute(k: string, v: string): void; querySelectorAll(sel: string): unknown[]; scrollTop?: number; }
   function mkEl(id: string): ShimEl {
     return {
-      id, innerHTML: "", attrs: {},
+      id, innerHTML: "", attrs: {}, style: {},
       addEventListener() {},
       setAttribute(k: string, v: string) { this.attrs[k] = v; },
       querySelectorAll(sel: string) {
@@ -467,9 +467,9 @@ describe("rendered SVG (flow page)", () => {
   }
 
   /** Run the page script against a fixture, settling its fetches. */
-  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; fetchCalls: string[] }> {
+  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; gutterSvg: ShimEl; wrap: ShimEl; fetchCalls: string[] }> {
     const els: Record<string, ShimEl> = {};
-    for (const id of ["wrap", "svg", "tip", "stamp", "legend", "tabs", "axisStrip", "axisInner"]) els[id] = mkEl(id);
+    for (const id of ["wrap", "svg", "gutterSvg", "gutterInner", "tip", "stamp", "legend", "tabs", "axisStrip", "axisInner"]) els[id] = mkEl(id);
     const fetchCalls: string[] = [];
     const fn = new Function("document", "fetch", "setInterval", "window", "location", "history", pageScript());
     fn(
@@ -484,7 +484,7 @@ describe("rendered SVG (flow page)", () => {
       { replaceState() {} },
     );
     await new Promise((r) => setTimeout(r, 50)); // settle the promise chain the script started
-    return { svg: els.svg!, legend: els.legend!, axisInner: els.axisInner!, fetchCalls };
+    return { svg: els.svg!, legend: els.legend!, axisInner: els.axisInner!, gutterSvg: els.gutterSvg!, wrap: els.wrap!, fetchCalls };
   }
 
   function parseRects(svg: string): { x: number; y: number; w: number; h: number }[] {
@@ -641,8 +641,8 @@ describe("rendered SVG (flow page)", () => {
     const g = buildFlowGraph([
       mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
     ], NOW);
-    const { svg } = await serve(g, { closed: new Set(["topic:Alpha"]) });
-    const gutter = svg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>/);
+    const { gutterSvg } = await serve(g, { closed: new Set(["topic:Alpha"]) });
+    const gutter = gutterSvg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>/);
     expect(gutter).toBeTruthy();
     expect(gutter![0]).not.toContain("data-open");
   });
@@ -652,8 +652,8 @@ describe("rendered SVG (flow page)", () => {
     const g = buildFlowGraph([
       mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
     ], NOW);
-    const { svg } = await serve(g, { open: allLanes(g) });
-    const gutter = svg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>/);
+    const { gutterSvg } = await serve(g, { open: allLanes(g) });
+    const gutter = gutterSvg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>/);
     expect(gutter).toBeTruthy();
     expect(gutter![0]).toContain('data-open="1"');
   });
@@ -666,13 +666,17 @@ describe("rendered SVG (flow page)", () => {
     const folded = await serve(g, { closed: new Set(["topic:Alpha"]) });
     expect(folded.svg.innerHTML).not.toContain("▸");
     expect(folded.svg.innerHTML).not.toContain("▾");
+    expect(folded.gutterSvg.innerHTML).not.toContain("▸");
+    expect(folded.gutterSvg.innerHTML).not.toContain("▾");
     // the lane's foldable gutter carries exactly one triangle path
-    const foldedGutter = folded.svg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>([\s\S]*?)<\/g>/);
+    const foldedGutter = folded.gutterSvg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>([\s\S]*?)<\/g>/);
     expect(foldedGutter).toBeTruthy();
     expect((foldedGutter![1].match(/<path d=/g) ?? []).length).toBe(1);
     const unfolded = await serve(g, { open: allLanes(g) });
     expect(unfolded.svg.innerHTML).not.toContain("▸");
     expect(unfolded.svg.innerHTML).not.toContain("▾");
+    expect(unfolded.gutterSvg.innerHTML).not.toContain("▸");
+    expect(unfolded.gutterSvg.innerHTML).not.toContain("▾");
   });
 
   it("fold affordance: collapsed chain shows one triangle and a badge; page has one triangle per foldable node", async () => {
@@ -735,6 +739,35 @@ describe("rendered SVG (flow page)", () => {
     expect(gNodes).toBeGreaterThan(0);
     const rectChildren = (markup.match(/<g class="node[^>]*>\s*<rect /g) ?? []).length;
     expect(rectChildren).toBe(gNodes);
+  });
+
+  it("gutter boxes render outside the horizontally scrolling plot element", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    const g = buildFlowGraph([
+      mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
+      mk("w2", { state: "done", started: "2026-11-30 00:10:00", updated: "2026-11-30 00:28:49", session: { id: "sB", name: "Beta" } }),
+    ], NOW);
+    const { svg, gutterSvg, wrap } = await serve(g, { open: allLanes(g) });
+    // every topic gutter box lives in the fixed left column, never in the scrolling plot
+    expect(svg.innerHTML).not.toContain("/gutter\"");
+    expect(gutterSvg.innerHTML).toContain("topic:Alpha/gutter");
+    expect(gutterSvg.innerHTML).toContain("topic:Beta/gutter");
+    // horizontal scroll cannot move it: #wrap is the only overflow:auto element and
+    // the column (#gutterStrip) sits OUTSIDE it in markup, as its flex sibling
+    const html = flowPageHtml();
+    expect(html).toContain('<div id="gutterStrip">');
+    const wrapOpen = html.indexOf('<div id="wrap"');
+    const gutterOpen = html.indexOf('<div id="gutterStrip"');
+    expect(gutterOpen).toBeGreaterThan(-1);
+    expect(wrapOpen).toBeGreaterThan(-1);
+    expect(gutterOpen).toBeLessThan(wrapOpen);
+    // the column markup must not be nested inside #wrap
+    const wrapClose = html.indexOf("</div>", wrapOpen);
+    expect(gutterOpen).toBeLessThan(wrapOpen);
+    expect(html.indexOf('<svg id="gutterSvg"')).toBeLessThan(wrapOpen);
+    // the page script wires vertical sync on #wrap's scroll
+    expect(html).toContain('wrap.addEventListener("scroll"');
+    expect(html).toContain('gutterInner.style.transform');
   });
 
   it("legend toggles hide edge kinds", async () => {

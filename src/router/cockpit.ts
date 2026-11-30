@@ -16,7 +16,7 @@ import { freezeAll, thawAll, realFreezeDeps, isFrozen, readFreeze } from "../wor
 import { readDeepfreeze } from "../workers/deepfreeze.js";
 import { createHash } from "node:crypto";
 import { cockpitHtml } from "./cockpit-page.js";
-import { buildFlowGraph, layoutFlow, remapEdges } from "./cockpit-flow.js";
+import { buildFlowGraph, emptyFilterState, layoutFlow, remapEdges, type FlowSessionEntry } from "./cockpit-flow.js";
 import { flowPageHtml } from "./cockpit-flow-page.js";
 import { resolveFromModule } from "../module-paths.js";
 import { expandHome, loadConfig, paiConfigFilePath, readMainConfigRaw } from "../daemon/config.js";
@@ -1831,16 +1831,32 @@ export function handleCockpit(
       // fallback re-lays-out and can draw overlapping rects; with x present it
       // renders exactly what layoutFlow computed, and the overlap guarantee
       // holds on the coordinates actually drawn
-      const graph = buildFlowGraph(kept, now);
+      // session registry: live/recent sessions that launched no worker still get a lane with markers
+      const reg = sessionMap();
+      const registry: FlowSessionEntry[] = [];
+      for (const [id, info] of reg) {
+        if (!info.worker) continue; // worker runs already arrive via statuses
+        const st = info.state === "ended" || info.state === "done" || info.state === "failed" ? "ended" : info.state === "idle" ? "idle" : "live";
+        registry.push({ id, name: info.name, ...(info.provider ? { host: undefined } : {}), startedAt: info.startMs ?? undefined, endedAt: info.endMs ?? undefined, state: st });
+      }
+      const graph = buildFlowGraph(kept, now, registry);
       // client-side fold state arrives as ?open= and ?closed= comma-separated lists;
       // the value "all" means Expand all / Collapse all for every lane and chain
       const openRaw = url.searchParams.get("open") ?? "";
       const closedRaw = url.searchParams.get("closed") ?? "";
+      // search + filter chips arrive as query params (q, st, rt, cl, tp, hs); the page mirrors them into the URL hash
+      const filters = emptyFilterState();
+      filters.query = url.searchParams.get("q") ?? "";
+      for (const [key, set] of [["st", filters.states], ["rt", filters.routes], ["cl", filters.classes], ["tp", filters.topics], ["hs", filters.hosts]] as const) {
+        const raw = url.searchParams.get(key) ?? "";
+        for (const v of raw.split(",").filter(Boolean)) set.add(v);
+      }
       const lay = layoutFlow(graph, {
         allOpen: openRaw === "all",
         allClosed: closedRaw === "all",
         open: new Set(openRaw.split(",").filter(Boolean)),
         closed: new Set(closedRaw.split(",").filter(Boolean)),
+        filters,
       });
       send(200, "application/json", JSON.stringify({ nodes: lay.nodes, edges: remapEdges(lay.nodes, graph.edges), t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, gutter: lay.gutter, ticks: lay.ticks, width: lay.width, height: lay.height, generatedAt: now }));
     } catch (e) {
