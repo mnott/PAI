@@ -7,6 +7,8 @@ import { paiHomePath } from "../config/pai-home.js";
 import { aibrokerSocketPath, paiSocketPath } from "../runtime-paths.js";
 import { sandboxAllowWrite, sandboxSettings } from "./sandbox.js";
 import { slimProfileArgs } from "./slim-profile.js";
+import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
+import { rerunFromEnv, RERUN_OF_ENV } from "./reroute.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -70,6 +72,25 @@ describe("worker sandbox", () => {
     const list = sandboxAllowWrite({ cwd: "/wt/x", logDir: "/logs/w", home: "/home/u", tmp: "/var/tmpx", gitDir: null });
     expect(list).toContain(paiHomePath("locks"));
     expect(list).toContain(paiHomePath("state"));
+  });
+
+  // 2026-11-30 incident: a fall-through of a --sandbox run ran unsandboxed — the flag lived only in
+  // the process env, so every continuation rebuilt its options without it. The decision now lives on
+  // the status and every restart path copies it back onto the new run's options.
+  it("a reroute/fall-through of a --sandbox run inherits PAI_WORKER_SANDBOX", () => {
+    const logDir = tmp();
+    saveStatus(logDir, { id: "w1", state: "killed", rc: 143, sandbox: true } as WorkerStatus);
+    expect(loadStatus(logDir, "w1")?.sandbox).toBe(true); // the decision survives on the status file
+    const run = { providerFlag: "fakeB" } as never as import("./run/types.js").RunOptions;
+    rerunFromEnv(run, logDir, { [RERUN_OF_ENV]: "w1" });
+    expect(run.sandboxFlag).toBe(true); // the continuation carries the flag…
+    const env = run.sandboxFlag ? { PAI_WORKER_SANDBOX: "1" } : {};
+    expect(sandboxSettings({ enabled: false, allowWrite: [] }, { cwd: "/wt", logDir: "/l", gitDir: null }, env)?.enabled).toBe(true); // …so its sandbox block is built (global switch off)
+    // an origin that was not sandboxed inherits nothing
+    saveStatus(logDir, { id: "w2", state: "killed", rc: 143 } as WorkerStatus);
+    const run2 = {} as never as import("./run/types.js").RunOptions;
+    rerunFromEnv(run2, logDir, { [RERUN_OF_ENV]: "w2" });
+    expect(run2.sandboxFlag).toBeUndefined();
   });
 
   it("slimProfileArgs writes the sandbox into the --settings file, also without a user settings file", () => {
