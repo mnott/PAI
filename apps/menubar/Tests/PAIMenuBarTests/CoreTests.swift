@@ -677,3 +677,38 @@ final class DictationTests: XCTestCase {
         XCTAssertNil(parseInference(Data("garbage".utf8)))
     }
 }
+
+final class BuildWatchTests: XCTestCase {
+    func testBuildChangedDetectsNewId() {
+        XCTAssertTrue(buildChanged(seen: "abc123", fresh: "def456"))
+        XCTAssertFalse(buildChanged(seen: "abc123", fresh: "abc123"))
+        // first read (nothing seen) never reloads
+        XCTAssertFalse(buildChanged(seen: nil, fresh: "abc123"))
+        // unreadable fresh never reloads
+        XCTAssertFalse(buildChanged(seen: "abc123", fresh: nil))
+        XCTAssertFalse(buildChanged(seen: "abc123", fresh: ""))
+        XCTAssertFalse(buildChanged(seen: "abc123", fresh: "   "))
+    }
+
+    func testShouldPollGatesOnVisibilityAndInterval() {
+        let now = Date()
+        // not visible -> never polls
+        XCTAssertFalse(shouldPoll(visible: false, last: nil, interval: 30, now: now))
+        XCTAssertFalse(shouldPoll(visible: false, last: now.addingTimeInterval(-60), interval: 30, now: now))
+        // visible, never polled -> polls now
+        XCTAssertTrue(shouldPoll(visible: true, last: nil, interval: 30, now: now))
+        // visible, polled recently -> no
+        XCTAssertFalse(shouldPoll(visible: true, last: now.addingTimeInterval(-10), interval: 30, now: now))
+        // visible, past interval -> yes
+        XCTAssertTrue(shouldPoll(visible: true, last: now.addingTimeInterval(-31), interval: 30, now: now))
+    }
+
+    func testParseBuildIdPrefersHeader() {
+        XCTAssertEqual(parseBuildId(header: "hdr-id", jsonBody: Data("{\"build\":\"json-id\"}".utf8)), "hdr-id")
+        XCTAssertEqual(parseBuildId(header: "", jsonBody: Data("{\"build\":\"json-id\"}".utf8)), "json-id")
+        XCTAssertEqual(parseBuildId(header: nil, jsonBody: Data("{\"build\":\"json-id\"}".utf8)), "json-id")
+        XCTAssertNil(parseBuildId(header: "", jsonBody: Data("{\"build\":\"\"}".utf8)))
+        XCTAssertNil(parseBuildId(header: nil, jsonBody: Data("garbage".utf8)))
+        XCTAssertNil(parseBuildId(header: nil, jsonBody: nil))
+    }
+}

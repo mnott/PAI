@@ -1624,7 +1624,7 @@ export function handleCockpit(
   const search = url.pathname === "/api/sessions/search";
   if (!detail && !turn && !search && url.pathname !== "/cockpit" && !url.pathname.startsWith("/cockpit/")) return false;
   const send = (status: number, type: string, body: string) => {
-    res.writeHead(status, { "content-type": type, "cache-control": "no-store", "content-length": Buffer.byteLength(body) });
+    res.writeHead(status, { "content-type": type, "cache-control": "no-store", "content-length": Buffer.byteLength(body), "x-pai-build": cockpitBuildId() });
     res.end(body);
   };
   if (search) {
