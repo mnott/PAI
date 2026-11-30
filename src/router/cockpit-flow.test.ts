@@ -658,32 +658,41 @@ describe("rendered SVG (flow page)", () => {
     expect(gutter![0]).toContain('data-open="1"');
   });
 
-  it("fold affordance: folded topic gutter text starts with ▸, unfolded with ▾", async () => {
+  it("fold affordance: no chevron text glyphs anywhere; folded lane gutter carries a right-pointing triangle", async () => {
     const NOW = Date.parse("2026-11-30T00:50:00");
     const g = buildFlowGraph([
       mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
     ], NOW);
     const folded = await serve(g, { closed: new Set(["topic:Alpha"]) });
-    // the gutter label (not the band's plain background text) carries the chevron
-    const foldedText = parseTexts(folded.svg.innerHTML).find((t) => t.text.includes("Alpha") && !/^[A-Z]/.test(t.text));
-    expect(foldedText).toBeTruthy();
-    expect(foldedText!.text[0]).toBe("▸");
+    expect(folded.svg.innerHTML).not.toContain("▸");
+    expect(folded.svg.innerHTML).not.toContain("▾");
+    // the lane's foldable gutter carries exactly one triangle path
+    const foldedGutter = folded.svg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>([\s\S]*?)<\/g>/);
+    expect(foldedGutter).toBeTruthy();
+    expect((foldedGutter![1].match(/<path d=/g) ?? []).length).toBe(1);
     const unfolded = await serve(g, { open: allLanes(g) });
-    const unfoldedText = parseTexts(unfolded.svg.innerHTML).find((t) => t.text.includes("Alpha") && !t.text.startsWith("▸"));
-    expect(unfoldedText).toBeTruthy();
-    expect(unfoldedText!.text[0]).toBe("▾");
+    expect(unfolded.svg.innerHTML).not.toContain("▸");
+    expect(unfolded.svg.innerHTML).not.toContain("▾");
   });
 
-  it("fold affordance: collapsed chain shows ▸ and a badge", async () => {
+  it("fold affordance: collapsed chain shows one triangle and a badge; page has one triangle per foldable node", async () => {
     const NOW = Date.parse("2026-11-30T00:50:00");
     const g = buildFlowGraph([
       mk("A"), mk("B", { resumedFrom: "A" }), mk("C", { resumedFrom: "B" }),
     ], NOW);
     const { svg } = await serve(g, { allOpen: true, closed: new Set(["chain:A"]) });
+    expect(svg.innerHTML).not.toContain("▸");
+    expect(svg.innerHTML).not.toContain("▾");
     const texts = parseTexts(svg.innerHTML);
-    const chainText = texts.find((t) => t.text.includes("x3") || t.text.includes("▸"));
-    expect(chainText).toBeTruthy();
-    expect(chainText!.text[0]).toBe("▸");
+    const badge = texts.find((t) => t.text.includes("x3"));
+    expect(badge).toBeTruthy();
+    // every foldable node (data-fold on its <g>) carries exactly one triangle path
+    const foldGroups = svg.innerHTML.match(/<g class="[^"]*"[^>]*data-fold="[^"]+"[^>]*>([\s\S]*?)<\/g>/g) ?? [];
+    expect(foldGroups.length).toBeGreaterThan(0);
+    for (const grp of foldGroups) {
+      const inner = grp.slice(grp.indexOf(">") + 1, grp.lastIndexOf("</g>"));
+      expect((inner.match(/<path d=/g) ?? []).length).toBe(1);
+    }
   });
 
   it("unfolded topic: every worker lies inside the topic band, gutter height == band height", async () => {
