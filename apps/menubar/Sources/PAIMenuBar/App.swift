@@ -168,10 +168,10 @@ struct PAIApp: App {
             Text(poller.title).task { poller.start(); DictationController.shared.start(); MainWindowController.onVisibilityChange = { [poller] open in poller.mainWindowOpen = open } }
         }
         .menuBarExtraStyle(.window)
-    }
-    .commands {
-        CommandGroup(after: .view) {
-            Button("Reload") { reloadWebPanes() }.keyboardShortcut("r")
+        .commands {
+            CommandGroup(after: .view) {
+                Button("Reload") { reloadWebPanes() }.keyboardShortcut("r")
+            }
         }
     }
 }

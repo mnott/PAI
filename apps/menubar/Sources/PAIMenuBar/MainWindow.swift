@@ -10,6 +10,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     static let shared = MainWindowController()
     /// Set by PAIApp so the poller switches to the 1 s cadence while the window is open.
     @MainActor static var onVisibilityChange: ((Bool) -> Void)?
+    /// Local Cmd+R monitor while the window is key/visible; SwiftUI .commands does not reach an NSWindow.
+    private var reloadMonitor: Any?
 
     convenience init() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
@@ -30,11 +32,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
+        installReloadMonitor()
         Self.onVisibilityChange?(true)
+    }
+
+    private func installReloadMonitor() {
+        removeReloadMonitor()
+        reloadMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if mods == .command, event.charactersIgnoringModifiers == "r" {
+                reloadWebPanes()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeReloadMonitor() {
+        if let m = reloadMonitor { NSEvent.removeMonitor(m); reloadMonitor = nil }
     }
 
     func windowWillClose(_ notification: Notification) {
         Task { @MainActor in
+            removeReloadMonitor()
             Self.onVisibilityChange?(false)
             // Back to menu-bar-only unless another window (Settings) is still up.
             let others = NSApp.windows.contains { $0.isVisible && $0 !== self.window && $0.level == .normal && $0.canBecomeMain }
