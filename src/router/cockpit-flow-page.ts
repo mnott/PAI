@@ -12,13 +12,15 @@ const STATE_COLOR: Record<string, string> = {
   killed: "#ef6b6b", review: "#e8a43a", asking: "#e8a43a", deepfrozen: "#9a6bd8", live: "#6b95f5",
 };
 
-/** Edge kind → stroke style. */
+/** Edge kind → stroke style. Session→worker parent edges are drawn as a lane trunk + tick, not curves. */
 const EDGE_STYLE: Record<string, string> = {
-  parent: "stroke:#6b95f5;stroke-width:1.6",
   continuation: "stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4",
   fallthrough: "stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4",
   handoff: "stroke:#e8873a;stroke-width:1.6",
 };
+
+/** Hidden edge kinds (toggled from the legend); session→worker parent edges are trunk/tick, always drawn. */
+const hiddenKinds = new Set<string>();
 
 /** Approximate width (px) of one character at the page's 11px system font. */
 const CHAR_W = 6.2;
@@ -65,7 +67,8 @@ h1{font-size:15px;margin:0;font-weight:600}
 <script>
 (function(){
 var STATE_COLOR={"running":"#6b95f5","queued":"#8b93a7","done":"#46c47a","failed":"#ef6b6b","lost":"#ef6b6b","killed":"#ef6b6b","review":"#e8a43a","asking":"#e8a43a","deepfrozen":"#9a6bd8","live":"#6b95f5"};
-var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6"};
+var EDGE_STYLE={"continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6"};
+var hidden={}; // edge kinds toggled off from the legend
 var GUTTER=210,PAD=10,MIN_W=48,TARGET_MINUTES=10,TARGET_MIN_W=60,MIN_TICK_GAP=60,NODE_H=52,ROW_H=74,LIVE_SPAN_MS=30*60000,HOUR=3600000,CHAR_W=6.2;
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
 var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
@@ -78,10 +81,16 @@ function fitText(text,w){var cap=Math.max(1,Math.floor(w/CHAR_W));if(text.length
 
 function buildLegend(){
   var el=document.getElementById("legend"),h="";
-  for(var k in EDGE_STYLE){h+='<span><i class="sw" style="'+EDGE_STYLE[k]+'"></i>'+k+'</span>';}
+  h+='<button id="lg-parent" data-kind="parent"><i class="sw" style="stroke:#6b95f5;stroke-width:1.6"></i>session parent</button>';
+  for(var k in EDGE_STYLE){h+='<button class="lg-toggle" data-kind="'+k+'"><i class="sw" style="'+EDGE_STYLE[k]+'"></i>'+k+'</button>';}
   for(var s in STATE_COLOR){if(s==="live")continue;h+='<span><i class="box" style="background:'+STATE_COLOR[s]+'"></i>'+s+'</span>';}
   h+='<span><i class="box" style="background:#181c26;border:1px dashed #e8873a"></i>cloud handoff</span><span><i class="box" style="background:#181c26;border:2.4px solid #46c47a"></i>merged</span>';
   el.innerHTML=h;
+  el.querySelectorAll(".lg-toggle,#lg-parent").forEach(function(b){
+    var k=b.getAttribute("data-kind");
+    b.addEventListener("click",function(){hidden[k]=!hidden[k];b.classList.toggle("off",!!hidden[k]);render(lastJson);});
+    if(hidden[k])b.classList.add("off");
+  });
 }
 
 /** Map ms → x on the axis; the axis spans [t0,t1] right of the label gutter. */
@@ -123,7 +132,7 @@ function timeline(nodes){
     ws.sort(function(a,b){return (a.startedAt||0)-(b.startedAt||0);});
     var occ=[];
     for(var j=0;j<ws.length;j++){var w=ws[j];var s=w.startedAt||t0;var e=Math.max(w.endedAt||s+LIVE_SPAN_MS,s+LIVE_SPAN_MS);
-      var r=1;while(occ[r]&&occ[r].some(function(o){return o.end>s&&o.start<e;}))r++;
+      var r=1;while(occ[r]&&occ[r].some(function(o){return o.end>=s&&o.start<=e;}))r++;
       (occ[r]||(occ[r]=[])).push({start:s,end:e});if(r>maxRow)maxRow=r;
       w.x=axisX(s,t0,pxPerMs);w.y=r*ROW_H+40;w.w=Math.max(MIN_W,(e-s)*pxPerMs);}
   }
@@ -149,12 +158,40 @@ function render(data){
     out+='<line x1="'+ticks[i].x+'" y1="30" x2="'+ticks[i].x+'" y2="40" stroke="#2a3040"/><text id="axis" x="'+ticks[i].x+'" y="26">'+esc(ticks[i].label)+'</text>';
   }
   var byId={};for(var i=0;i<nodes.length;i++)byId[nodes[i].id]=nodes[i];
-  // edges first (under nodes)
+  // session→worker parent edges: one horizontal trunk per lane from the gutter
+  // across the lane's time span, plus a short vertical tick into each top-level
+  // worker (a worker whose parent is another worker hangs off that curve instead)
+  var lanes={};
+  for(var i=0;i<nodes.length;i++){var n=nodes[i];if(n.kind!=="worker")continue;var l=n.lane||(n.sessionId?"session:"+n.sessionId:"none");(lanes[l]||(lanes[l]=[])).push(n);}
+  var laneMin={},laneMax={};
+  for(var l in lanes){var g=lanes[l];for(var i=0;i<g.length;i++){var s=g[i].x||GUTTER,e=s+(g[i].w||MIN_W);if(laneMin[l]===undefined||s<laneMin[l])laneMin[l]=s;if(laneMax[l]===undefined||e>laneMax[l])laneMax[l]=e;}}
+  var topLevel={}; // worker ids whose session-parent edge exists (no worker parent)
+  for(var i=0;i<edges.length;i++){if(edges[i].kind==="parent"&&byId[edges[i].from]&&byId[edges[i].from].kind==="session")topLevel[edges[i].to]=true;}
+  var trunkY={},trunkX={}; // lane → trunk y and x range, for tick drawing
+  if(!hidden.parent){
+    for(var l in lanes){
+      var g=lanes[l];var ty=null;for(var i=0;i<g.length;i++)if(topLevel[g[i].id]){ty=(g[i].y||0)+NODE_H/2;break;}
+      if(ty===null)continue; // lane has no session-rooted workers: no trunk
+      var x0=Math.min(laneMin[l],GUTTER+PAD),x1=Math.max(laneMax[l],GUTTER+PAD);
+      out+='<line x1="'+x0+'" y1="'+ty+'" x2="'+x1+'" y2="'+ty+'" stroke="#6b95f5" stroke-width="1.6"/>';
+      trunkY[l]=ty;trunkX[l]={x0:x0,x1:x1};
+    }
+  }
+  // edges first (under nodes); worker→worker curves only (parent from session is trunk+tick)
   for(var i=0;i<edges.length;i++){
     var a=byId[edges[i].from],b=byId[edges[i].to];if(!a||!b)continue;
+    if(edges[i].kind==="parent"&&a.kind==="session"){
+      if(hidden.parent)continue;
+      var l=b.lane||(b.sessionId?"session:"+b.sessionId:"none");
+      var ty=trunkY[l];if(ty===undefined)continue;
+      var bx=(b.x||GUTTER),by=(b.y||0)+NODE_H/2;
+      out+='<line x1="'+bx+'" y1="'+ty+'" x2="'+bx+'" y2="'+by+'" stroke="#6b95f5" stroke-width="1.6"/>';
+      continue;
+    }
+    if(hidden[edges[i].kind])continue;
     var x1=(a.x||GUTTER)+(a.w||MIN_W),y1=(a.y||0)+NODE_H/2,x2=b.x||GUTTER,y2=(b.y||0)+NODE_H/2;
     var mx=(x1+x2)/2;
-    out+='<path d="M'+x1+' '+y1+' C'+mx+' '+y1+' '+mx+' '+y2+' '+x2+' '+y2+'" fill="none" style="'+(EDGE_STYLE[edges[i].kind]||EDGE_STYLE.parent)+'"/>';
+    out+='<path d="M'+x1+' '+y1+' C'+mx+' '+y1+' '+mx+' '+y2+' '+x2+' '+y2+'" fill="none" style="'+(EDGE_STYLE[edges[i].kind]||EDGE_STYLE.handoff)+'"/>';
   }
   // merge markers: a merged run lands on the axis at its end time
   for(var i=0;i<nodes.length;i++){var n=nodes[i];if(!n.merged)continue;
