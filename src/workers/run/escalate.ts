@@ -22,6 +22,8 @@ import { runWorker } from "./worker-ref.js";
 import { branchCommits, handoffSpec } from "./handoff.js";
 import { CONTINUED_LOCALLY, continuationTarget } from "../local-only.js";
 import { escalationOff, getProfile } from "../session-profile-store.js";
+import { localFirstReportGuard } from "../policy.js";
+import { readMode } from "../mode.js";
 
 /**
  * A continuation never starts while its origin lives: a status still live under another, running process is stopped first
@@ -187,12 +189,20 @@ export function sessionEscalationOff(st: Pick<WorkerStatus, "sessionKey" | "sess
 
 /**
  * Where a local run's automatic continuation goes: the cloud as always, except
- * during a local-only window or when the run's session has `escalate off` —
- * then it runs on the same local provider again (fresh context), with the
- * reason "continued locally (local-only)". Pure bar the window file.
+ * during a local-only window, when the run's session has `escalate off`, or when
+ * the run is local-first (worker mode `local` or started with --local — the same
+ * check `localFirstReportGuard` uses, 2026-11-30: a 45-min handoff of a local run
+ * must continue locally, not on the cloud) — then it runs on the same local
+ * provider again (fresh context), with the reason "continued locally (local-only)".
+ * Pure bar the window file, the mode file and the session profiles.
  */
-export function fallThroughTarget(a: ExecuteArgs, st: WorkerStatus, nowMs: number = Date.now()): RerunTarget {
-  if (continuationTarget({ escalationOff: sessionEscalationOff(st, nowMs) }) === "local") {
+export function fallThroughTarget(
+  a: ExecuteArgs,
+  st: WorkerStatus,
+  nowMs: number = Date.now(),
+  localFirst: boolean = localFirstReportGuard(readMode(), a.opts?.localFlag)
+): RerunTarget {
+  if (localFirst || continuationTarget({ escalationOff: sessionEscalationOff(st, nowMs) }) === "local") {
     return { provider: a.target.providerName, ...(a.model ? { model: a.model } : {}) };
   }
   return CLOUD;
