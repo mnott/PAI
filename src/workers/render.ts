@@ -601,9 +601,10 @@ export function renderTable(
     const m = scanLine(s.findings);
     return m ? "  " + c(s.findings?.block ? "red" : "yellow", m) : "";
   };
-  // "findings: <dir>" when the run left report files saved outside its worktree
+  // "findings: <dir>" when the run left report files saved outside its worktree;
+  // the findings folder only, never a per-file list (a cloned repo's docs once flooded ps)
   const findingsMark = (s: WorkerStatus): string =>
-    s.reportFiles?.length ? "  " + c("dim", `findings: ${s.reportFiles[0]!.replace(/(\/findings\/[^/]+)\/.*$/, "$1")}`) : "";
+    s.reportFiles?.length ? "  " + c("dim", `findings: ${s.reportFiles[0]!.replace(/\/findings\/[^/]+.*$/, "/findings")}`) : "";
   // the stretch applies while low power is on and a run's limit is minutes-based
   const lowPowerMark = lowPowerStretchActive() ? `  low power x${lowPowerFactor()}` : "";
   const timeMark = (s: WorkerStatus): string => {
