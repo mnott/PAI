@@ -99,3 +99,25 @@ describe("persisted served map (cross-process)", () => {
     expect(servedModelOfInstance(instances[0], dir)).toBeNull();
   });
 });
+
+describe("instanceLabels with a configured url list", () => {
+  let dir: string;
+  afterEach(() => {
+    __resetServed();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = "";
+  });
+
+  it("labels an unmanaged instance from the provider's url list", () => {
+    dir = mkdtempSync(join(tmpdir(), "served-cfg-"));
+    // router learned what both urls serve; only the first is a managed instance
+    __seedServed({ "http://127.0.0.1:8044": "signal-2-flash-next-gyro-s", "http://127.0.0.1:8049": "Inkling-2-Mini-EXL3" });
+    persistServed(dir, [inst("signal-2#1", "signal-2", "http://127.0.0.1:8044"), inst("signal-2#2", "signal-2", "http://127.0.0.1:8049")]);
+    __resetServed();
+    const managed = [inst("signal-2#1", "signal-2", "http://127.0.0.1:8044")];
+    const providers = { "signal-2": { baseUrl: "http://127.0.0.1:8044", instances: ["http://127.0.0.1:8044", "http://127.0.0.1:8049"] } };
+    const labels = instanceLabels(managed, dir, providers);
+    expect(labels["signal-2"]).toMatch(/Signal 2/);
+    expect(labels["signal-2#2"]).toBeTruthy();
+  });
+});

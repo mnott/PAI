@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { writeFileAtomic } from "../config/atomic-file.js";
 import { createServedModelCache, type ServedModelCache } from "./served-cache.js";
 import { engineLabel } from "./engine-label.js";
-import { instanceEngineKey, type LocalInstance } from "./local-instances.js";
+import { engineKey, instanceEngineKey, type LocalInstance } from "./local-instances.js";
 
 let cache: ServedModelCache | null = null;
 
@@ -92,14 +92,34 @@ export function servedModelOfInstance(i: Pick<LocalInstance, "url">, logDir?: st
   return readServedFile(logDir)[i.url]?.servedModel ?? null;
 }
 
-/** engine key (`signal-2`, `signal-2#2`) → the display label of the live instance behind it ("Signal 2 · gyro-s"),
- *  from its served model (cache, then the persisted file when logDir is given); engines with no live instance or nothing learned yet are left out. */
-export function instanceLabels(instances: LocalInstance[], logDir?: string): Record<string, string> {
+/** A provider's configured url list: `instances` (workers.yaml `url: [a, b]`) when it runs several copies, else just its baseUrl. */
+function providerUrlList(p: { baseUrl?: string; instances?: string[] }): string[] {
+  const multi = (p.instances?.length ?? 0) > 1 ? p.instances! : [];
+  if (multi.length) return multi;
+  return p.baseUrl ? [p.baseUrl] : [];
+}
+
+/** engine key (`signal-2`, `signal-2#2`) → the display label of the instance behind it ("Signal 2 · gyro-s"),
+ *  from its served model (cache, then the persisted file when logDir is given); engines with nothing learned yet are left out.
+ *  Live instances map engine key → url directly; additionally each provider's configured url list maps `provider#(i+1)` → urls[i],
+ *  so an instance that runs outside the managed registry (a hand-made launchd job) still gets its label. */
+export function instanceLabels(instances: LocalInstance[], logDir?: string, providers?: Record<string, { baseUrl?: string; instances?: string[] }>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const i of instances) {
     const sm = servedModelOfInstance(i, logDir);
     if (!sm) continue;
     out[instanceEngineKey(i)] = engineLabel(sm);
+  }
+  if (!providers || !logDir) return out;
+  for (const [name, p] of Object.entries(providers)) {
+    const urls = providerUrlList(p);
+    urls.forEach((u, k) => {
+      const key = engineKey(name, k + 1);
+      if (out[key]) return; // a live instance's own mapping wins
+      const sm = servedModelOfInstance({ url: u }, logDir);
+      if (!sm) return;
+      out[key] = engineLabel(sm);
+    });
   }
   return out;
 }

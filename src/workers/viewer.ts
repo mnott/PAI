@@ -86,7 +86,7 @@ import { isPollCommand } from "../hooks/ts/lib/wait-poll.js";
 import { psDenied, psTableOrNull, psTableDenied } from "./ps-table.js";
 import { endLabel } from "./endreason.js";
 import { paneStateWord } from "./pane-bar.js";
-import { readWorkersSection, type WorkersConfig } from "./config.js";
+import { readWorkersCached, readWorkersSection, type WorkersConfig } from "./config.js";
 
 /** Whether a Bash command ends in a `pai worker wait*` poll. */
 const isWaitPoll = (cmd: string): boolean => isPollCommand(cmd);
@@ -178,7 +178,7 @@ export function psOutput(
     /* an extra line: never fail ps over it */
   }
   try {
-    const lm = [localIdleLine(readLocalIdle(logDir)), schedLine(readSchedFile(logDir), undefined, instanceLabels(readLiveInstances(logDir), logDir))].filter(Boolean).join(" · ");
+    const lm = [localIdleLine(readLocalIdle(logDir)), schedLine(readSchedFile(logDir), undefined, instanceLabels(readLiveInstances(logDir), logDir, readWorkersCached().providers))].filter(Boolean).join(" · ");
     if (lm) parts.unshift(lm);
   } catch {
     /* an extra line: never fail ps over it */

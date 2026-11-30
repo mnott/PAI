@@ -41,6 +41,8 @@ export interface RunAttribution {
   id: string;
   /** terminal outcome of the run, or null while it is still running / never reported */
   outcome: "done" | "failed" | "no-report" | "handed-off" | null;
+  /** the run is still live (running/queued): its majority shows as `running`, not `?` */
+  live?: boolean;
   instanceCounts?: Record<string, number>;
 }
 
@@ -51,8 +53,8 @@ export interface InstanceAgg {
   label: string | null;
   turns: number;
   runsTouched: number;
-  /** runs whose majority of turns went to this engine, with their outcome */
-  majority: { id: string; outcome: RunAttribution["outcome"] }[];
+  /** runs whose majority of turns went to this engine, with their outcome (`running` while the run is still live) */
+  majority: { id: string; outcome: RunAttribution["outcome"] | "running" }[];
   medianMs: number | null;
   medianTurns: number | null;
 }
@@ -85,7 +87,7 @@ export function aggregateInstances(
     }
   }
   // A run is attributed to its strict-majority engine; a tie is no attribution.
-  const majority = new Map<string, { id: string; outcome: RunAttribution["outcome"] }[]>();
+  const majority = new Map<string, { id: string; outcome: RunAttribution["outcome"] | "running" }[]>();
   for (const r of runs) {
     const entries = Object.entries(r.instanceCounts ?? {}).filter(([, n]) => n > 0);
     if (!entries.length) continue;
@@ -94,7 +96,7 @@ export function aggregateInstances(
     if (winners.length !== 1) continue; // a tie is no attribution
     const [engine] = winners[0]!;
     if (!majority.has(engine)) majority.set(engine, []);
-    majority.get(engine)!.push({ id: r.id, outcome: r.outcome });
+    majority.get(engine)!.push({ id: r.id, outcome: r.live ? "running" : r.outcome });
   }
   const out: InstanceAgg[] = [];
   for (const [engine, t] of turns) {

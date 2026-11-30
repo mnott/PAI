@@ -67,6 +67,18 @@ describe("aggregateInstances", () => {
     expect(median([])).toBeNull();
   });
 
+  it("a live run shows running, not ?", () => {
+    const aggs = aggregateInstances([
+      { id: "live", outcome: null, live: true, instanceCounts: { "signal-2#1": 5 } },
+      { id: "ended", outcome: "done", instanceCounts: { "signal-2#2": 5 } },
+    ]);
+    expect(aggs.find((a) => a.engine === "signal-2#1")!.majority).toEqual([{ id: "live", outcome: "running" }]);
+    expect(aggs.find((a) => a.engine === "signal-2#2")!.majority).toEqual([{ id: "ended", outcome: "done" }]);
+    const text = formatInstanceStats(aggs);
+    expect(text).toContain("live:running");
+    expect(text).not.toContain("?");
+  });
+
   it("formatInstanceStats renders one line per engine", () => {
     const text = formatInstanceStats([{ engine: "signal-2#1", label: "Signal 2 · gyro-s", turns: 6, runsTouched: 2, majority: [{ id: "a", outcome: "done" }], medianMs: 10_000, medianTurns: 4 }]);
     expect(text).toContain("signal-2#1 (Signal 2 · gyro-s) — 6 turns, 2 runs median 10s · 4 turns/run | majority: a:done");
