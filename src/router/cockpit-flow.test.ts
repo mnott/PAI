@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildFlowGraph, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, remapEdges, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
-import { fitText, flowPageHtml } from "./cockpit-flow-page.js";
+import { fitText, flowPageHtml, zoomScroll } from "./cockpit-flow-page.js";
 import type { WorkerStatus } from "../workers/status.js";
 
 /** Approximate width (px) of one character at the page's 11px system font. */
@@ -329,6 +329,14 @@ describe("layoutFlow", () => {
       }
     }
     expect(intersections).toBe(0);
+  });
+
+  it("zoomScroll keeps the pointer-anchored point fixed: zoomScroll(100,500,200,2)===(100+300)*2-300", () => {
+    expect(zoomScroll(100, 500, 200, 2)).toBe((100 + 300) * 2 - 300);
+    // pointer inside the gutter: only the fixed offset (g) scales
+    expect(zoomScroll(100, 150, 200, 3)).toBe((100 + 0) * 3 - 0);
+    // never negative
+    expect(zoomScroll(0, 400, 200, 0.5)).toBe(0);
   });
 
   it("session label text fits inside the gutter rect (truncated, never spilling)", () => {

@@ -33,6 +33,16 @@ export function fitText(text: string, w: number): string {
 /** Layout constants shared by the server layout and the page renderer. */
 const GUTTER = 210, PAD = 10, MIN_W = 48, NODE_H = 52, SESS_X = 4;
 
+/**
+ * Scroll offset after a time-axis zoom of factor `r` anchored at viewport x `px`.
+ * Content left of the gutter (`g`) is fixed: only the part of the scroll past
+ * the gutter scales, so the point under the pointer stays under the pointer.
+ */
+export function zoomScroll(sl: number, px: number, g: number, r: number): number {
+  const a = Math.max(0, px - g);
+  return Math.max(0, (sl + a) * r - a);
+}
+
 /** Rect height of a laid node: bands carry their own `h`, everything else is NODE_H. */
 function nodeH(n: Record<string, unknown>): number {
   return Number(n.h ?? NODE_H);
@@ -482,14 +492,15 @@ document.getElementById("expandAll").addEventListener("click",function(){writeFo
 document.getElementById("collapseAll").addEventListener("click",function(){writeFold([],["all"]);lastJsonRaw=null;load();});
 
 /** Zoom the TIME axis: multiply px-per-minute around the pointer, re-render (labels stay crisp). */
-function setZoom(m){zoomMul=Math.min(16,Math.max(0.25,m));lastJson&&render(lastJson);}
+function zoomScroll(sl,px,g,r){var a=Math.max(0,px-g);return Math.max(0,(sl+a)*r-a);}
+function setZoom(m,px){var old=zoomMul;zoomMul=Math.min(16,Math.max(0.25,m));if(!lastJson)return;var r=zoomMul/old;var p=(px==null)?wrap.clientWidth/2:px;var sl=zoomScroll(wrap.scrollLeft,p,GUTTER,r);render(lastJson);wrap.scrollLeft=sl;if(typeof syncAxis==="function")syncAxis();}
 document.getElementById("zoomIn").addEventListener("click",function(){setZoom(zoomMul*1.5);});
 document.getElementById("zoomOut").addEventListener("click",function(){setZoom(zoomMul/1.5);});
 document.getElementById("resetZoom").addEventListener("click",function(){setZoom(1);});
 
 // trackpad pinch (wheel with ctrlKey) zooms around the pointer; plain wheel pans in time
 wrap.addEventListener("wheel",function(e){
-  if(e.ctrlKey||e.metaKey){e.preventDefault();setZoom(zoomMul*(e.deltaY<0?1.2:1/1.2));return;}
+  if(e.ctrlKey||e.metaKey){e.preventDefault();setZoom(zoomMul*(e.deltaY<0?1.2:1/1.2), e.clientX-wrap.getBoundingClientRect().left);return;}
   // plain two-finger scroll: vertical wheel scrolls the plot vertically; horizontal pans time
 }, {passive:false});
 
