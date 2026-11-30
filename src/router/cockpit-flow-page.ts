@@ -541,9 +541,9 @@ export const flowPageHtml = (): string => `<!doctype html>
 <title>PAI Work Flow</title>
 <style>
 :root{--bg:#10131a;--card:#181c26;--fg:#e4e8f1;--dim:#8b93a7;--line:#2a3040;--acc:#6b95f5}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
-/* sticky chrome: toolbar + legend + axis stay fixed; only the plot scrolls */
-#chrome{position:sticky;top:0;z-index:3;background:var(--bg);border-bottom:1px solid var(--line)}
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
+/* fixed chrome: toolbar + legend + axis stay at the top; only the plot scrolls */
+#chrome{flex:0 0 auto;background:var(--bg);border-bottom:1px solid var(--line)}
 header{display:flex;align-items:center;gap:12px;padding:8px 14px;flex-wrap:wrap}
 h1{font-size:15px;margin:0;font-weight:600}
 .tabs button,.toolbtn{background:var(--card);color:var(--fg);border:1px solid var(--line);padding:3px 12px;cursor:pointer;font:inherit}
@@ -556,11 +556,12 @@ h1{font-size:15px;margin:0;font-weight:600}
 #legend .box{display:inline-block;width:14px;height:10px;margin-right:4px;border-radius:3px;vertical-align:middle}
 #legend button{background:none;border:none;color:inherit;font:inherit;cursor:pointer;padding:0}
 /* the axis lives in a fixed strip above the scrolling plot, synced to scrollLeft */
-#axisStrip{position:relative;height:28px;overflow:hidden;border-bottom:1px solid var(--line);background:var(--bg)}
+#axisStrip{flex:0 0 auto;position:relative;height:28px;overflow:hidden;border-bottom:1px solid var(--line);background:var(--bg)}
 #axisInner{position:absolute;top:0;left:0;white-space:nowrap}
 #axisInner svg text{font-size:11px;fill:var(--dim)}
-/* one scrolling container for the whole plot; the gutter is sticky inside it */
-#wrap{overflow:auto;padding:10px 14px 20px;position:relative}
+/* one scrolling container filling the rest of the window, so its horizontal
+   scrollbar sits at the very bottom of the viewport */
+#wrap{flex:1 1 auto;min-height:0;overflow:auto;padding:10px 14px 20px;position:relative}
 svg text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
 .node rect{stroke:#2a3040;stroke-width:1}
 .node .cloud{stroke-dasharray:5 3;stroke:#e8873a}
