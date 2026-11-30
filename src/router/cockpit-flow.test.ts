@@ -338,6 +338,11 @@ describe("layoutFlow", () => {
 });
 
 describe("rendered SVG (flow page)", () => {
+  /** All lane ids present in a graph (topic lanes + the sessionless "none"). */
+  function allLanes(g: FlowGraph): Set<string> {
+    return new Set(layoutFlow(g).nodes.map((n) => n.lane));
+  }
+
   /** Pull the <script> body out of the served page so it can be run headless. */
   function pageScript(): string {
     const html = flowPageHtml();
@@ -362,7 +367,7 @@ describe("rendered SVG (flow page)", () => {
   }
 
   /** Run the page script against a fixture, settling its fetches. */
-  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>): Promise<{ svg: ShimEl; legend: ShimEl; fetchCalls: string[] }> {
+  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; fetchCalls: string[] }> {
     const els: Record<string, ShimEl> = {};
     for (const id of ["wrap", "svg", "tip", "stamp", "legend", "tabs", "axisStrip", "axisInner"]) els[id] = mkEl(id);
     const fetchCalls: string[] = [];
@@ -398,22 +403,28 @@ describe("rendered SVG (flow page)", () => {
     return out;
   }
 
+  /** Feed the page exactly what the server serves: a real layoutFlow output. */
+  function serve(g: FlowGraph, opts?: Parameters<typeof layoutFlow>[1]) {
+    const lay = layoutFlow(g, opts);
+    return runPage(lay.nodes, g.edges, { t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, width: lay.width, height: lay.height, ticks: lay.ticks, gutter: lay.gutter });
+  }
+
   it("draws no intersecting node rects and every node label inside its rect", async () => {
     const NOW = Date.parse("2026-11-30T00:50:00");
-    // a CaseLeaf run at x≈220-280 half-hidden behind another node, plus long labels
-    const nodes = [
-      { id: "session:sA", kind: "session", label: "Archiware migration orchestrator pipeline with a very long name indeed", state: "live", startedAt: NOW, lane: "session:sA" },
-      { id: "20261130-000849-98915", kind: "worker", label: "fix flow page overlaps and axis tick collisions everywhere", state: "done", startedAt: NOW, endedAt: NOW + 20 * 60_000, provider: "anthropic", model: "claude-opus-5-5", tier: "standard", lane: "session:sA" },
-      { id: "20261130-001000-11111", kind: "worker", label: "another long task label that would spill out of a narrow rect badly", state: "done", startedAt: NOW + 5 * 60_000, endedAt: NOW + 25 * 60_000, provider: "anthropic", model: "claude-sonnet-5-5", lane: "session:sA" },
-    ];
-    const edges = [{ from: "session:sA", to: "20261130-000849-98915", kind: "parent" }];
-    const { svg } = await runPage(nodes, edges);
+    // a run half-hidden behind another node, plus long labels; unfolded so the
+    // workers are real rects on the axis (the page renders exactly this payload)
+    const g = buildFlowGraph([
+      mk("20261130-000849-98915", { label: "fix flow page overlaps and axis tick collisions everywhere", session: { id: "sA", name: "Archiware migration orchestrator pipeline with a very long name indeed" }, started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49" }),
+      mk("20261130-001000-11111", { label: "another long task label that would spill out of a narrow rect badly", session: { id: "sA", name: "Archiware migration orchestrator pipeline with a very long name indeed" }, started: "2026-11-30 00:13:49", updated: "2026-11-30 00:33:49" }),
+    ], NOW);
+    const { svg } = await serve(g, { unfolded: allLanes(g) });
     const markup = svg.innerHTML;
     expect(markup).toContain("<rect");
 
     // no two node rects intersect (gutter boxes intentionally span their whole band)
-    const rects = parseRects(markup).filter((r) => !(r.x === 4 && r.w >= 200));
-    expect(rects.length).toBeGreaterThanOrEqual(3);
+    const rectsAll = parseRects(markup);
+    const rects = rectsAll.filter((r) => !(r.x === 4 && r.w >= 200));
+    expect(rects.length).toBeGreaterThanOrEqual(2);
     for (let i = 0; i < rects.length; i++) {
       for (let j = i + 1; j < rects.length; j++) {
         const a = rects[i]!, b = rects[j]!;
@@ -422,11 +433,12 @@ describe("rendered SVG (flow page)", () => {
     }
 
     // every node label lies within its rect (x ≥ rect.x, x + text width ≤ rect.x + rect.w)
+    // gutter-box labels live in the gutter column, so they are checked against gutter rects
     const texts = parseTexts(markup);
     expect(texts.length).toBeGreaterThan(0);
     for (const t of texts) {
       // some rect hosts this label: it starts inside it and its text ends before the right edge
-      const hosted = rects.some((r) => t.x >= r.x + 8 && t.x + t.text.length * CHAR_W <= r.x + r.w);
+      const hosted = rectsAll.some((r) => t.x >= r.x + 8 && t.x + t.text.length * CHAR_W <= r.x + r.w);
       expect(hosted).toBe(true);
     }
 
@@ -436,15 +448,19 @@ describe("rendered SVG (flow page)", () => {
   });
 
   it("skips axis ticks whose labels would collide (the 23:00/00:00 case)", async () => {
-    const t = Date.parse("2026-11-29T23:58:00");
-    const nodes = [
-      { id: "w1", kind: "worker", label: "late run", state: "done", startedAt: t, endedAt: t + 4 * 60_000 },
-      { id: "w2", kind: "worker", label: "after midnight run", state: "done", startedAt: t + 3 * 60_000, endedAt: t + 7 * 60_000 },
-    ];
-    // the sticky axis strip (not the plot svg) carries the tick labels
-    const { svg, axisInner } = await runPage(nodes, []);
+    // two runs across midnight: at the default scale their hour ticks would be
+    // ~19 px apart; the sticky axis strip must drop colliding labels
+    const g = buildFlowGraph([
+      mk("w1", { label: "late run", started: "2026-11-29 23:58:00", updated: "2026-11-30 00:02:00" }),
+      mk("w2", { label: "after midnight run", started: "2026-11-29 23:59:00", updated: "2026-11-30 00:05:00" }),
+    ], Date.parse("2026-11-30T00:50:00"));
+    const lay = layoutFlow(g);
+    // the page's own axis strip re-derives ticks and skips colliding ones
+    const { svg, axisInner } = await runPage(lay.nodes, g.edges, { t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, width: lay.width, height: lay.height, ticks: lay.ticks, gutter: lay.gutter });
     void svg;
     const axis = [...axisInner.innerHTML.matchAll(/<text x="([\d.-]+)"[^>]*>([^<]*)<\/text>/g)];
+    // the 23:00/00:00 labels would be ~15 px apart, so the strip drops one of them
+    expect(axis.length).toBeLessThan(lay.ticks.length);
     expect(axis.length).toBeGreaterThan(0);
     for (let i = 1; i < axis.length; i++) {
       expect(+axis[i]![1]! - +axis[i - 1]![1]!).toBeGreaterThanOrEqual(60);
