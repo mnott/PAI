@@ -207,13 +207,12 @@ export function topicName(label: string, id: string): string {
 }
 
 /** The topic lane a node belongs to: its session's topic, or the shared sessionless lane. */
-function topicOf(n: FlowNode): string {
+function topicOf(n: FlowNode, sessions: Map<string, string>): string {
   if (n.kind === "session") return `topic:${topicName(n.label, n.id.slice("session:".length))}`;
   const sid = n.sessionId;
   if (!sid) return "none";
   // workers join their launching session's topic, not their own label's
-  const s = graph.nodes.find((x) => x.id === `session:${sid}`);
-  return `topic:${topicName(s?.label ?? "", sid)}`;
+  return `topic:${sessions.get(sid) ?? sid}`;
 }
 
 /** A run's visible span on the axis: [start, end] with a live-run floor. */
@@ -258,11 +257,13 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
   }
 
   // topics: one lane per project display name; workers without a session share "none"
+  const sessionTopics = new Map<string, string>();
+  for (const n of graph.nodes) if (n.kind === "session") sessionTopics.set(n.id.slice("session:".length), topicName(n.label, n.id.slice("session:".length)));
   const topicIds = new Set<string>();
-  for (const n of graph.nodes) topicIds.add(topicOf(n));
+  for (const n of graph.nodes) topicIds.add(topicOf(n, sessionTopics));
   const lanes = [...topicIds].sort((a, b) => {
-    const sa = graph.nodes.filter((n) => topicOf(n) === a).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
-    const sb = graph.nodes.filter((n) => topicOf(n) === b).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
+    const sa = graph.nodes.filter((n) => topicOf(n, sessionTopics) === a).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
+    const sb = graph.nodes.filter((n) => topicOf(n, sessionTopics) === b).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
     return sa - sb || (a < b ? -1 : 1);
   });
 
@@ -299,7 +300,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
   const laid: FlowLayoutNode[] = [];
   let cursor = 0;
   for (const laneId of lanes) {
-    const members = graph.nodes.filter((n) => topicOf(n) === laneId);
+    const members = graph.nodes.filter((n) => topicOf(n, sessionTopics) === laneId);
     const workers = members.filter((n) => n.kind === "worker");
     const sessions = members.filter((n) => n.kind === "session").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
 
