@@ -150,9 +150,15 @@ function render(data){
   if(nodes.length&&!nodes[0].lane){ax=timeline(nodes);}
   var W=0,H=0;
   for(var i=0;i<nodes.length;i++){W=Math.max(W,(nodes[i].x||GUTTER)+(nodes[i].w||MIN_W)+40);H=Math.max(H,(nodes[i].y||0)+NODE_H+70);}
+  // the server's layoutFlow size wins when it is sent; node extents are the fallback
+  if(data.width!==undefined&&data.height!==undefined){W=Math.max(W,data.width);H=Math.max(H,data.height);}
   var t0=ax?ax.t0:(data.t0!==undefined?data.t0:0),t1=ax?ax.t1:(data.t1!==undefined?data.t1:t0+3600000);
   var pxPerMs=ax?ax.pxPerMs:scaleFor(t1-t0);
-  svg.setAttribute("width",Math.max(W,600));svg.setAttribute("height",Math.max(H,120));
+  var fw=Math.max(W,600),fh=Math.max(H,120);
+  svg.setAttribute("width",fw);svg.setAttribute("height",fh);
+  // without width/height the browser defaults to 300x150 and clips everything;
+  // viewBox matches so the canvas is exactly the layout size (no scaling)
+  svg.setAttribute("viewBox","0 0 "+fw+" "+fh);
   var out="";
   // time axis header + lane gridlines; ticks are skipped when their labels would collide
   var ticks=axisTicks(t0,t1,pxPerMs);
