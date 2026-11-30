@@ -635,6 +635,22 @@ describe("rendered SVG (flow page)", () => {
     expect(chainText!.text[0]).toBe("▸");
   });
 
+  it("every node <g> tag is closed and followed by its <rect> child", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    const g = buildFlowGraph([
+      mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
+      mk("w2", { state: "running", started: "2026-11-30 00:10:00", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
+    ], NOW);
+    const { svg } = await serve(g, { open: allLanes(g) });
+    const markup = svg.innerHTML;
+    // a missing ">" after data-tip makes the browser parse "<rect" as an attribute
+    expect(markup).not.toMatch(/data-tip="[^"]*"\s*<rect/);
+    const gNodes = (markup.match(/<g class="node[^>]*>/g) ?? []).length;
+    expect(gNodes).toBeGreaterThan(0);
+    const rectChildren = (markup.match(/<g class="node[^>]*>\s*<rect /g) ?? []).length;
+    expect(rectChildren).toBe(gNodes);
+  });
+
   it("legend toggles hide edge kinds", async () => {
     const NOW = Date.parse("2026-11-30T00:50:00");
     const nodes = [
