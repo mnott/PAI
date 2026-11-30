@@ -1830,9 +1830,16 @@ export function handleCockpit(
       // renders exactly what layoutFlow computed, and the overlap guarantee
       // holds on the coordinates actually drawn
       const graph = buildFlowGraph(kept, now);
-      // client-side fold state arrives as a comma-separated list of open ids (?open=)
-      const open = (url.searchParams.get("open") ?? "").split(",").filter(Boolean);
-      const lay = layoutFlow(graph, { unfolded: new Set(open) });
+      // client-side fold state arrives as ?open= and ?closed= comma-separated lists;
+      // the value "all" means Expand all / Collapse all for every lane and chain
+      const openRaw = url.searchParams.get("open") ?? "";
+      const closedRaw = url.searchParams.get("closed") ?? "";
+      const lay = layoutFlow(graph, {
+        allOpen: openRaw === "all",
+        allClosed: closedRaw === "all",
+        open: new Set(openRaw.split(",").filter(Boolean)),
+        closed: new Set(closedRaw.split(",").filter(Boolean)),
+      });
       send(200, "application/json", JSON.stringify({ nodes: lay.nodes, edges: graph.edges, t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, gutter: lay.gutter, ticks: lay.ticks, width: lay.width, height: lay.height, generatedAt: now }));
     } catch (e) {
       send(500, "application/json", JSON.stringify({ error: (e as Error).message }));
