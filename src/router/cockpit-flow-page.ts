@@ -70,7 +70,7 @@ h1{font-size:15px;margin:0;font-weight:600}
 var STATE_COLOR={"running":"#6b95f5","queued":"#8b93a7","done":"#46c47a","failed":"#ef6b6b","lost":"#ef6b6b","killed":"#ef6b6b","review":"#e8a43a","asking":"#e8a43a","deepfrozen":"#9a6bd8","live":"#6b95f5"};
 var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6"};
 var hidden={}; // edge kinds toggled off from the legend
-var GUTTER=210,PAD=10,MIN_W=48,TARGET_MINUTES=10,TARGET_MIN_W=60,MIN_TICK_GAP=60,NODE_H=52,ROW_H=74,LIVE_SPAN_MS=30*60000,HOUR=3600000,CHAR_W=6.2;
+var GUTTER=210,PAD=10,MIN_W=48,TARGET_MINUTES=10,TARGET_MIN_W=60,MIN_TICK_GAP=60,NODE_H=52,ROW_H=74,LIVE_SPAN_MS=30*60000,HOUR=3600000,CHAR_W=6.2,GAP_MS=5000;
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
 var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
 
@@ -130,11 +130,16 @@ function timeline(nodes){
     if(sess){sess.x=4;sess.y=maxRow*ROW_H+40;sess.w=GUTTER-4;maxRow++;}
     var ws=[];for(var i=0;i<g.length;i++)if(g[i].kind!=="session")ws.push(g[i]);
     ws.sort(function(a,b){return (a.startedAt||0)-(b.startedAt||0);});
+    // rows are packed GLOBALLY, not per lane: two lanes' runs may overlap in time
+    // and must never share a row band; strict overlap plus a boundary margin so
+    // a run that starts exactly when its predecessor ends does not touch (same
+    // rules as the server's layoutFlow)
     var occ=[];
     for(var j=0;j<ws.length;j++){var w=ws[j];var s=w.startedAt||t0;var e=Math.max(w.endedAt||s+LIVE_SPAN_MS,s+LIVE_SPAN_MS);
-      var r=1;while(occ[r]&&occ[r].some(function(o){return o.end>=s&&o.start<=e;}))r++;
+      var r=1;while(occ[r]&&occ[r].some(function(o){return o.end+GAP_MS>=s&&o.start-GAP_MS<=e;}))r++;
       (occ[r]||(occ[r]=[])).push({start:s,end:e});if(r>maxRow)maxRow=r;
-      w.x=axisX(s,t0,pxPerMs);w.y=r*ROW_H+40;w.w=Math.max(MIN_W,(e-s)*pxPerMs);}
+      w.lane=order[k];w.row=maxRow;
+      w.x=axisX(s,t0,pxPerMs);w.y=maxRow*ROW_H+40;w.w=Math.max(MIN_W,(e-s)*pxPerMs);}
   }
   return {t0:t0,t1:t1,pxPerMs:pxPerMs,maxRow:maxRow};
 }

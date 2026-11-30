@@ -281,6 +281,43 @@ describe("layoutFlow", () => {
     expect(w.x).toBeGreaterThanOrEqual(lay.gutter + 10);
   });
 
+  it("interleaved workers land in their own session's lane and never share a row across lanes", () => {
+    // 3 sessions with interleaved runs: every worker must sit in the lane of its
+    // launching session (children inherit the chain root), and two lanes' runs
+    // that overlap in time must be pushed to different rows — the old per-lane
+    // row packing let them collide.
+    const statuses: WorkerStatus[] = [
+      mk("sA-1", { session: { id: "sA", name: "PAI" }, started: "2026-11-29 10:00:00", updated: "2026-11-29 10:40:00" }),
+      mk("sB-1", { session: { id: "sB", name: "vmac" }, started: "2026-11-29 10:10:00", updated: "2026-11-29 10:50:00" }),
+      mk("sC-1", { session: { id: "sC", name: "Archiware" }, started: "2026-11-29 10:20:00", updated: "2026-11-29 11:00:00" }),
+      mk("sA-2", { session: { id: "sA", name: "PAI" }, started: "2026-11-29 10:30:00", updated: "2026-11-29 11:10:00" }),
+      mk("sB-child", { session: { id: "sB", name: "vmac" }, parent: "sB-1", started: "2026-11-29 10:45:00", updated: "2026-11-29 11:20:00" }),
+      mk("sC-2", { session: { id: "sC", name: "Archiware" }, started: "2026-11-29 10:55:00", updated: "2026-11-29 11:30:00" }),
+      mk("orphan", { started: "2026-11-29 10:05:00", updated: "2026-11-29 10:35:00" }),
+    ];
+    const lay = layoutFlow(buildFlowGraph(statuses, NOW));
+    for (const w of lay.nodes.filter((n) => n.kind === "worker")) {
+      const expected = w.sessionId ? `session:${w.sessionId}` : "none";
+      expect(w.lane).toBe(expected);
+    }
+    // every lane has its own session label row above its workers
+    for (const sid of ["sA", "sB", "sC"]) {
+      const sess = lay.nodes.find((n) => n.id === `session:${sid}`)!;
+      for (const w of lay.nodes.filter((n) => n.kind === "worker" && n.lane === `session:${sid}`)) {
+        expect(sess.y).toBeLessThan(w.y);
+      }
+    }
+    // zero rendered intersections on the final placement
+    let intersections = 0;
+    for (let i = 0; i < lay.nodes.length; i++) {
+      for (let j = i + 1; j < lay.nodes.length; j++) {
+        const a = lay.nodes[i], b = lay.nodes[j];
+        if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + 52 && b.y < a.y + 52) intersections++;
+      }
+    }
+    expect(intersections).toBe(0);
+  });
+
   it("session label text fits inside the gutter rect (truncated, never spilling)", () => {
     const g = buildFlowGraph([mk("w", { session: { id: "BF5EAF63-7399-40F5-A566-F2F7990F6", name: "Archiware migration orchestrator pipeline" } })], NOW);
     const lay = layoutFlow(g);

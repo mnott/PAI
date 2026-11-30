@@ -16,7 +16,7 @@ import { freezeAll, thawAll, realFreezeDeps, isFrozen, readFreeze } from "../wor
 import { readDeepfreeze } from "../workers/deepfreeze.js";
 import { createHash } from "node:crypto";
 import { cockpitHtml } from "./cockpit-page.js";
-import { buildFlowGraph } from "./cockpit-flow.js";
+import { buildFlowGraph, layoutFlow } from "./cockpit-flow.js";
 import { flowPageHtml } from "./cockpit-flow-page.js";
 import { resolveFromModule } from "../module-paths.js";
 import { expandHome, loadConfig, paiConfigFilePath, readMainConfigRaw } from "../daemon/config.js";
@@ -1824,8 +1824,13 @@ export function handleCockpit(
         const t = Date.parse(s.started.replace(" ", "T"));
         return Number.isFinite(t) && t >= floor;
       });
+      // serve the server-side layout too (x/y/lane/row): the page's client
+      // fallback re-lays-out and can draw overlapping rects; with x present it
+      // renders exactly what layoutFlow computed, and the overlap guarantee
+      // holds on the coordinates actually drawn
       const graph = buildFlowGraph(kept, now);
-      send(200, "application/json", JSON.stringify({ ...graph, generatedAt: now }));
+      const lay = layoutFlow(graph);
+      send(200, "application/json", JSON.stringify({ nodes: lay.nodes, edges: graph.edges, t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, gutter: lay.gutter, ticks: lay.ticks, width: lay.width, height: lay.height, generatedAt: now }));
     } catch (e) {
       send(500, "application/json", JSON.stringify({ error: (e as Error).message }));
     }
