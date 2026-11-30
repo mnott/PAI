@@ -94,7 +94,9 @@ final class Poller: ObservableObject {
             // Build-id poll: cheap (one GET of /cockpit), only while the popover or
             // main window is visible; reloads live views when the served build changes.
             while true {
-                if buildWatcher.pollDue(visible: visible || mainWindowOpen) {
+                let due = buildWatcher.pollDue(visible: visible || mainWindowOpen)
+                paiLog("app: build poll tick visible=\(visible) mainWindowOpen=\(mainWindowOpen) due=\(due)")
+                if due {
                     if await buildWatcher.refresh(base: EndpointManager.shared.baseURL) { reloadWebPanes() }
                 }
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -165,7 +167,13 @@ struct PAIApp: App {
             PopoverRoot(store: Store.shared, endpoints: EndpointManager.shared, visible: $poller.visible)
         } label: {
             Image(nsImage: makeMenuBarIcon())
-            Text(poller.title).task { poller.start(); DictationController.shared.start(); MainWindowController.onVisibilityChange = { [poller] open in poller.mainWindowOpen = open } }
+            // The label view is created at app launch, so this task runs once at startup.
+            Text(poller.title).task {
+                MainWindowController.onVisibilityChange = { [poller] open in poller.mainWindowOpen = open }
+                paiLog("app: menu bar label appeared; mainWindowOpen=\(poller.mainWindowOpen)")
+                poller.start()
+                DictationController.shared.start()
+            }
         }
         .menuBarExtraStyle(.window)
     }
