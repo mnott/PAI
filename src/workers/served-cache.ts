@@ -51,7 +51,11 @@ export function createServedModelCache(deps: { fetch?: (url: string) => Promise<
   const cache = new Map<string, { model: string | null; at: number }>();
   const inflight = new Map<string, Promise<void>>();
 
-  const refreshOne = (url: string): Promise<void> => {
+  /** one key per endpoint: trailing slashes and a bare /v1 suffix are the same server */
+  const keyOf = (url: string): string => url.replace(/\/+$/, "").replace(/\/v1$/, "");
+
+  const refreshOne = (raw: string): Promise<void> => {
+    const url = keyOf(raw);
     const hit = cache.get(url);
     if (hit && now() - hit.at < ttl) return Promise.resolve();
     const running = inflight.get(url);
@@ -66,10 +70,10 @@ export function createServedModelCache(deps: { fetch?: (url: string) => Promise<
 
   return {
     async refresh(urls) {
-      await Promise.all([...new Set(urls)].map(refreshOne));
+      await Promise.all([...new Set(urls.map(keyOf))].map(refreshOne));
     },
-    get(url) {
-      const hit = cache.get(url.replace(/\/+$/, "").replace(/\/v1$/, ""));
+    get(raw) {
+      const hit = cache.get(keyOf(raw));
       if (!hit || now() - hit.at >= ttl * 2) return null;
       return hit.model;
     },
