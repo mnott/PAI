@@ -66,7 +66,7 @@ export interface FlowJson {
 
 /** Page layout constants (mirror the server's cockpit-flow.ts). */
 const GUTTER = 210, PAD = 10, MIN_W = 48, TARGET_MINUTES = 10, TARGET_MIN_W = 60, MIN_TICK_GAP = 60,
-  NODE_H = 52, ROW_H = 74, LIVE_SPAN_MS = 30 * 60000, HOUR = 3600000, GAP_MS = 5000;
+  NODE_H = 52, ROW_H = 74, LANE_GAP = 10, LIVE_SPAN_MS = 30 * 60000, HOUR = 3600000, GAP_MS = 5000;
 
 function esc(s: string): string {
   const MAP: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -159,7 +159,7 @@ function timeline(nodes: FlowNodeJson[]): { t0: number; t1: number; pxPerMs: num
     }
     bandTop += rows + 1;
     laneTop.set(laneId, myTop);
-    laneBottom.set(laneId, (bandTop - 1) * ROW_H + 40 + NODE_H);
+    laneBottom.set(laneId, bandTop * ROW_H + 40 - LANE_GAP);
   }
   return { t0, t1, pxPerMs, laneTop, laneBottom };
 }
@@ -207,7 +207,7 @@ export function renderFlowSvg(data: FlowJson): string {
       const firstY = sess?.y ?? Math.min(...nodes.filter((n) => laneOf(n) === l).map((n) => n.y ?? 0));
       const maxRow = laneRows.get(l) ?? 0;
       laneTop.set(l, firstY);
-      laneBottom.set(l, (maxRow + 1) * ROW_H + 40 + NODE_H);
+      laneBottom.set(l, (maxRow + 1) * ROW_H + 40 - LANE_GAP);
     }
   }
 
@@ -231,7 +231,7 @@ export function renderFlowSvg(data: FlowJson): string {
   const orderedLanes = [...laneTop.keys()].sort((a, b) => (laneTop.get(a)! - laneTop.get(b)!));
   for (const l of orderedLanes) {
     const top = laneTop.get(l)!;
-    if (top > 40) out.push(`<line x1="0" y1="${top - ROW_H / 2}" x2="${W}" y2="${top - ROW_H / 2}" stroke="#2a3040" stroke-width="1"/>`);
+    if (top > 40) out.push(`<line x1="0" y1="${top - LANE_GAP / 2}" x2="${W}" y2="${top - LANE_GAP / 2}" stroke="#2a3040" stroke-width="1"/>`);
   }
 
   const byId: Record<string, FlowNodeJson> = {};

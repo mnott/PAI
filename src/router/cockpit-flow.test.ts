@@ -402,7 +402,7 @@ describe("rendered SVG (flow page)", () => {
   function parseNodeRects(svg: string): Rect[] {
     const out: Rect[] = [];
     for (const m of svg.matchAll(/<g class="node (sess|worker)[^"]*" data-id="([^"]*)"><title>[\s\S]*?<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)"/g)) {
-      out.push({ kind: m[1] as "session" | "worker", id: m[2]!, x: +m[3]!, y: +m[4]!, w: +m[5]!, h: +m[6]! });
+      out.push({ kind: m[1] === "sess" ? "session" : "worker", id: m[2]!, x: +m[3]!, y: +m[4]!, w: +m[5]!, h: +m[6]! });
     }
     return out;
   }
@@ -451,10 +451,11 @@ describe("rendered SVG (flow page)", () => {
       expect(r.y + r.h).toBeLessThanOrEqual(box!.y + box!.h);
     }
 
-    // no two node rects intersect
-    for (let i = 0; i < rects.length; i++) {
-      for (let j = i + 1; j < rects.length; j++) {
-        expect(overlaps(rects[i]!, rects[j]!)).toBe(false);
+    // no two worker node rects intersect (a gutter box legitimately spans its own lane)
+    const workerRects = rects.filter((r) => r.kind === "worker");
+    for (let i = 0; i < workerRects.length; i++) {
+      for (let j = i + 1; j < workerRects.length; j++) {
+        expect(overlaps(workerRects[i]!, workerRects[j]!)).toBe(false);
       }
     }
 
@@ -621,8 +622,8 @@ describe("rendered SVG (flow page)", () => {
       if (workers.length) {
         const lowest = Math.max(...workers.map((w) => w.y + w.h));
         expect(sess.y + sess.h).toBeGreaterThanOrEqual(lowest);
-        // the box is exactly as tall as the band: one row above the next lane's box
-        const others = rects.filter((r) => r.kind === "session" && r.id !== sess.id);
+        // the box ends above the next lane's box
+        const others = rects.filter((r) => r.kind === "session" && r.y > sess.y);
         for (const o of others) expect(sess.y + sess.h).toBeLessThanOrEqual(o.y);
       }
     }
