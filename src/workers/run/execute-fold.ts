@@ -32,7 +32,8 @@ import {
   setWorkerNote,
 } from "../status.js";
 import { certainContextWindow } from "../../utils/model-window.js";
-import { fallThroughReason } from "../policy.js";
+import { fallThroughReason, fallThroughReasonGuarded, localFirstReportGuard, reportInvalidMessage } from "../policy.js";
+import { readMode } from "../mode.js";
 import { isBenchmarkLabel } from "../../daemon/battery-guard.js";
 import { recordWarmup } from "../stagger.js";
 import { autoOrder, isQuotaFailure, nextAutoProvider, setCooldown } from "../routing.js";
@@ -89,7 +90,7 @@ import {
   runSucceeded,
   initContextWindow,
 } from "./stream.js";
-import { NO_REPORT_NUDGE_TEXT } from "./report-nudge.js";
+import { NO_REPORT_NUDGE_TEXT, buildReportFixNudge } from "./report-nudge.js";
 import { backgroundArgv } from "../priority.js";
 import { spawnOwned, preEventFailure, announcePane } from "./pane-handles.js";
 import {
@@ -859,6 +860,26 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     status.last = leftoverNote(resultGrace.leftover);
     appendLedger(ledger, "WORKER-LEFTOVER-ENDED", { id: wid, processes: resultGrace.leftover });
   }
+  // Local-first rule (2026-11-30): with `pai worker mode` local or a --local run, an invalid or missing
+  // report never falls through to the cloud. One local fix nudge on the same session first; if the
+  // report is still bad the run ends failed carrying the validator's message for the owning session.
+  const localFirst = headless && ranLocal(a, status) && localFirstReportGuard(readMode(), a.opts?.localFlag);
+  let localReportGuarded = false;
+  if (localFirst && !status.reportNormalised && status.claudeSession) {
+    const badWhy = fallThroughReasonGuarded(a.route, status, state.resultReport, label, true, false);
+    if (badWhy === "invalid report" || badWhy === "no report") {
+      const message = badWhy === "invalid report" ? reportInvalidMessage(status) : "no R report after the run ended";
+      appendLedger(ledger, "WORKER-REPORT-FIX-NUDGE", { id: wid, reason: message });
+      status.last = shortText(`local-first: report fix nudge (no cloud fall-through): ${message}`, 90);
+      saveStatus(logDir, status);
+      await continueSession(buildReportFixNudge(message));
+      const after = validateAg2(resultEvent?.result ?? "");
+      status.reportValid = after.ok;
+      status.reportErrors = after.errors;
+      if (after.ok) state.resultReport = parseWorkerReport(resultEvent?.result ?? "");
+      localReportGuarded = true;
+    }
+  }
   let reviewed = false;
   const finalRc = await finaliseRun({
     logDir,
@@ -886,7 +907,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     worktree,
     timedOut: status.timedOut ? (limit?.minutes ?? status.handoffMin) : undefined,
     cloudRun: (st) => headless && !isBenchmarkLabel(label) && !ranLocal(a, st),
-    fallThroughWhy: (st, rep) => (headless ? fallThroughReason(a.route, st, rep, label, ranLocal(a, st)) : null),
+    fallThroughWhy: (st, rep) => (headless ? fallThroughReasonGuarded(a.route, st, rep, label, ranLocal(a, st), localFirst) : null),
     onReviewed: () => {
       reviewed = true;
     },
@@ -895,12 +916,12 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
       // (unless it committed: finaliseRun keeps that one for review — and a run
       // kept for review is not escalated either; escalation starts from the
       // salvaged branch instead).
-      const failWhy = headless ? fallThroughReason(a.route, st, rep, label, ranLocal(a, st)) ?? (st.loopStopped ? "loop-guard stop" : null) : null;
+      const failWhy = headless ? fallThroughReasonGuarded(a.route, st, rep, label, ranLocal(a, st), localFirst) ?? (st.loopStopped ? "loop-guard stop" : null) : null;
       const escalated = headless && !st.handoffMin
         ? await tryEscalate(a, wid, st, rep, resultEvent?.result, worktree ? commitLines(worktree.dir, worktree.base) : [], failWhy, reviewed)
         : null;
       if (escalated !== null) return escalated;
-      const why = headless && !reviewed ? fallThroughReason(a.route, st, rep, label, ranLocal(a, st)) : null;
+      const why = headless && !reviewed ? fallThroughReasonGuarded(a.route, st, rep, label, ranLocal(a, st), localFirst) : null;
       if (why && a.route && !st.escalated) {
         // the local-only window or the session's escalate-off: the continuation runs on the same local provider again
         const to = ranLocal(a, st) ? fallThroughTarget(a, st) : CLOUD;

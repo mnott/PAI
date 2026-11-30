@@ -14,7 +14,8 @@ import { stopOriginFirst } from "./run/escalate.js";
 import { isReadOnlyJob } from "./run/stream.js";
 import { carryGoals } from "./note-delivery.js";
 import { budgetCheck, budgetProgress, distinctTestRuns, budgetText, emptySnapshot, fireBudget, initialBudgetMinutes, nextBudgetMinutes, parseExtendMinutes, reviewNote, DEFAULT_TIME_BUDGET } from "./time-budget.js";
-import { fallThroughReason } from "./policy.js";
+import { fallThroughReason, fallThroughReasonGuarded, localFirstReportGuard, reportInvalidMessage } from "./policy.js";
+import { buildReportFixNudge, REPORT_FIX_NUDGE_TEMPLATE } from "./run/report-nudge.js";
 import { parseBudget } from "./deadline.js";
 
 let dir: string;
@@ -1192,5 +1193,51 @@ describe("a loop-guard stop escalates once to the cloud", () => {
   it("an existing kill of a terminal run still refuses: only a loop-guard stop restarts", async () => {
     saveStatus(dir, queued({ state: "killed", rc: 143, promptFile: join(dir, "spec.txt") })); // killed by the operator, not the guard
     await expect(rerouteWorker("w1", "cloud", { logDir: dir, resolve: async () => ({ provider: "fakeB", description: "d" }), kill: async () => [], spawn: () => undefined })).rejects.toThrow(/is killed/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Local-first report guard (2026-11-30, Capgemini): a local run whose AG2
+// report is invalid or missing never falls through to the cloud when the
+// worker mode is `local` or the run was started with --local. Time-limit and
+// loop-guard handoffs keep their existing rules.
+// ---------------------------------------------------------------------------
+
+describe("local-first: an invalid report never falls through to the cloud", () => {
+  const route = { local: true, policy: "prefer-local" } as never;
+  const invalid = { reportValid: false, state: "failed", rc: 1, reportErrors: ["missing key r"] } as never;
+
+  it("mode local + invalid report -> no cloud fall-through reason", () => {
+    expect(localFirstReportGuard("local", undefined)).toBe(true);
+    expect(fallThroughReason(route, invalid, null, "task", true)).toBe("invalid report"); // the old rule still names it
+    expect(fallThroughReasonGuarded(route, invalid, null, "task", true, localFirstReportGuard("local", undefined))).toBeNull();
+  });
+
+  it("--local + invalid report -> no cloud fall-through reason", () => {
+    expect(localFirstReportGuard("balanced", true)).toBe(true);
+    expect(fallThroughReasonGuarded(route, invalid, null, "task", true, localFirstReportGuard("balanced", true))).toBeNull();
+  });
+
+  it("mode balanced without --local -> unchanged behaviour (cloud fall-through stays)", () => {
+    expect(localFirstReportGuard("balanced", undefined)).toBe(false);
+    expect(fallThroughReasonGuarded(route, invalid, null, "task", true, localFirstReportGuard("balanced", undefined))).toBe("invalid report");
+  });
+
+  it("a missing report is guarded the same way; a timeout and a loop stop are not", () => {
+    const noReport = { state: "failed", rc: 1 } as never;
+    expect(fallThroughReasonGuarded(route, noReport, null, "task", true, true)).toBeNull();
+    expect(fallThroughReasonGuarded(route, noReport, null, "task", true, false)).toBe("no report");
+    // out of scope: the time limit keeps its handoff rule even in local-first
+    expect(fallThroughReasonGuarded(route, { timedOut: true, state: "failed" } as never, null, "task", true, true)).toBe("max-minutes");
+    expect(fallThroughReasonGuarded(route, { rc: 143, state: "killed" } as never, null, "task", true, true)).toBeNull(); // operator kill, unchanged
+  });
+
+  it("the run ends carrying the validator's message; the nudge names it once", () => {
+    expect(reportInvalidMessage({ reportErrors: ["missing key r", "bad outcome"] })).toBe("invalid report: missing key r; bad outcome");
+    expect(reportInvalidMessage({})).toBe("invalid report: report failed its checks");
+    const nudge = buildReportFixNudge("invalid report: missing key r");
+    expect(nudge).toContain("Your report is invalid: invalid report: missing key r");
+    expect(nudge).toContain("rewrite the R report");
+    expect(REPORT_FIX_NUDGE_TEMPLATE).toContain("<MESSAGE>");
   });
 });

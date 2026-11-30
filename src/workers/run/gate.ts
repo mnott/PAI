@@ -38,7 +38,8 @@ import {
 } from "../status.js";
 import { resolveSession, resolveSpawnerSession } from "../scope.js";
 import { paneHandles } from "./pane-handles.js";
-import { committedFallThrough, fallThroughReason } from "../policy.js";
+import { committedFallThrough, fallThroughReasonGuarded, localFirstReportGuard } from "../policy.js";
+import { readMode } from "../mode.js";
 import {
   admitCap,
   providerCap,
@@ -392,7 +393,9 @@ export async function tryPoolRun(a: ExecuteArgs): Promise<number | null> {
     // then read the commits — without them the loop-stop escalation has no
     // trigger and the run ends without ever going up a tier (2026-10-23)
     const commits = st.worktreeDir && st.worktreeBase ? commitLines(st.worktreeDir, st.worktreeBase) : [];
-    const why = fallThroughReason(a.route, st, report, a.label, ranLocal(a, st)) ?? (st.loopStopped ? "loop-guard stop" : st.timedOut ? "max-minutes" : null);
+    // local-first rule (2026-11-30): mode local or --local never falls an invalid/missing report through to the cloud
+    const localFirst = localFirstReportGuard(readMode(), a.opts?.localFlag);
+    const why = fallThroughReasonGuarded(a.route, st, report, a.label, ranLocal(a, st), localFirst) ?? (st.loopStopped ? "loop-guard stop" : st.timedOut ? "max-minutes" : null);
     // kept for review (it committed) stays: no cloud re-run, no escalation
     const reviewed = st.handoffMin ? null : committedFallThrough(why, commits);
     const escalated = st.handoffMin ? null : await tryEscalate(a, wid, st, report, resp.resultEvent?.result, commits, why, !!reviewed);
