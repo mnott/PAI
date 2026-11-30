@@ -5,6 +5,7 @@ import PAIMenuBarCore
 // prints the four panels as the popover would show them.
 // Usage: PAIMenuBarDump [baseURL]
 //        PAIMenuBarDump --ane-sample SECONDS   (in-process IOReport ANE power, no network)
+//        PAIMenuBarDump --build-watch          (dry-run the build-id watcher: refresh twice against two fake responses)
 let args = CommandLine.arguments.dropFirst()
 
 /// True when the args ask for an ANE power sample instead of the router dump.
@@ -35,9 +36,28 @@ if let secs = aneSampleSeconds(Array(args)) {
     exit(0)
 }
 
+if args.contains("--build-watch") {
+    // Dry run of the reload decision: read the live build id, then simulate a
+    // rebuild by pinning `seen` to an old id and re-reading. Logs go to
+    // ~/Library/Logs/PAI/app.log — the "build changed -> reload" line proves it.
+    let watcher = BuildWatcher()
+    let base = URL(string: args.first ?? "http://127.0.0.1:8790")!
+    @MainActor func watchRun() async {
+        let first = await watcher.refresh(base: base)
+        print("refresh #1 (first read): changed=\(first) seen=\(watcher.seen ?? "nil")")
+        watcher.seen = "old-build-id"
+        let changed = await watcher.refresh(base: base)
+        print("refresh #2 (build changed old-build-id -> served): changed=\(changed) generation=\(watcher.generation)")
+        print("log written to \(paiLogURL().path)")
+        exit(changed ? 0 : 1)
+    }
+    Task { await watchRun() }
+    RunLoop.main.run()
+}
+
 let base = URL(string: args.first ?? "http://127.0.0.1:8790")!
 
-@MainActor func run() async {
+@MainActor func dumpRun() async {
     let store = Store()
     await store.refresh(baseURL: base, forceData: true)
     if let e = store.error { print(e); exit(1) }
@@ -88,5 +108,5 @@ let base = URL(string: args.first ?? "http://127.0.0.1:8790")!
     print("title: \(menuTitle(running: running, gpu: c?.gpu))")
     exit(0)
 }
-Task { await run() }
+Task { await dumpRun() }
 RunLoop.main.run()

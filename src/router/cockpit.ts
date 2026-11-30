@@ -1593,9 +1593,11 @@ let buildId: string | null = null;
 export function setCockpitBuildId(id: string | null): void {
   buildId = id;
 }
-/** This router's page build: a hash of the page source it serves, fixed for the life of the process. */
+/** This router's page build: a hash of the page sources it serves (cockpit +
+ *  flow), fixed for the life of the process. The flow page is hashed too so a
+ *  flow-only rebuild changes the id and the app's build watcher reloads it. */
 function cockpitBuildId(): string {
-  return (buildId ??= createHash("sha1").update(cockpitHtml()).digest("hex").slice(0, 12));
+  return (buildId ??= createHash("sha1").update(cockpitHtml() + "\n" + flowPageHtml()).digest("hex").slice(0, 12));
 }
 
 /**
