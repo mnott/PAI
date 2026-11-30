@@ -645,3 +645,41 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
   for (const n of laid) width = Math.max(width, n.x + n.w + 40);
   return { nodes: laid, width, height: cursor * ROW_H + 60, t0, t1, pxPerMs, gutter: GUTTER, ticks };
 }
+
+/**
+ * Map graph edges (raw ids) onto the rendered node ids. Laid nodes carry lane and
+ * chain prefixes ("topic:PAI/chain:2026…") that raw edge endpoints never match, so
+ * without this the page finds no endpoint pair and draws zero lines. A member of a
+ * collapsed bar/chain maps to its container; a bare worker maps to its rendered id;
+ * a session maps to its lane's gutter box (the trunk start). Edges whose ends map to
+ * the same node or to nothing are dropped, and duplicates collapse on (from,to,kind).
+ */
+export function remapEdges(nodes: FlowLayoutNode[], edges: FlowEdge[]): FlowEdge[] {
+  const rawToRendered = new Map<string, string>();
+  for (const n of nodes) {
+    if (n.id.endsWith("/gutter") || n.id.endsWith("/bar")) continue; // containers are not endpoints
+    if (n.memberIds?.length) for (const m of n.memberIds) rawToRendered.set(m, n.id);
+    else rawToRendered.set(n.id, n.id);
+  }
+  const sessionLane = new Map<string, string>(); // session id → lane whose gutter holds it
+  for (const g of nodes) {
+    if (!g.id.endsWith("/gutter")) continue;
+    for (const sid of g.sessions ?? []) sessionLane.set(sid, g.lane);
+  }
+  const seen = new Set<string>();
+  const out: FlowEdge[] = [];
+  for (const e of edges) {
+    let from: string | undefined;
+    if (e.from.startsWith("session:")) {
+      const lane = sessionLane.get(e.from.slice("session:".length));
+      from = lane ? `${lane}/gutter` : undefined;
+    } else from = rawToRendered.get(e.from);
+    const to = rawToRendered.get(e.to);
+    if (!from || !to || from === to) continue;
+    const key = `${e.kind}\u0000${from}\u0000${to}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ from, to, kind: e.kind });
+  }
+  return out;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildFlowGraph, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
+import { buildFlowGraph, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, remapEdges, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
 import { fitText, flowPageHtml } from "./cockpit-flow-page.js";
 import type { WorkerStatus } from "../workers/status.js";
 
@@ -373,6 +373,26 @@ describe("layoutFlow", () => {
     expect(layoutFlow(g).nodes.find((n) => n.id === "topic:Alpha/gutter")?.collapsed).toBeUndefined();
     const folded = layoutFlow(g, { closed: new Set(["topic:Alpha"]) });
     expect(folded.nodes.find((n) => n.id === "topic:Alpha/bar")?.collapsed).toBe(true);
+  });
+
+  it("remapEdges: two workers in an unfolded chain → 1 continuation edge between rendered ids; folded chain → 0 internal edges", () => {
+    const g = buildFlowGraph([mk("A"), mk("B", { resumedFrom: "A" })], NOW);
+    expect(g.edges.some((e) => e.kind === "continuation" && e.from === "A" && e.to === "B")).toBe(true);
+    // unfolded: both endpoints exist as raw ids in the graph but not among node ids;
+    // remap must land them on the rendered chain-prefixed ids
+    const openAll = layoutFlow(g, { allOpen: true });
+    expect(openAll.nodes.some((n) => n.id === "A")).toBe(false);
+    const mapped = remapEdges(openAll.nodes, g.edges);
+    const cont = mapped.filter((e) => e.kind === "continuation");
+    expect(cont).toHaveLength(1);
+    expect(cont[0]!.from).toBe("none/chain:A");
+    expect(cont[0]!.to).toBe("none/chain:B");
+    // every remapped endpoint is a node the page actually renders
+    const ids = new Set(openAll.nodes.map((n) => n.id));
+    for (const e of mapped) expect(ids.has(e.from) && ids.has(e.to)).toBe(true);
+    // folded chain: A and B share one rendered node → internal edge dropped
+    const folded = layoutFlow(g, { allOpen: true, closed: new Set(["chain:A"]) });
+    expect(remapEdges(folded.nodes, g.edges).filter((e) => e.kind === "continuation")).toHaveLength(0);
   });
 
   it("hash round-trips explicit open and closed lists together with filters", () => {
