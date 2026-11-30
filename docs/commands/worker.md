@@ -185,6 +185,30 @@ pai worker usage --label armA --since 2026-10-18T06:00:00 --json
 
 See also: `pai audit tokens usage`, `pai worker ps`
 
+### pai worker stats
+
+Per-instance serving stats for the local A/B engines
+
+```
+pai worker stats [options]
+```
+
+`--by instance` answers which engine instance actually served the work: turns per engine key (summed from what the router recorded on each routed turn), runs that touched it, the runs whose majority of turns went to it with their outcome (done / failed / handed off / no report), and the median duration and median turns of those runs. The engine key carries the display label of the model that instance serves when the router learned it. Only workers started in the window count (--since, default 24h).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--by instance` | string | — | Aggregate dimension; only `instance` is supported |
+| `--since WHEN` | string | — | Only workers started at or after WHEN (ISO time, or 1h / 30m); default 24h |
+| `--json` | flag | — | Machine-readable JSON output |
+
+```sh
+pai worker stats --by instance
+pai worker stats --by instance --since 24h
+pai worker stats --by instance --since 7d
+```
+
+See also: `pai worker ps`, `pai worker usage`
+
 ### pai worker watch
 
 Stream evidence about workers, one line per event (for a monitor)
@@ -2213,6 +2237,7 @@ See also: `pai worker providers`
 | `pai worker resume` | Continue a finished worker with a new instruction, or release a paused one |
 | `pai worker ps` | List this session's workers, running and finished |
 | `pai worker usage` | Token totals per provider and model for a set of workers |
+| `pai worker stats` | Per-instance serving stats for the local A/B engines |
 | `pai worker watch` | Stream evidence about workers, one line per event (for a monitor) |
 | `pai worker follow` | Watch a worker live, or all running workers |
 | `pai worker replay` | Print the transcript of one worker |

@@ -31,10 +31,13 @@ import { agentClaudeArgs, agentLabel, deriveLabel, loadAgent, modelToClass } fro
 import { followTailOutput, followWorkers,psOutput, replayOutput, statusLineOutput } from "../../workers/viewer.js";
 import { checkPaneForWorker, closeEndedPanes, openFollowPane, paneMayClose, openPaneForWorker, resolveHostSession, workerEnded } from "../../workers/pane.js";
 import { renderUsage, usageJson, parseWhen, workerUsage } from "../../workers/usage.js";
+import { aggregateInstances, formatInstanceStats, type RunAttribution } from "../../workers/instance-stats.js";
+import { readLiveInstances } from "../../workers/local-instances.js";
+import { instanceLabels } from "../../workers/served-instances.js";
 import { workerFreezeCommand, workerThawCommand } from "./freeze.js";
 import { setWorkerPaused } from "../../workers/engine-control.js";
 import { resumeWorker } from "../../workers/preempt.js";
-import { ageOf, elapsedOf, loadStatus, nowStamp, saveStatus, setWorkerNote } from "../../workers/status.js";
+import { ageOf, elapsedOf, loadStatus, loadStatuses, nowStamp, saveStatus, setWorkerNote, type WorkerStatus } from "../../workers/status.js";
 import { parseExtendMinutes } from "../../workers/time-budget.js";
 import { appendLedger } from "../../workers/ledger.js";
 import { normalizeTopic } from "../../workers/topic.js";
@@ -648,6 +651,53 @@ const usageCommand: CommandDef = {
           ? JSON.stringify({ ...(usageJson(rep) as object), help }, null, 2)
           : renderUsage(rep, { workers: true }) + (help.length ? `\n\nhelp calls:\n${renderHelpReport(help)}` : "")
       );
+    }),
+};
+
+const statsCommand: CommandDef = {
+  name: "stats",
+  summary: "Per-instance serving stats for the local A/B engines",
+  description:
+    "`--by instance` answers which engine instance actually served the work: turns per engine key (summed from what the router recorded on each routed turn), runs that touched it, the runs whose majority of turns went to it with their outcome (done / failed / handed off / no report), and the median duration and median turns of those runs. The engine key carries the display label of the model that instance serves when the router learned it. Only workers started in the window count (--since, default 24h).",
+  options: [
+    { name: "by", type: "string", value: "instance", summary: "Aggregate dimension; only `instance` is supported" },
+    { name: "since", type: "string", value: "WHEN", summary: "Only workers started at or after WHEN (ISO time, or 1h / 30m); default 24h" },
+    OPT.json,
+  ],
+  examples: ["pai worker stats --by instance", "pai worker stats --by instance --since 24h", "pai worker stats --by instance --since 7d"],
+  seeAlso: ["pai worker ps", "pai worker usage"],
+  run: (ctx) =>
+    guard("pai worker stats --by instance", () => {
+      if (str(ctx.opts.by) !== "instance") {
+        out("usage: pai worker stats --by instance [--since 24h]");
+        return;
+      }
+      const dir = logDir();
+      const since = parseWhen(str(ctx.opts.since) || "24h");
+      const statuses = loadStatuses(dir).filter((s) => {
+        if (!s.instanceCounts || !Object.values(s.instanceCounts).some((n) => n > 0)) return false;
+        const at = new Date(s.started.includes("T") ? s.started : s.started.replace(" ", "T"));
+        return !Number.isNaN(at.getTime()) && at >= since;
+      });
+      const runs: RunAttribution[] = statuses.map((s) => ({
+        id: s.id,
+        outcome: s.handoffMin !== undefined || s.handoffNote ? "handed-off" : s.state === "done" ? "done" : s.state === "failed" || s.state === "killed" || s.state === "lost" ? "failed" : s.state === "review" ? "no-report" : null,
+        instanceCounts: s.instanceCounts,
+      }));
+      const labels = instanceLabels(readLiveInstances(dir), dir);
+      const durMsOf = (s: WorkerStatus): number | null => {
+        if (typeof s.secs === "number") return s.secs * 1000;
+        const at = new Date(s.started.includes("T") ? s.started : s.started.replace(" ", "T"));
+        const up = new Date(s.updated.includes("T") ? s.updated : s.updated.replace(" ", "T"));
+        if (Number.isNaN(at.getTime()) || Number.isNaN(up.getTime())) return null;
+        return Math.max(0, up.getTime() - at.getTime());
+      };
+      const byId = new Map(statuses.map((s) => [s.id, s]));
+      const aggs = aggregateInstances(runs, {
+        durMsOf: (r) => { const s = byId.get(r.id); return s ? durMsOf(s) : null; },
+        labelOf: (e) => labels[e] ?? null,
+      });
+      out(flag(ctx, "json") ? JSON.stringify(aggs, null, 2) : formatInstanceStats(aggs));
     }),
 };
 
@@ -1775,6 +1825,7 @@ export const workerCommand: CommandDef = {
     resumeCommand,
     psCommand,
     usageCommand,
+    statsCommand,
     watchCommand,
     followCommand,
     replayCommand,
