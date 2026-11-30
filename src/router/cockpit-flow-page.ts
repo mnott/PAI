@@ -31,7 +31,12 @@ export function fitText(text: string, w: number): string {
 }
 
 /** Layout constants shared by the server layout and the page renderer. */
-const GUTTER = 210, PAD = 10, MIN_W = 48, NODE_H = 52;
+const GUTTER = 210, PAD = 10, MIN_W = 48, NODE_H = 52, SESS_X = 4;
+
+/** Rect height of a laid node: bands carry their own `h`, everything else is NODE_H. */
+function nodeH(n: Record<string, unknown>): number {
+  return Number(n.h ?? NODE_H);
+}
 
 /** Escape for XML/SVG markup. */
 export function escXml(s: string): string {
@@ -66,8 +71,9 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
 
   let W = gutter, H = NODE_H + 70;
   for (const n of nodes) {
+    if (String(n.kind ?? "") === "band") continue; // decorative background, never defines the canvas
     W = Math.max(W, Number(n.x ?? gutter) + Number(n.w ?? MIN_W) + 40);
-    H = Math.max(H, Number(n.y ?? 0) + NODE_H + 70);
+    H = Math.max(H, Number(n.y ?? 0) + nodeH(n) + 70);
   }
   if (data.width !== undefined) W = Math.max(W, data.width);
   if (data.height !== undefined) H = Math.max(H, data.height);
@@ -88,6 +94,16 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
 
   const byId: Record<string, Record<string, unknown>> = {};
   for (const n of nodes) byId[String(n.id)] = n;
+
+  // topic bands: subtle background from the gutter across the full plot width over
+  // all the topic's rows, drawn under everything; topic name at its top-left corner
+  for (const n of nodes) {
+    if (String(n.kind ?? "") !== "band") continue;
+    const x = Number(n.x ?? SESS_X), y = Number(n.y ?? 0), w = Number(n.w ?? GUTTER - SESS_X), h = nodeH(n);
+    out += `<g class="band" data-id="${escXml(String(n.id))}">`
+      + `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="#243156" opacity="0.35"/>`
+      + "</g>";
+  }
 
   // session→worker parent edges render as ONE horizontal trunk per lane plus a
   // vertical tick into each top-level worker — not a curve per worker. The trunk
@@ -132,8 +148,8 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
 
   // merge markers: a merged run lands on the axis at its end time
   for (const n of nodes) {
-    if (!n.merged) continue;
-    const mx = axisX(Number(n.endedAt ?? n.startedAt ?? t0)), my = Number(n.y ?? 0) + NODE_H / 2;
+    if (!n.merged || String(n.kind ?? "") === "band") continue;
+    const mx = axisX(Number(n.endedAt ?? n.startedAt ?? t0)), my = Number(n.y ?? 0) + nodeH(n) / 2;
     out += `<line class="merge-mark" x1="${mx}" y1="${my - 9}" x2="${mx}" y2="${my + 9}"/><text x="${mx + 4}" y="${my + 4}" fill="#46c47a" font-size="10">merged</text>`;
   }
 
@@ -141,6 +157,7 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
   // every label is clipped to its rect and the full text goes in a <title> tooltip
   for (const n of nodes) {
     const kind = String(n.kind ?? "worker");
+    if (kind === "band") continue; // already drawn as background above
     const collapsed = !!n.collapsed;
     const cls = kind === "session" ? `node sess${collapsed ? " bar" : ""}` : "node worker";
     const extra = (n.cloud ? " cloud" : "") + (n.merged ? " merged" : "");
@@ -162,7 +179,7 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
 
     const chev = collapsed || kind === "session" ? (collapsed ? "▸" : "▾") : "";
     out += `<g class="${cls}${extra}" data-id="${escXml(id)}" data-fold="${collapsed || kind === "session" ? escXml(id) : ""}"><title>${escXml(fullText)}</title>`
-      + `<rect x="${x}" y="${y}" width="${w}" height="${NODE_H}" rx="8" fill="${fill}"`
+      + `<rect x="${x}" y="${y}" width="${w}" height="${nodeH(n)}" rx="8" fill="${fill}"`
       + (n.cloud ? ' stroke-dasharray="5 3" stroke="#e8873a"' : "") + (n.merged ? ' stroke="#46c47a" stroke-width="2.4"' : "") + "/>";
 
     if (collapsed && n.counts) {
@@ -199,7 +216,8 @@ const PAGE_SCRIPT = String.raw`(function(){
 var STATE_COLOR={"running":"#6b95f5","queued":"#8b93a7","done":"#46c47a","failed":"#ef6b6b","lost":"#ef6b6b","killed":"#ef6b6b","review":"#e8a43a","asking":"#e8a43a","deepfrozen":"#9a6bd8","live":"#6b95f5"};
 var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6"};
 var hidden={}; // edge kinds toggled off from the legend
-var GUTTER=210,PAD=10,MIN_W=48,NODE_H=52,CHAR_W=6.2,HOUR=3600000;
+var GUTTER=210,PAD=10,MIN_W=48,NODE_H=52,SESS_X=4,CHAR_W=6.2,HOUR=3600000;
+function nodeH(n){return n.h||NODE_H;}
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
 var zoomMul=1; // px-per-minute multiplier vs the server default; 1 = default scale
 var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
@@ -269,6 +287,7 @@ function syncAxis(){axisInner.style.transform="translateX("+(-wrap.scrollLeft)+"
 function scaled(data){
   var m=zoomMul,nodes=[];
   for(var i=0;i<data.nodes.length;i++){var n=data.nodes[i];
+    if(n.kind==="band"){nodes.push(Object.assign({},n,{x:SESS_X,w:(data.width||GUTTER)-SESS_X}));continue;} // bands always span the full plot width
     nodes.push(Object.assign({},n,{x:(n.x-GUTTER)*m+GUTTER,w:Math.max(MIN_W,(n.w||MIN_W)*m)}));}
   var W=data.width||GUTTER;for(var i=0;i<nodes.length;i++)W=Math.max(W,nodes[i].x+(nodes[i].w||MIN_W)+40);
   return {nodes:nodes,edges:data.edges,t0:data.t0,t1:data.t1,pxPerMs:(data.pxPerMs||0)*m,gutter:GUTTER,width:W,height:data.height};
@@ -277,7 +296,7 @@ function scaled(data){
 function render(data){
   var s=scaled(data);
   var W=0,H=0;
-  for(var i=0;i<s.nodes.length;i++){W=Math.max(W,(s.nodes[i].x||GUTTER)+(s.nodes[i].w||MIN_W)+40);H=Math.max(H,(s.nodes[i].y||0)+NODE_H+70);}
+  for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(n.kind==="band")continue;W=Math.max(W,(n.x||GUTTER)+(n.w||MIN_W)+40);H=Math.max(H,(n.y||0)+nodeH(n)+70);}
   if(s.width!==undefined)W=Math.max(W,s.width);if(s.height!==undefined)H=Math.max(H,s.height);
   var fw=Math.max(W,600),fh=Math.max(H,120);
   svg.setAttribute("width",fw);svg.setAttribute("height",fh);
@@ -286,6 +305,13 @@ function render(data){
   svg.setAttribute("viewBox","0 0 "+fw+" "+fh);
   var out="";
   var byId={};for(var i=0;i<s.nodes.length;i++)byId[s.nodes[i].id]=s.nodes[i];
+  // topic bands: subtle background from the gutter across the full plot width over
+  // all the topic's rows, drawn under everything; topic name at its top-left corner
+  for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(n.kind!=="band")continue;
+    var bx=n.x||SESS_X,by=n.y||0,bw=n.w||(GUTTER-SESS_X),bh=nodeH(n);
+    out+='<g class="band" data-id="'+esc(n.id)+'">'
+      +'<rect x="'+bx+'" y="'+by+'" width="'+bw+'" height="'+bh+'" rx="10" fill="#243156" opacity="0.35"/>'
+      +'<text x="'+(bx+10)+'" y="'+(by+14)+'" fill="#8b93a7" font-size="10">'+esc(n.label||"")+'</text></g>';}
   // session→worker parents render as ONE horizontal trunk per lane plus a tick
   // into each top-level worker — not a curve per worker.
   var lanes=[];for(var i=0;i<s.nodes.length;i++){var l=s.nodes[i].lane;if(l&&lanes.indexOf(l)<0)lanes.push(l);}
@@ -313,8 +339,8 @@ function render(data){
     out+='<path d="M'+x1+' '+y1+' C'+mx+' '+y1+' '+mx+' '+y2+' '+x2+' '+y2+'" fill="none" style="'+(EDGE_STYLE[e.kind]||EDGE_STYLE.handoff)+'"/>';
   }
   // merge markers: a merged run lands on the axis at its end time
-  for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(!n.merged)continue;
-    var mx2=axisX(n.endedAt||n.startedAt,s.t0,s.pxPerMs),my=(n.y||0)+NODE_H/2;
+  for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(!n.merged||n.kind==="band")continue;
+    var mx2=axisX(n.endedAt||n.startedAt,s.t0,s.pxPerMs),my=(n.y||0)+nodeH(n)/2;
     out+='<line class="merge-mark" x1="'+mx2+'" y1="'+(my-9)+'" x2="'+mx2+'" y2="'+(my+9)+'"/><text x="'+(mx2+4)+'" y="'+(my+4)+'" fill="#46c47a" font-size="10">merged</text>';
   }
   // nodes: topic gutter boxes in the fixed left column, workers/bars on the axis;
@@ -325,7 +351,8 @@ function render(data){
   for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];
     if(n.collapsed&&String(n.id).slice(-4)==="/bar")foldedTopics[String(n.id).slice(0,-4)]=true;}
   for(var i=0;i<s.nodes.length;i++){
-    var n=s.nodes[i];var collapsed=!!n.collapsed;
+    var n=s.nodes[i];if(n.kind==="band")continue; // already drawn as background above
+    var collapsed=!!n.collapsed;
     var cls=n.kind==="session"?("node sess"+(collapsed?" bar":"")):"node worker";
     var extra=(n.cloud?" cloud":"")+(n.merged?" merged":"");
     var fill=collapsed?"#31405e":(n.kind==="session"?"#243156":(STATE_COLOR[n.state]||"#8b93a7"));
@@ -346,7 +373,7 @@ function render(data){
     // the full text goes in data-tip, consumed by the custom #tip div; a native <title>
     // would stack a second browser tooltip on top of it
     out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+(foldId?' data-fold="'+esc(foldId)+'"':"")+openAttr+' data-tip="'+esc(fullText)+'">'
-      +'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+NODE_H+'" rx="8" fill="'+fill+'"'+hit
+      +'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+nodeH(n)+'" rx="8" fill="'+fill+'"'+hit
       +(n.cloud?' stroke-dasharray="5 3" stroke="#e8873a"':"")+(n.merged?' stroke="#46c47a" stroke-width="2.4"':"")+'/>';
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);
       out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(chev)+esc(fitText(n.label||"",inner))+'</text>'

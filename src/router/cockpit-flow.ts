@@ -7,7 +7,7 @@
 
 import type { WorkerStatus } from "../workers/status.js";
 
-export type FlowNodeKind = "session" | "worker";
+export type FlowNodeKind = "session" | "worker" | "band";
 export type FlowEdgeKind = "parent" | "continuation" | "fallthrough" | "handoff" | "merge";
 
 export interface FlowNode {
@@ -186,6 +186,8 @@ export interface FlowLayoutNode extends FlowNode {
   /** Topic lane id (the folded top level). */
   lane: string;
   row: number;
+  /** Rect height — defaults to NODE_H; a topic band spans its whole row block. */
+  h?: number;
   /** Epoch ms the node spans to (its own end, or the lane's span start). */
   spanEnd: number;
   /** Topic display name (project name without id suffix). */
@@ -245,6 +247,7 @@ export function nodeMatches(n: FlowNode, f: FlowFilterState, topicLabel?: string
     const hay = searchText(n) + " " + (topicLabel ?? "").toLowerCase();
     if (!hay.includes(f.query.toLowerCase())) return false;
   }
+  if (n.kind === "band") return false; // decorative background, never a filter target
   if (n.kind === "session") {
     // a gutter box/bar is judged by its members; a bare session node by itself
     if (f.hosts.size && !(!n.host || f.hosts.has(n.host))) return false;
@@ -532,7 +535,8 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
     const topicOpen = isOpen(laneId, autoOpenTopic.get(laneId) === true) || searchOpen.has(laneId);
 
     if (!topicOpen) {
-      // ONE row: summary bar spanning the topic's active time, counts per state
+      // ONE row: summary bar spanning the topic's active time, counts per state;
+      // the band behind it spans the whole plot width like an open topic's band
       let sMin = Infinity, sMax = -Infinity;
       const counts: Record<string, number> = {};
       for (const w of workers) {
@@ -542,6 +546,10 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
         counts[w.state] = (counts[w.state] ?? 0) + 1;
       }
       const label = laneId === "none" ? "(no session)" : laneId.slice("topic:".length);
+      laid.push({
+        id: `${laneId}/band`, kind: "band", label, state: "live", startedAt: sMin === Infinity ? t0 : sMin,
+        x: SESS_X, y: cursor * ROW_H + 32, w: GUTTER - SESS_X, h: ROW_H, lane: laneId, row: cursor, spanEnd: sMin === Infinity ? t0 : sMin, topic: label,
+      });
       laid.push({
         id: `${laneId}/bar`, kind: "session", label, state: "live", startedAt: sMin === Infinity ? t0 : sMin,
         x: GUTTER + PAD, y: cursor * ROW_H + 40, w: Math.max(MIN_W, (sMax - sMin) * pxPerMs), lane: laneId, row: cursor,
@@ -628,12 +636,17 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       }
     }
 
-    // the topic's gutter box fills its whole band so it stays aligned with its rows
+    // the topic's band: a subtle background rect from the gutter across the full
+    // plot width over all its rows; the gutter box is exactly as tall as the band
     const bandRows = 1 + localRows;
     const label = laneId === "none" ? "(no session)" : laneId.slice("topic:".length);
     laid.push({
+      id: `${laneId}/band`, kind: "band", label, state: "live", startedAt: sessions[0]?.startedAt ?? t0,
+      x: SESS_X, y: cursor * ROW_H + 32, w: GUTTER - SESS_X, h: bandRows * ROW_H, lane: laneId, row: cursor, spanEnd: sessions[0]?.startedAt ?? t0, topic: label,
+    });
+    laid.push({
       id: `${laneId}/gutter`, kind: "session", label, state: "live", startedAt: sessions[0]?.startedAt ?? t0,
-      x: SESS_X, y: cursor * ROW_H + 40, w: GUTTER - SESS_X, lane: laneId, row: cursor, spanEnd: sessions[0]?.startedAt ?? t0, topic: label,
+      x: SESS_X, y: cursor * ROW_H + 32, w: GUTTER - SESS_X, h: bandRows * ROW_H, lane: laneId, row: cursor, spanEnd: sessions[0]?.startedAt ?? t0, topic: label,
       sessions: sessions.map((s) => s.id.slice("session:".length)),
       hasMatchInside: queryActive && workers.some((w) => matching.has(w.id)),
     });
@@ -642,7 +655,9 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
   }
 
   let width = GUTTER;
-  for (const n of laid) width = Math.max(width, n.x + n.w + 40);
+  for (const n of laid) if (n.kind !== "band") width = Math.max(width, n.x + n.w + 40);
+  // bands span the full plot width, from the gutter edge to the right margin
+  for (const n of laid) if (n.kind === "band") n.w = width - SESS_X;
   return { nodes: laid, width, height: cursor * ROW_H + 60, t0, t1, pxPerMs, gutter: GUTTER, ticks };
 }
 
