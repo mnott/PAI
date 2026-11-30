@@ -16,7 +16,7 @@ import { freezeAll, thawAll, realFreezeDeps, isFrozen, readFreeze } from "../wor
 import { readDeepfreeze } from "../workers/deepfreeze.js";
 import { createHash } from "node:crypto";
 import { cockpitHtml } from "./cockpit-page.js";
-import { buildFlowGraph, layoutFlow } from "./cockpit-flow.js";
+import { buildFlowGraph, layoutFlow, remapEdges } from "./cockpit-flow.js";
 import { flowPageHtml } from "./cockpit-flow-page.js";
 import { resolveFromModule } from "../module-paths.js";
 import { expandHome, loadConfig, paiConfigFilePath, readMainConfigRaw } from "../daemon/config.js";
@@ -1840,7 +1840,7 @@ export function handleCockpit(
         open: new Set(openRaw.split(",").filter(Boolean)),
         closed: new Set(closedRaw.split(",").filter(Boolean)),
       });
-      send(200, "application/json", JSON.stringify({ nodes: lay.nodes, edges: graph.edges, t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, gutter: lay.gutter, ticks: lay.ticks, width: lay.width, height: lay.height, generatedAt: now }));
+      send(200, "application/json", JSON.stringify({ nodes: lay.nodes, edges: remapEdges(lay.nodes, graph.edges), t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, gutter: lay.gutter, ticks: lay.ticks, width: lay.width, height: lay.height, generatedAt: now }));
     } catch (e) {
       send(500, "application/json", JSON.stringify({ error: (e as Error).message }));
     }
