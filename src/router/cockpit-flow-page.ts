@@ -14,6 +14,7 @@ const STATE_COLOR: Record<string, string> = {
 
 /** Edge kind → stroke style. Session→worker parent edges are drawn as a lane trunk + tick, not curves. */
 const EDGE_STYLE: Record<string, string> = {
+  parent: "stroke:#6b95f5;stroke-width:1.6",
   continuation: "stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4",
   fallthrough: "stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4",
   handoff: "stroke:#e8873a;stroke-width:1.6",
@@ -67,7 +68,7 @@ h1{font-size:15px;margin:0;font-weight:600}
 <script>
 (function(){
 var STATE_COLOR={"running":"#6b95f5","queued":"#8b93a7","done":"#46c47a","failed":"#ef6b6b","lost":"#ef6b6b","killed":"#ef6b6b","review":"#e8a43a","asking":"#e8a43a","deepfrozen":"#9a6bd8","live":"#6b95f5"};
-var EDGE_STYLE={"continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6"};
+var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6"};
 var hidden={}; // edge kinds toggled off from the legend
 var GUTTER=210,PAD=10,MIN_W=48,TARGET_MINUTES=10,TARGET_MIN_W=60,MIN_TICK_GAP=60,NODE_H=52,ROW_H=74,LIVE_SPAN_MS=30*60000,HOUR=3600000,CHAR_W=6.2;
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
@@ -81,12 +82,11 @@ function fitText(text,w){var cap=Math.max(1,Math.floor(w/CHAR_W));if(text.length
 
 function buildLegend(){
   var el=document.getElementById("legend"),h="";
-  h+='<button id="lg-parent" data-kind="parent"><i class="sw" style="stroke:#6b95f5;stroke-width:1.6"></i>session parent</button>';
-  for(var k in EDGE_STYLE){h+='<button class="lg-toggle" data-kind="'+k+'"><i class="sw" style="'+EDGE_STYLE[k]+'"></i>'+k+'</button>';}
+  for(var k in EDGE_STYLE){h+='<button class="lg-toggle" data-kind="'+k+'"><i class="sw" style="border-top:3px '+(EDGE_STYLE[k].indexOf("dasharray")>=0?"dashed":"solid")+' '+/stroke:(#[0-9a-f]+)/.exec(EDGE_STYLE[k])[1]+'"></i>'+k+'</button>';}
   for(var s in STATE_COLOR){if(s==="live")continue;h+='<span><i class="box" style="background:'+STATE_COLOR[s]+'"></i>'+s+'</span>';}
   h+='<span><i class="box" style="background:#181c26;border:1px dashed #e8873a"></i>cloud handoff</span><span><i class="box" style="background:#181c26;border:2.4px solid #46c47a"></i>merged</span>';
   el.innerHTML=h;
-  el.querySelectorAll(".lg-toggle,#lg-parent").forEach(function(b){
+  el.querySelectorAll(".lg-toggle").forEach(function(b){
     var k=b.getAttribute("data-kind");
     b.addEventListener("click",function(){hidden[k]=!hidden[k];b.classList.toggle("off",!!hidden[k]);render(lastJson);});
     if(hidden[k])b.classList.add("off");

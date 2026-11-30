@@ -316,7 +316,7 @@ describe("rendered SVG (flow page)", () => {
   }
 
   /** Run the page script against a fixture, settling its fetches. */
-  async function runPage(nodes: unknown[], edges: unknown[]): Promise<{ svg: ShimEl; fetchCalls: string[] }> {
+  async function runPage(nodes: unknown[], edges: unknown[]): Promise<{ svg: ShimEl; legend: ShimEl; fetchCalls: string[] }> {
     const els: Record<string, ShimEl> = {};
     for (const id of ["wrap", "svg", "tip", "stamp", "legend", "tabs"]) els[id] = mkEl(id);
     const fetchCalls: string[] = [];
@@ -330,7 +330,7 @@ describe("rendered SVG (flow page)", () => {
       () => {},
     );
     await new Promise((r) => setTimeout(r, 50)); // settle the promise chain the script started
-    return { svg: els.svg!, fetchCalls };
+    return { svg: els.svg!, legend: els.legend!, fetchCalls };
   }
 
   function parseRects(svg: string): { x: number; y: number; w: number; h: number }[] {
@@ -441,7 +441,7 @@ describe("rendered SVG (flow page)", () => {
     // exactly one horizontal trunk line and two vertical tick lines in blue
     const blue = [...markup.matchAll(/<line [^>]*stroke="#6b95f5"/g)];
     expect(blue.length).toBe(3);
-    const horiz = blue.filter((m) => { const x1 = +/<x1="([\d.-]+)"/.exec(m[0]!)![1]!, y1 = +/<y1="([\d.-]+)"/.exec(m[0]!)![1]!, x2 = +/<x2="([\d.-]+)"/.exec(m[0]!)![1]!, y2 = +/<y2="([\d.-]+)"/.exec(m[0]!)![1]!; return y1 === y2 && x2 > x1; });
+    const horiz = blue.filter((m) => { const x1 = +/ x1="([\d.-]+)"/.exec(m[0]!)![1]!, y1 = +/ y1="([\d.-]+)"/.exec(m[0]!)![1]!, x2 = +/ x2="([\d.-]+)"/.exec(m[0]!)![1]!, y2 = +/ y2="([\d.-]+)"/.exec(m[0]!)![1]!; return y1 === y2 && x2 > x1; });
     expect(horiz.length).toBe(1);
     // the worker→worker parent edge still renders as a curve
     // the worker→worker parent edge renders as a blue curve (not trunk/tick)
@@ -456,7 +456,8 @@ describe("rendered SVG (flow page)", () => {
       { id: "w2", kind: "worker", label: "b", state: "done", startedAt: NOW + 30 * 60_000, endedAt: NOW + 50 * 60_000, sessionId: "sA" },
     ];
     const edges = [{ from: "session:sA", to: "w1", kind: "parent" }, { from: "w1", to: "w2", kind: "continuation" }];
-    const html = flowPageHtml();
+    const { legend } = await runPage(nodes, edges);
+    const html = legend.innerHTML;
     // legend has a clickable toggle per edge kind (incl. the session parent trunk)
     expect(html).toContain('data-kind="parent"');
     expect(html).toContain('data-kind="continuation"');
