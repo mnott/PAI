@@ -72,7 +72,7 @@ import { tierProviderNames, withTierProviders } from "../workers/local-provider.
 import { isLoopbackUrl, isLoopbackHostname } from "../utils/loopback.js";
 import type { EndpointHealth } from "../workers/endpoint-health.js";
 import { endpointRegistry, instanceEngineKey, instanceNumber, pickInstance, readInstances, rememberEngine, stickyEngine, type LocalInstance } from "../workers/local-instances.js";
-import { refreshServed, servedModelOfInstance } from "../workers/served-instances.js";
+import { persistServed, refreshServed, servedModelOfInstance } from "../workers/served-instances.js";
 import type { LocalConfig } from "../workers/local-tiers.js";
 import { resolveSelector } from "../workers/route-table.js";
 import { refuseUnlessLoopback, isTailnetOrLocalName } from "../utils/loopback-guard.js";
@@ -885,6 +885,7 @@ export function routerHandler(
         const registry = endpointRegistry(instancesOf(), providers, launched());
         if (health) void Promise.all([health.refresh(registry), health.refreshManaged(registry)]);
         refreshServed(registry); // learn what each instance actually serves (GET /v1/models, 60s cache)
+        persistServed(workersLogDir(readWorkersCached()), registry); // hand the answer to other processes (ps reads it back)
         const live = resolveSelector(target.name, registry).filter(healthy);
         if (target.provider.instances) siblings = live;
         const picked = pickInstance(prov, live, (k) => held.get(k) ?? 0, {

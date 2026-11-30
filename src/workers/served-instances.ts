@@ -5,8 +5,18 @@
  * cockpit's routing payload already probe every instance each interval; both
  * hand the same urls to `refreshServed`, and readers (`ps`, the scheduler line,
  * the status writer) call `servedModelOfInstance` synchronously.
+ *
+ * The cache lives in the process that learned the answer — only the router
+ * probes. Other reader processes (the `ps` CLI) would see nothing, so the
+ * router also persists what it learned to `<logDir>/served-models.json`
+ * (`persistServed`, called after each refresh); readers pass their logDir and
+ * fall back to that file when their own cache has no entry. File entries older
+ * than 10 min are ignored: a stale label is worse than no label.
  */
 
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeFileAtomic } from "../config/atomic-file.js";
 import { createServedModelCache, type ServedModelCache } from "./served-cache.js";
 import { engineLabel } from "./engine-label.js";
 import { instanceEngineKey, type LocalInstance } from "./local-instances.js";
@@ -18,22 +28,76 @@ function shared(): ServedModelCache {
   return cache;
 }
 
+/** Test hook: replace the process-wide cache with a seeded one (the state a router process would have learned). */
+export function __seedServed(entries: Record<string, string>): void {
+  const seeded = new Map(Object.entries(entries).map(([u, m]) => [u.replace(/\/+$/, "").replace(/\/v1$/, ""), { model: m, at: Date.now() }]));
+  cache = {
+    async refresh(urls) { void urls; },
+    get(raw) { return seeded.get(raw.replace(/\/+$/, "").replace(/\/v1$/, ""))?.model ?? null; },
+  };
+}
+
+/** Test hook: forget the process-wide cache (a fresh "process" state). */
+export function __resetServed(): void {
+  cache = null;
+}
+
+/** The persisted served-model map's path, beside local-instances.json / sched files. */
+export const servedFile = (logDir: string): string => join(logDir, "served-models.json");
+
+/** Entries older than this are not read back: a swapped server outlives its label. */
+const SERVED_FILE_TTL_MS = 10 * 60_000;
+
+interface ServedFileEntry { servedModel: string; at: number }
+
+/** Read the persisted map, dropping entries past the TTL; {} when absent or unreadable. */
+function readServedFile(logDir: string): Record<string, ServedFileEntry> {
+  try {
+    const j = JSON.parse(readFileSync(servedFile(logDir), "utf8")) as Record<string, unknown>;
+    const now = Date.now();
+    const out: Record<string, ServedFileEntry> = {};
+    for (const [url, v] of Object.entries(j)) {
+      const e = v as Partial<ServedFileEntry> | null;
+      if (!e || typeof e.servedModel !== "string" || !e.servedModel) continue;
+      if (typeof e.at !== "number" || now - e.at >= SERVED_FILE_TTL_MS) continue;
+      out[url] = { servedModel: e.servedModel, at: e.at };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Write what this process has learned to the log dir so other processes can read it. */
+export function persistServed(logDir: string, instances: LocalInstance[]): void {
+  const map: Record<string, ServedFileEntry> = {};
+  for (const i of instances) {
+    const sm = shared().get(i.url);
+    if (!sm) continue;
+    map[i.url] = { servedModel: sm, at: Date.now() };
+  }
+  writeFileAtomic(servedFile(logDir), JSON.stringify(map));
+}
+
 /** Fire-and-forget: refresh the served model of every instance whose answer is older than the TTL. */
 export function refreshServed(instances: LocalInstance[]): void {
   void shared().refresh(instances.map((i) => i.url));
 }
 
-/** The cached served model of an instance's url, null when it has never been learned. */
-export function servedModelOfInstance(i: Pick<LocalInstance, "url">): string | null {
-  return shared().get(i.url);
+/** The served model of an instance's url: this process's cache first, then the persisted file (when logDir is given); null when never learned. */
+export function servedModelOfInstance(i: Pick<LocalInstance, "url">, logDir?: string): string | null {
+  const hit = shared().get(i.url);
+  if (hit) return hit;
+  if (!logDir) return null;
+  return readServedFile(logDir)[i.url]?.servedModel ?? null;
 }
 
 /** engine key (`signal-2`, `signal-2#2`) → the display label of the live instance behind it ("Signal 2 · gyro-s"),
- *  from its served model; engines with no live instance or nothing learned yet are left out. */
-export function instanceLabels(instances: LocalInstance[]): Record<string, string> {
+ *  from its served model (cache, then the persisted file when logDir is given); engines with no live instance or nothing learned yet are left out. */
+export function instanceLabels(instances: LocalInstance[], logDir?: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const i of instances) {
-    const sm = servedModelOfInstance(i);
+    const sm = servedModelOfInstance(i, logDir);
     if (!sm) continue;
     out[instanceEngineKey(i)] = engineLabel(sm);
   }
