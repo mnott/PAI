@@ -89,6 +89,34 @@ export function lowPriorityWrap(cmd: string[], platform = process.platform): str
   return ["nice", "-n", "10", ...cmd];
 }
 
+/** Low-priority wrapper that actually starts. taskpolicy -b fails with rc=70
+ *  ("setpriority(): Operation not permitted") under sandboxes that deny
+ *  setpriority, and then the queue spawns nothing but an error line; probe it
+ *  once per process and fall back to `nice` when it cannot run. */
+let wrapProbe: Promise<(cmd: string[]) => string[]> | null = null;
+export function resolveWrap(): Promise<(cmd: string[]) => string[]> {
+  if (!wrapProbe) {
+    const probe = (async (): Promise<(cmd: string[]) => string[]> => {
+      if (process.platform !== "darwin" || !existsSync("/usr/sbin/taskpolicy")) return lowPriorityWrap;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const child = spawn("/usr/sbin/taskpolicy", ["-b", "/usr/bin/true"], { stdio: "ignore" });
+          child.on("error", reject);
+          child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`taskpolicy rc=${code}`))));
+        });
+        return lowPriorityWrap;
+      } catch {
+        return (cmd: string[]): string[] => ["nice", "-n", "10", ...cmd];
+      }
+    })();
+    wrapProbe = probe.catch((e) => {
+      wrapProbe = null;
+      throw e;
+    });
+  }
+  return wrapProbe;
+}
+
 /** Physical cores: hw.perflevel0 + hw.perflevel1 on macOS, else os.cpus().length. */
 export function coreCount(platform = process.platform): number {
   if (platform === "darwin") {
@@ -162,7 +190,7 @@ export async function runBuild(o: RunBuildOptions): Promise<number> {
   const mode = o.full ? "full" : "delta";
   const key = o.key || env.PAI_BUILD_KEY || deriveKey(o.command, cwd);
   const childEnv = { ...env, PAI_BUILD_MODE: mode, PAI_BUILD_JOBS: env.PAI_BUILD_JOBS || String(buildJobs(o.cores ?? coreCount(), o.slots)) };
-  const wrap = o.lowPriority ?? lowPriorityWrap;
+  const wrap = o.lowPriority ?? (await resolveWrap());
 
   // A door that calls `pai build lock` from inside `pai build run` already holds the slot.
   if (env.PAI_BUILD_TICKET) return exec(wrap(o.command), { ...childEnv }, cwd, null, o, undefined);

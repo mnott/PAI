@@ -149,6 +149,10 @@ struct PAIApp: App {
     @StateObject private var poller = Poller()
 
     init() {
+        // Wire the main window's visibility before any window can open (the
+        // label's .task only runs when the label view appears, which is not
+        // guaranteed before --show-main opens the window).
+        MainWindowController.onVisibilityChange = { [poller] open in poller.mainWindowOpen = open }
         LoginItem.registerOnFirstRun()
         maybeSnapshotAndExit()
         // Headless proof hooks: open the main window at startup (--show-main or PAI_SHOW_MAIN=1).
@@ -169,7 +173,6 @@ struct PAIApp: App {
             Image(nsImage: makeMenuBarIcon())
             // The label view is created at app launch, so this task runs once at startup.
             Text(poller.title).task {
-                MainWindowController.onVisibilityChange = { [poller] open in poller.mainWindowOpen = open }
                 paiLog("app: menu bar label appeared; mainWindowOpen=\(poller.mainWindowOpen)")
                 poller.start()
                 DictationController.shared.start()
