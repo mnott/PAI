@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { isTestCommand } from "../hang-probe.js";
 import { isTestRun } from "../../hooks/ts/lib/loop-guard.js";
 import { type WorkerStatus } from "../status.js";
-import { OPERATOR_MARK } from "../report.js";
+import { OPERATOR_MARK, parseWorkerReport } from "../report.js";
 import { inputSideTokens, type UsageBlock } from "../../utils/input-side-tokens.js";
 import { type StreamEvent } from "./types.js";
 import { NATIVE_MODEL_ALIASES } from "./model.js";
@@ -207,6 +207,20 @@ export function shouldRetryReport(
  */
 export function isEmptyResponse(resultText: string | undefined, tools: number): boolean {
   return tools === 0 && (resultText ?? "").trim() === "";
+}
+
+/**
+ * A narration-only ending: the last assistant message announced something ("Now I
+ * have the live shapes. Let me write the core proxy module.") and stopped — no tool
+ * ran after it and no report was parsed. Seen 3x on 2026-11-29/30 (signal-2): the run
+ * ended "done rc=0" with the work only salvaged. Cheap check: parse the final text as
+ * a report; nothing parses → narration (a result event is an end_turn, so the last
+ * message has no tool_use by construction). Work done earlier does not matter: the
+ * 19-turn incident had tools > 0.
+ */
+export function endsWithoutReport(resultText: string | undefined, tools: number): boolean {
+  if ((resultText ?? "").trim() === "") return tools > 0; // zero-tool empty reply has its own handler
+  return !parseWorkerReport(resultText ?? "");
 }
 
 /**
