@@ -395,6 +395,24 @@ describe("layoutFlow", () => {
     expect(remapEdges(folded.nodes, g.edges).filter((e) => e.kind === "continuation")).toHaveLength(0);
   });
 
+  it("remapEdges drops session→worker parent edges (the page draws trunk + ticks), keeps worker→worker parents", () => {
+    const g = buildFlowGraph([
+      mk("w1", { session: { id: "sA", name: "Alpha" } }),
+      mk("w2", { session: { id: "sA", name: "Alpha" }, parent: "w1" }),
+      mk("w3", { session: { id: "sA", name: "Alpha" } }),
+    ], NOW);
+    const lay = layoutFlow(g, { open: allLanes(g) });
+    const mapped = remapEdges(lay.nodes, g.edges);
+    // no parent edge ever points at a gutter box — that was the spaghetti regression
+    expect(mapped.filter((e) => e.kind === "parent" && e.from.endsWith("/gutter"))).toHaveLength(0);
+    expect(mapped.filter((e) => e.kind === "parent" && e.from.startsWith("session:"))).toHaveLength(0);
+    // worker→worker parent survives, mapped onto rendered ids
+    const ww = mapped.filter((e) => e.kind === "parent");
+    expect(ww).toHaveLength(1);
+    expect(ww[0]!.from).toBe("topic:Alpha/chain:w1");
+    expect(ww[0]!.to).toBe("topic:Alpha/chain:w2");
+  });
+
   it("hash round-trips explicit open and closed lists together with filters", () => {
     const fold = { open: new Set(["topic:Alpha"]), closed: new Set(["topic:Beta"]) };
     const f = { ...emptyFilterState(), query: "hello world", states: new Set(["running", "failed"]), topics: new Set(["topic:A"]) };

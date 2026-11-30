@@ -671,9 +671,11 @@ export function remapEdges(nodes: FlowLayoutNode[], edges: FlowEdge[]): FlowEdge
   for (const e of edges) {
     let from: string | undefined;
     if (e.from.startsWith("session:")) {
-      const lane = sessionLane.get(e.from.slice("session:".length));
-      from = lane ? `${lane}/gutter` : undefined;
-    } else from = rawToRendered.get(e.from);
+      // session→worker parents are drawn by the page as a lane trunk + ticks,
+      // never as curves: dropping them here keeps remapped edges curve-free.
+      continue;
+    }
+    from = rawToRendered.get(e.from);
     const to = rawToRendered.get(e.to);
     if (!from || !to || from === to) continue;
     const key = `${e.kind}\u0000${from}\u0000${to}`;
