@@ -1551,7 +1551,7 @@ function sharedSchedLine(snap: SchedSnapshot | null, logDir: string): { text: st
       }
     }
   }
-  return schedPlain(snap, Object.fromEntries([...schedNamesMemo.names].map(([id, info]) => [id, info.name])), instanceLabels(readLiveInstances(logDir), logDir, readWorkersCached().providers));
+  return schedPlain(snap, Object.fromEntries([...schedNamesMemo.names].map(([id, info]) => [id, info.name])), instanceLabels(readLiveInstances(logDir), logDir, readWorkersCached().providers, readRuntimeCommands()));
 }
 
 const BUILD_PLACEHOLDER = /__COCKPIT_BUILD__/g;

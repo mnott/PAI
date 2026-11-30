@@ -32,6 +32,9 @@ import { scanLine } from "./scan.js";
 import { activityOf, levelOf, type RequestState } from "./queue-table.js";
 import { readSchedFile, instanceLabel } from "../router/scheduler.js";
 import { servedMismatch, servedModelOf } from "./served-model.js";
+import { runtimeLabelForUrl } from "./served-instances.js";
+import { readRuntimeCommands } from "./model-runtimes.js";
+import { instanceNumber } from "./local-instances.js";
 
 export type ColorEnabled = boolean;
 
@@ -513,7 +516,7 @@ export function renderTable(
   const schedSnap = logDir ? readSchedFile(logDir, now.getTime()) : null;
   const provTag = (s: WorkerStatus) => {
     const eng = schedSnap?.workers[s.id]?.engine;
-    return providerTag(s, workers, isLive(s) ? servedModelOf(s) : null, eng ? instanceLabel(eng, schedSnap) : undefined);
+    return providerTag(s, workers, isLive(s) ? servedModelOf(s) : null, eng ? instanceLabel(eng, schedSnap) : undefined, readRuntimeCommands());
   };
   const queued: WorkerStatus[] = [];
   const running: WorkerStatus[] = [];
@@ -776,10 +779,20 @@ export function providerTag(
   /** Model that served the last turn (transcript); a different one is marked. */
   served?: string | null,
   /** The instance serving the run ("signal-2 #2", from the router's ticket engine): replaces the provider name and drops the served-by note. */
-  instance?: string
+  instance?: string,
+  /** config.yaml `models.runtimes`: a local instance's url maps to its runtime's SHORT label ("EXL3"), appended after the instance; null = no runtime serves that url (cloud). */
+  runtimes?: Record<string, { ready?: string; label?: string }> | null,
+  /** The provider's configured url list: `url: [a, b]` — instance #k is served by urls[k-1], so the copy number is known without a scheduler snapshot. */
+  providerUrls?: string[]
 ): string {
   const model = shortModel(s.model);
   const dflt = getProviderOrNative(workers, s.provider)?.models.default;
+  // a LOCAL serving instance is authoritative once known: "signal-2 #2 EXL3" (short label only — no model id)
+  if (runtimes && s.lastInstance?.url) {
+    const rt = runtimeLabelForUrl(s.lastInstance.url, runtimes);
+    const n = instanceNumber(s.lastInstance.engine);
+    return `[${s.provider} #${n} ${rt}]`;
+  }
   const name = instance ?? s.provider;
   const base = !model || (dflt && shortModel(dflt) === model) ? `[${name}]` : `[${name}/${model}]`;
   if (instance) return base;

@@ -39,6 +39,8 @@ export interface RuntimeCommands {
   exclusive?: string;
   /** `pai freeze` spares this runtime (its server keeps serving); only an explicit `freeze: spare` marks one — everything else is stopped */
   freeze?: "spare";
+  /** the SHORT display label ("Signal 2", "EXL3"); details (model id, quant, engine, port) never belong here */
+  label?: string;
 }
 
 /** The other runtimes of `runtime`'s exclusive group; [] when it has none. */
@@ -77,7 +79,8 @@ export function readRuntimeCommands(configPath: string = ""): Record<string, Run
       if (e.autostart === true) cmd.autostart = true;
       if (typeof e.exclusive === "string" && e.exclusive.trim()) cmd.exclusive = e.exclusive.trim();
       if (e.freeze === "spare") cmd.freeze = "spare";
-      if (cmd.start || cmd.stop || cmd.ready || cmd.note || cmd.autostart || cmd.exclusive || cmd.freeze) out[name] = cmd;
+      if (typeof e.label === "string" && e.label.trim()) cmd.label = e.label.trim();
+      if (cmd.start || cmd.stop || cmd.ready || cmd.note || cmd.autostart || cmd.exclusive || cmd.freeze || cmd.label) out[name] = cmd;
     }
     return out;
   } catch {

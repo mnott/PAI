@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createServedModelCache, parseServedModel } from "./served-cache.js";
-import { __resetServed, __seedServed, instanceLabels, persistServed, servedFile, servedModelOfInstance } from "./served-instances.js";
+import { __resetServed, __seedServed, instanceLabels, persistServed, runtimeLabelForUrl, servedFile, servedModelOfInstance } from "./served-instances.js";
 import type { LocalInstance } from "./local-instances.js";
 
 const inst = (id: string, provider: string, url: string): LocalInstance => ({
@@ -119,5 +119,72 @@ describe("instanceLabels with a configured url list", () => {
     const labels = instanceLabels(managed, dir, providers);
     expect(labels["signal-2"]).toMatch(/Signal 2/);
     expect(labels["signal-2#2"]).toBeTruthy();
+  });
+});
+
+describe("runtimeLabelForUrl", () => {
+  it("returns the runtime's short label when a ready URL matches", () => {
+    const runtimes = {
+      "signal-2": { ready: "http://127.0.0.1:8044/v1/models", label: "Signal 2" },
+      "inkling-exl3": { ready: "http://127.0.0.1:8049/v1/models", label: "EXL3" },
+    };
+    expect(runtimeLabelForUrl("http://127.0.0.1:8044/v1/models", runtimes)).toBe("Signal 2");
+    expect(runtimeLabelForUrl("http://127.0.0.1:8049", runtimes)).toBe("EXL3");
+    expect(runtimeLabelForUrl("http://127.0.0.1:8049/", runtimes)).toBe("EXL3");
+  });
+  it("falls back to the runtime id when no label is set", () => {
+    const runtimes = { "gyro-l": { ready: "http://127.0.0.1:8035/v1/models" } };
+    expect(runtimeLabelForUrl("http://127.0.0.1:8035", runtimes)).toBe("gyro-l");
+  });
+  it("null when nothing matches or the ready is a command", () => {
+    const runtimes = {
+      "signal-2": { ready: "http://127.0.0.1:8044/v1/models", label: "Signal 2" },
+      "cmd-runtime": { ready: "some-command --check" },
+    };
+    expect(runtimeLabelForUrl("http://127.0.0.1:9999", runtimes)).toBeNull();
+    expect(runtimeLabelForUrl("http://127.0.0.1:8044", { "cmd-runtime": { ready: "some-command" } })).toBeNull();
+    expect(runtimeLabelForUrl("not-a-url", runtimes)).toBeNull();
+  });
+});
+
+describe("instanceLabels with runtime labels", () => {
+  let dir: string;
+  afterEach(() => {
+    __resetServed();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = "";
+  });
+
+  it("prefers the runtime short label over the served model family", () => {
+    dir = mkdtempSync(join(tmpdir(), "served-rt-"));
+    __seedServed({ "http://127.0.0.1:8044": "signal-2-flash-next-gyro-s", "http://127.0.0.1:8049": "Inkling-2-Mini-EXL3" });
+    persistServed(dir, [inst("signal-2#1", "signal-2", "http://127.0.0.1:8044"), inst("signal-2#2", "signal-2", "http://127.0.0.1:8049")]);
+    __resetServed();
+    const runtimes = {
+      "signal-2": { ready: "http://127.0.0.1:8044/v1/models", label: "Signal 2" },
+      "inkling-exl3": { ready: "http://127.0.0.1:8049/v1/models", label: "EXL3" },
+    };
+    const labels = instanceLabels(
+      [inst("signal-2#1", "signal-2", "http://127.0.0.1:8044"), inst("signal-2#2", "signal-2", "http://127.0.0.1:8049")],
+      dir,
+      { "signal-2": { baseUrl: "http://127.0.0.1:8044", instances: ["http://127.0.0.1:8044", "http://127.0.0.1:8049"] } },
+      runtimes
+    );
+    expect(labels["signal-2"]).toBe("Signal 2");
+    expect(labels["signal-2#2"]).toBe("EXL3");
+  });
+
+  it("falls back to the served model family when no runtime matches", () => {
+    dir = mkdtempSync(join(tmpdir(), "served-rt-fallback-"));
+    __seedServed({ "http://127.0.0.1:8044": "signal-2-flash-next-gyro-s" });
+    persistServed(dir, [inst("signal-2#1", "signal-2", "http://127.0.0.1:8044")]);
+    __resetServed();
+    const labels = instanceLabels(
+      [inst("signal-2#1", "signal-2", "http://127.0.0.1:8044")],
+      dir,
+      undefined,
+      { "gyro-l": { ready: "http://127.0.0.1:8035/v1/models", label: "GL" } }
+    );
+    expect(labels["signal-2"]).toMatch(/Signal 2/);
   });
 });
