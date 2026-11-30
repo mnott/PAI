@@ -30,6 +30,8 @@ export interface UsageRow extends Usage {
   instance?: string;
   /** host:port of the endpoint that served the request (managed or registered); absent for cloud rows */
   host?: string;
+  /** model id the serving instance reported via GET /v1/models; absent when it has never been learned */
+  servedModel?: string;
   status: number;
   ms: number;
   bytes: number;

@@ -44,6 +44,7 @@ import { cachedParseRaw } from "../config/parse-cache.js";
 import { singleFlight, type SharedResult } from "../utils/single-flight.js";
 import { loopbackRefusal, isTailnetOrLocalName } from "../utils/loopback-guard.js";
 import { instanceEngineKey, readLiveInstances } from "../workers/local-instances.js";
+import { instanceLabels } from "../workers/served-instances.js";
 import { createEndpointHealth, type EndpointHealth } from "../workers/endpoint-health.js";
 import { endpointRows, selectorChoices, type EndpointRow } from "./cockpit-endpoints.js";
 import { workersYamlPath } from "../workers/workers-config.js";
@@ -1550,7 +1551,7 @@ function sharedSchedLine(snap: SchedSnapshot | null, logDir: string): { text: st
       }
     }
   }
-  return schedPlain(snap, Object.fromEntries([...schedNamesMemo.names].map(([id, info]) => [id, info.name])));
+  return schedPlain(snap, Object.fromEntries([...schedNamesMemo.names].map(([id, info]) => [id, info.name])), instanceLabels(readLiveInstances(logDir)));
 }
 
 const BUILD_PLACEHOLDER = /__COCKPIT_BUILD__/g;

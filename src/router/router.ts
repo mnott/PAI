@@ -72,11 +72,13 @@ import { tierProviderNames, withTierProviders } from "../workers/local-provider.
 import { isLoopbackUrl, isLoopbackHostname } from "../utils/loopback.js";
 import type { EndpointHealth } from "../workers/endpoint-health.js";
 import { endpointRegistry, instanceEngineKey, instanceNumber, pickInstance, readInstances, rememberEngine, stickyEngine, type LocalInstance } from "../workers/local-instances.js";
+import { refreshServed, servedModelOfInstance } from "../workers/served-instances.js";
 import type { LocalConfig } from "../workers/local-tiers.js";
 import { resolveSelector } from "../workers/route-table.js";
 import { refuseUnlessLoopback, isTailnetOrLocalName } from "../utils/loopback-guard.js";
 import { hostAllowed, originAllowed, isCockpitPath } from "./cockpit-auth.js";
 import { captureRunId, defaultLoopCaptureRing, LOOP_CAPTURE_FLUSH_PATH, routerCaptureLogDir, routerFlushLoopCapture, routerFlushRunNow, routerRecordTurn } from "./router-loop-capture.js";
+import { loadStatus, saveStatus, type WorkerStatus } from "../workers/status.js";
 import { LOOP_CAPTURE_MAX_BYTES, type LoopCaptureRing } from "../workers/proxy/loop-capture.js";
 
 /** The router's port (router.port in config.yaml). */
@@ -882,6 +884,7 @@ export function routerHandler(
         // every row resolves against the registry (managed + registered), then the least busy endpoint serves
         const registry = endpointRegistry(instancesOf(), providers, launched());
         if (health) void Promise.all([health.refresh(registry), health.refreshManaged(registry)]);
+        refreshServed(registry); // learn what each instance actually serves (GET /v1/models, 60s cache)
         const live = resolveSelector(target.name, registry).filter(healthy);
         if (target.provider.instances) siblings = live;
         const picked = pickInstance(prov, live, (k) => held.get(k) ?? 0, {
@@ -927,6 +930,8 @@ export function routerHandler(
         const needsInput = target.kind === "provider" && row.input_tokens === 0 && (row.output_tokens ?? 0) > 0 && status < 400;
         if (instanceTag) row.instance = instanceTag;
         if (host) row.host = host;
+        // the model the serving instance actually runs (learned from GET /v1/models), on every local row
+        if (!isCount && isLocal(up.url)) { const sm = servedModelOfInstance({ url: up.url.origin }); if (sm) row.servedModel = sm; }
         if (session) row.session = session;
         if (sessionId) row.session_id = sessionId;
         row.requested_model = requested;
