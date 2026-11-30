@@ -353,7 +353,7 @@ describe("rendered SVG (flow page)", () => {
   }
 
   /** Run the page script against a fixture, settling its fetches. */
-  async function runPage(nodes: unknown[], edges: unknown[]): Promise<{ svg: ShimEl; legend: ShimEl; fetchCalls: string[] }> {
+  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>): Promise<{ svg: ShimEl; legend: ShimEl; fetchCalls: string[] }> {
     const els: Record<string, ShimEl> = {};
     for (const id of ["wrap", "svg", "tip", "stamp", "legend", "tabs"]) els[id] = mkEl(id);
     const fetchCalls: string[] = [];
@@ -362,7 +362,7 @@ describe("rendered SVG (flow page)", () => {
       { getElementById: (id: string) => els[id] ?? mkEl(id), querySelector: () => null, querySelectorAll: () => [] },
       (url: string) => {
         fetchCalls.push(url);
-        return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ nodes, edges })) });
+        return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ nodes, edges, ...layout })) });
       },
       () => {},
     );
@@ -483,6 +483,25 @@ describe("rendered SVG (flow page)", () => {
     // the worker→worker parent edge still renders as a curve
     // the worker→worker parent edge renders as a blue curve (not trunk/tick)
     expect(markup.match(/<path d="M[^"]*" fill="none" style="stroke:#6b95f5/g)).toHaveLength(1);
+  });
+
+  it("the root <svg> carries width/height/viewBox equal to the layout size (no browser-default clipping)", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    // a wide day: the server layout says 2657x1318, like the live flow.json;
+    // without width/height attrs the browser falls back to 300x150 and clips all nodes
+    const nodes = [
+      { id: "session:sA", kind: "session", label: "lane A", state: "live", startedAt: NOW, lane: "session:sA", row: 0, x: 4, y: 40, w: 206 },
+      { id: "w1", kind: "worker", label: "wide run", state: "done", startedAt: NOW, endedAt: NOW + 20 * 60_000, lane: "session:sA", row: 1, x: 220, y: 114, w: 120 },
+    ];
+    const edges = [{ from: "session:sA", to: "w1", kind: "parent" }];
+    const { svg } = await runPage(nodes, edges, { width: 2657, height: 1318 });
+    expect(Number(svg.attrs.width)).toBe(2657);
+    expect(Number(svg.attrs.height)).toBe(1318);
+    expect(svg.attrs.viewBox).toBe("0 0 2657 1318");
+    // a layout with no width/height falls back to node extents + padding
+    const { svg: fallback } = await runPage(nodes, edges);
+    expect(Number(fallback.attrs.width)).toBeGreaterThan(300);
+    expect(Number(fallback.attrs.height)).toBeGreaterThan(150);
   });
 
   it("legend toggles hide edge kinds", async () => {
