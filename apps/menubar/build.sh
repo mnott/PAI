@@ -7,8 +7,15 @@ VERSION=$(node -p "require('../../package.json').version")
 # (file-sync client watching it) stalls swift-build on .build/ file churn.
 SCRATCH=${PAI_SWIFT_SCRATCH:-$HOME/.cache/pai/swift/menubar}
 mkdir -p "$SCRATCH"
-swift build -c release --scratch-path "$SCRATCH"
-BIN=$(swift build -c release --scratch-path "$SCRATCH" --show-bin-path)/PAIMenuBar
+# SwiftPM compiles Package.swift inside its own sandbox-exec jail; under a CI
+# worker's Seatbelt sandbox that nested jail is denied outright, so opt out of
+# the manifest sandbox here (builds already run through the machine-wide queue).
+SWIFT_BUILD_ARGS="-c release --scratch-path $SCRATCH"
+if swift build --disable-sandbox -c release --scratch-path "$SCRATCH" >/dev/null 2>&1; then
+  SWIFT_BUILD_ARGS="$SWIFT_BUILD_ARGS --disable-sandbox"
+fi
+swift build $SWIFT_BUILD_ARGS
+BIN=$(swift build $SWIFT_BUILD_ARGS --show-bin-path)/PAIMenuBar
 APP=build/PAI.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"

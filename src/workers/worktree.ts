@@ -35,6 +35,8 @@ import { loadConfig } from "../daemon/config.js";
 import { readMergeVerify } from "./workers-config.js";
 import { acquireTestSlotSync, holdsTestSlot, SLOT_HELD_ENV } from "./test-slot.js";
 import { DEFAULT_VERIFY, DEFAULT_VERIFY_TIMEOUT_SEC, failureHints, runRelatedTests, type RelatedResult } from "./merge-tests.js";
+import { changedFiles } from "./merge-tests.js";
+import { runMenubarSwiftBuild, swiftBuildFailedReason, swiftBuildOkLine, swiftStepRequired, type SwiftBuildRunner } from "./menubar-build.js";
 import { lowPriorityWrap } from "../builds/gate.js";
 import { startDaemonRestartWatch } from "../daemon/daemon-restart.js";
 import { latestMergeGateLog, parseGateFailure, saveMergeGateLog } from "./gate-log.js";
@@ -2073,7 +2075,7 @@ function branchContentLanded(cwd: string, branch: string, base: string | undefin
 async function mergeWorkerInner(
   logDir: string,
   id: string,
-  opts: { noCommit?: boolean; verify?: string; force?: boolean; merge?: MergeSettings; verifyTests?: boolean; rebuild?: boolean; build?: BuildRunner; restartVerify?: RestartVerifier; restartGate?: RestartGate; revertMergeCommits?: (cwd: string, oldHead: string) => string; cliRoot?: string | null; targetToplevel?: string | null; install?: DepInstaller; smoke?: SmokeRunner; journalDir?: string } = {}
+  opts: { noCommit?: boolean; verify?: string; force?: boolean; merge?: MergeSettings; verifyTests?: boolean; rebuild?: boolean; build?: BuildRunner; restartVerify?: RestartVerifier; restartGate?: RestartGate; revertMergeCommits?: (cwd: string, oldHead: string) => string; cliRoot?: string | null; targetToplevel?: string | null; install?: DepInstaller; smoke?: SmokeRunner; journalDir?: string; swiftBuild?: SwiftBuildRunner } = {}
 ): Promise<string> {
   const live = opts.force ? liveWorker(logDir, id) : assertWorkerEnded(logDir, id);
   // --force on a live worker: still run the configured verify gate unless the caller opted out
@@ -2223,6 +2225,24 @@ async function mergeWorkerInner(
     () => null,
     { logDir, id }
   );
+  // Swift gate: a merge touching apps/menubar/** must build the app through the build queue
+  // before it can land — the JS verify gate never compiles Swift.
+  let swiftLine: string | null = null;
+  if (opts.verifyTests !== false) {
+    let swiftFiles: string[] = [];
+    try {
+      swiftFiles = changedFiles(st.cwd, oldHead, git);
+    } catch {
+      swiftFiles = [];
+    }
+    if (swiftStepRequired(swiftFiles)) {
+      const res = (opts.swiftBuild ?? runMenubarSwiftBuild)(st.cwd);
+      if (!res.ok) {
+        throw new Error(`${swiftBuildFailedReason(res)}: reverted ${revertMerge(st.cwd, oldHead)}; branch kept: fix it and merge again`);
+      }
+      swiftLine = swiftBuildOkLine(res.ms);
+    }
+  }
   let related: RelatedResult | null = null;
   let suspect: string[] = [];
   let mergeCommit = "";
@@ -2320,7 +2340,7 @@ async function mergeWorkerInner(
   if (autoNote) notes.unshift(`auto-resolved conflicts: ${autoNote}`);
   const merged = notes.length ? `${base}; ${notes.join("; ")}` : base;
   // a reverted gate never reaches here: the earlier throw carries the revert through mergeWorker's catch
-  const text = withGate(verifyLine, merged);
+  const text = withGate(swiftLine ? `${verifyLine}\n${swiftLine}` : verifyLine, merged);
   if (related?.status === "failed") {
     // the keep-on-fail path keeps the merge on main: exit 3 with hints, never a MERGE REVERTED line
     throw new RelatedTestsFailedError([text, related.line, ...failureHints(related, mergeCommit), ...suspect.map((l) => `  ${l}`)].join("\n"));
