@@ -441,7 +441,9 @@ describe("rendered SVG (flow page)", () => {
 
     // every node rect lies inside the y-range of its session's gutter box
     for (const r of rects) {
-      const laneKey = laneOf(nodes.find((n) => n.id === r.id)!);
+      const node = nodes.find((n) => n.id === r.id)!;
+      // the renderer groups a session by its own id, which carries the "session:" prefix
+      const laneKey = node.kind === "session" ? node.id : laneOf(node);
       if (laneKey === "none") continue; // sessionless workers have no gutter box
       const box = rects.find((g) => g.kind === "session" && g.id === laneKey);
       expect(box).toBeDefined();
@@ -615,7 +617,7 @@ describe("rendered SVG (flow page)", () => {
     // the gutter box height equals its lane's band height (label + worker rows)
     const rects = parseNodeRects(markup);
     for (const sess of rects.filter((r) => r.kind === "session")) {
-      const workers = rects.filter((r) => r.kind === "worker" && r.id !== sess.id && laneOf(json.nodes.find((n) => n.id === r.id)!) === sess.id);
+      const workers = rects.filter((r) => r.kind === "worker" && json.nodes.find((n) => n.id === r.id)?.lane === sess.id);
       if (workers.length) {
         const lowest = Math.max(...workers.map((w) => w.y + w.h));
         expect(sess.y + sess.h).toBeGreaterThanOrEqual(lowest);
