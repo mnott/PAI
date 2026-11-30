@@ -35,6 +35,7 @@ import { localIdleLine, readLocalIdle } from "./local-idle.js";
 import { readSchedFile, schedLine } from "../router/scheduler.js";
 import { readLiveInstances } from "./local-instances.js";
 import { instanceLabels } from "./served-instances.js";
+import { readRuntimeCommands } from "./model-runtimes.js";
 import { basename } from "node:path";
 import { argvOrphanCounts } from "./reap.js";
 import { isChatPane, isLive, isTerminal, loadStatus, loadStatuses, ownsPid, reconcileStatuses, statusPids, type WorkerStatus } from "./status.js";
@@ -178,7 +179,7 @@ export function psOutput(
     /* an extra line: never fail ps over it */
   }
   try {
-    const lm = [localIdleLine(readLocalIdle(logDir)), schedLine(readSchedFile(logDir), undefined, instanceLabels(readLiveInstances(logDir), logDir, readWorkersCached().providers))].filter(Boolean).join(" · ");
+    const lm = [localIdleLine(readLocalIdle(logDir)), schedLine(readSchedFile(logDir), undefined, instanceLabels(readLiveInstances(logDir), logDir, readWorkersCached().providers, readRuntimeCommands()))].filter(Boolean).join(" · ");
     if (lm) parts.unshift(lm);
   } catch {
     /* an extra line: never fail ps over it */

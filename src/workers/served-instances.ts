@@ -99,13 +99,47 @@ function providerUrlList(p: { baseUrl?: string; instances?: string[] }): string[
   return p.baseUrl ? [p.baseUrl] : [];
 }
 
-/** engine key (`signal-2`, `signal-2#2`) → the display label of the instance behind it ("Signal 2 · gyro-s"),
- *  from its served model (cache, then the persisted file when logDir is given); engines with nothing learned yet are left out.
+/** The host:port of a url, without scheme, path or trailing slash; "" when it is not a URL. */
+function hostPort(url: string): string {
+  try {
+    const u = new URL(url.trim());
+    if (!u.hostname) return "";
+    return u.port ? `${u.hostname}:${u.port}` : `${u.hostname}:${u.protocol === "https:" ? "443" : "80"}`;
+  } catch {
+    return "";
+  }
+}
+
+/** The runtime whose `ready` URL (or its port) serves `url`: its short `label` ?? the runtime id; null when no runtime matches.
+ *  Pure — config is passed in, nothing is read here. A `ready` that is a command never matches. */
+export function runtimeLabelForUrl(url: string, runtimes: Record<string, { ready?: string; label?: string }>): string | null {
+  const want = hostPort(url);
+  if (!want) return null;
+  for (const [name, r] of Object.entries(runtimes)) {
+    if (!r.ready || !/^https?:\/\//i.test(r.ready.trim())) continue;
+    if (hostPort(r.ready) === want) return r.label?.trim() || name;
+  }
+  return null;
+}
+
+/** engine key (`signal-2`, `signal-2#2`) → the display label of the instance behind it: the runtime's SHORT label
+ *  ("Signal 2", "EXL3") when a configured runtime serves that url, else the served model's family ("Signal 2 · gyro-s").
+ *  From its served model (cache, then the persisted file when logDir is given); engines with nothing learned yet are left out.
  *  Live instances map engine key → url directly; additionally each provider's configured url list maps `provider#(i+1)` → urls[i],
  *  so an instance that runs outside the managed registry (a hand-made launchd job) still gets its label. */
-export function instanceLabels(instances: LocalInstance[], logDir?: string, providers?: Record<string, { baseUrl?: string; instances?: string[] }>): Record<string, string> {
+export function instanceLabels(
+  instances: LocalInstance[],
+  logDir?: string,
+  providers?: Record<string, { baseUrl?: string; instances?: string[] }>,
+  runtimes?: Record<string, { ready?: string; label?: string }>
+): Record<string, string> {
   const out: Record<string, string> = {};
   for (const i of instances) {
+    const rt = runtimes ? runtimeLabelForUrl(i.url, runtimes) : null;
+    if (rt) {
+      out[instanceEngineKey(i)] = rt;
+      continue;
+    }
     const sm = servedModelOfInstance(i, logDir);
     if (!sm) continue;
     out[instanceEngineKey(i)] = engineLabel(sm);
@@ -116,6 +150,11 @@ export function instanceLabels(instances: LocalInstance[], logDir?: string, prov
     urls.forEach((u, k) => {
       const key = engineKey(name, k + 1);
       if (out[key]) return; // a live instance's own mapping wins
+      const rt = runtimes ? runtimeLabelForUrl(u, runtimes) : null;
+      if (rt) {
+        out[key] = rt;
+        return;
+      }
       const sm = servedModelOfInstance({ url: u }, logDir);
       if (!sm) return;
       out[key] = engineLabel(sm);
