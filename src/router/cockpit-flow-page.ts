@@ -177,7 +177,11 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
       fullText = tail(id) + (n.label ? "\n" + n.label : "") + (n.provider || n.model ? "\n" + (n.provider ?? "") + " " + (n.model ?? "") : "") + (n.tier ? " · " + n.tier : "");
     }
 
-    const chev = collapsed || kind === "session" ? (collapsed ? "▸" : "▾") : "";
+    // a gutter box shows ▾ only while its topic is actually unfolded (no folded bar in this lane)
+    // a lane is folded when its summary bar (id ending "/bar") is collapsed; the
+    // gutter box of a folded lane shows ▸, of an unfolded lane ▾
+    const foldedHere = !!n.collapsed || String(id).endsWith("/bar") || nodes.some((m) => m.collapsed && String(m.id).endsWith("/bar") && String(m.lane ?? "") === String(n.lane ?? ""));
+    const chev = collapsed || kind === "session" ? (foldedHere ? "▸" : "▾") : "";
     out += `<g class="${cls}${extra}" data-id="${escXml(id)}" data-fold="${collapsed || kind === "session" ? escXml(id) : ""}"><title>${escXml(fullText)}</title>`
       + `<rect x="${x}" y="${y}" width="${w}" height="${nodeH(n)}" rx="8" fill="${fill}"`
       + (n.cloud ? ' stroke-dasharray="5 3" stroke="#e8873a"' : "") + (n.merged ? ' stroke="#46c47a" stroke-width="2.4"' : "") + "/>";
@@ -310,8 +314,7 @@ function render(data){
   for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(n.kind!=="band")continue;
     var bx=n.x||SESS_X,by=n.y||0,bw=n.w||(GUTTER-SESS_X),bh=nodeH(n);
     out+='<g class="band" data-id="'+esc(n.id)+'">'
-      +'<rect x="'+bx+'" y="'+by+'" width="'+bw+'" height="'+bh+'" rx="10" fill="#243156" opacity="0.35"/>'
-      +'<text x="'+(bx+10)+'" y="'+(by+14)+'" fill="#8b93a7" font-size="10">'+esc(n.label||"")+'</text></g>';}
+      +'<rect x="'+bx+'" y="'+by+'" width="'+bw+'" height="'+bh+'" rx="10" fill="#243156" opacity="0.35"/></g>';}
   // session→worker parents render as ONE horizontal trunk per lane plus a tick
   // into each top-level worker — not a curve per worker.
   var lanes=[];for(var i=0;i<s.nodes.length;i++){var l=s.nodes[i].lane;if(l&&lanes.indexOf(l)<0)lanes.push(l);}
@@ -359,6 +362,8 @@ function render(data){
     var x=n.x||GUTTER,y=n.y||0,w=n.w||MIN_W;
     var inner=Math.max(8,w-12); // text starts 10 px in, keeps ≥2 px of right margin
     var foldId=collapsed?n.id:(n.kind==="session"?n.id:"");
+    // a gutter box shows ▾ only while its topic is actually unfolded (no folded bar in this lane)
+    var foldedHere=collapsed||String(n.id).slice(-4)==="/bar"||foldedTopics[String(n.lane||"")];
     // a collapsed chain toggles under its canonical key chain:<head> — the same key
     // layoutFlow checks, so a click actually opens the chain
     if(collapsed&&n.chainLen){var p=String(n.id).split(":");if(p.length>1)foldId="chain:"+p[p.length-1];}
@@ -369,7 +374,7 @@ function render(data){
     else{fullText=tail(n.id)+(n.label?"\n"+n.label:"")+(n.provider||n.model?"\n"+(n.provider||"")+" "+(n.model||""):"")+(n.tier?" · "+n.tier:"");title2=n.cloud?" ☁":"";}
     var hit=foldId?' style="cursor:pointer"':'';
     // disclosure chevron at the left edge of every foldable item: ▸ folded, ▾ unfolded
-    var chev=foldId?(collapsed?"▸":"▾"):"";
+    var chev=foldId?(foldedHere?"▸":"▾"):"";
     // the full text goes in data-tip, consumed by the custom #tip div; a native <title>
     // would stack a second browser tooltip on top of it
     out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+(foldId?' data-fold="'+esc(foldId)+'"':"")+openAttr+' data-tip="'+esc(fullText)+'">'
