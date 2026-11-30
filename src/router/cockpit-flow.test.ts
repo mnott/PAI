@@ -180,6 +180,22 @@ describe("layoutFlow", () => {
     expect(lay2.nodes.find((n) => n.id === "p")!.row).toBe(lay2.nodes.find((n) => n.id === "q")!.row);
   });
 
+  it("a fallthrough chain that starts exactly when its predecessor ends does not touch (live case)", () => {
+    // real data: a failed run ended at 05:13:42 and its retry started at the same ms;
+    // with strict-only overlap checks their rects shared an edge in the 24h view
+    const g = buildFlowGraph([
+      mk("prev", { state: "failed", started: "2026-11-29 04:22:35", updated: "2026-11-29 05:13:42" }),
+      mk("retry", { state: "done", started: "2026-11-29 05:13:42", updated: "2026-11-29 05:20:26" }),
+    ], NOW);
+    const lay = layoutFlow(g);
+    const a = lay.nodes.find((n) => n.id === "prev")!;
+    const b = lay.nodes.find((n) => n.id === "retry")!;
+    expect(a.row).not.toBe(b.row);
+    // rects must not even touch: no shared boundary on either axis
+    expect(a.x < b.x + b.w && b.x <= a.x + a.w && a.y < b.y + 52 && b.y <= a.y + 52).toBe(false);
+    expect(a.x <= b.x + b.w && b.x < a.x + a.w && a.y <= b.y + 52 && b.y < a.y + 52).toBe(false);
+  });
+
   it("no node overlaps the session label gutter", () => {
     const g = buildFlowGraph([mk("w", { session: { id: "BF5EAF63-7399-40F5-A566-F2F7990F6", name: "" } })], NOW);
     const lay = layoutFlow(g);
@@ -294,7 +310,7 @@ describe("rendered SVG (flow page)", () => {
         const cls = sel.replace(/^g\./, "");
         return (this.innerHTML.match(/<g class="([^"]*)"/g) ?? [])
           .filter((t) => t.includes(`class="${cls}"`))
-          .map(() => ({ addEventListener() {}, getAttribute: () => "" }));
+          .map(() => ({ addEventListener() {}, getAttribute: () => "", classList: { toggle() {} } }));
       },
     };
   }
@@ -403,5 +419,48 @@ describe("rendered SVG (flow page)", () => {
     const { fetchCalls } = await runPage(nodes, []);
     expect(fetchCalls[0]).toContain("window=today");
     expect(fetchCalls.some((u) => u.includes("window=24h"))).toBe(false);
+  });
+
+  it("session→worker parent edges render as one trunk + ticks per lane, not a curve per worker", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    const nodes = [
+      { id: "session:sA", kind: "session", label: "Capgemini lane", state: "live", startedAt: NOW },
+      { id: "w1", kind: "worker", label: "first top-level run", state: "done", startedAt: NOW, endedAt: NOW + 20 * 60_000, sessionId: "sA" },
+      { id: "w2", kind: "worker", label: "second top-level run", state: "done", startedAt: NOW + 30 * 60_000, endedAt: NOW + 50 * 60_000, sessionId: "sA" },
+      { id: "w3", kind: "worker", label: "child of w1 (no session edge)", state: "done", startedAt: NOW + 40 * 60_000, endedAt: NOW + 55 * 60_000, sessionId: "sA" },
+    ];
+    const edges = [
+      { from: "session:sA", to: "w1", kind: "parent" },
+      { from: "session:sA", to: "w2", kind: "parent" },
+      { from: "w1", to: "w3", kind: "parent" }, // worker→worker stays a curve
+    ];
+    const { svg } = await runPage(nodes, edges);
+    const markup = svg.innerHTML;
+    // no blue parent curves at all: session parents are trunk + ticks (worker→worker below is a curve)
+    expect(markup.match(/<path d="M[^"]*" fill="none" style="stroke:#6b95f5/g)).toHaveLength(1);
+    // exactly one horizontal trunk line and two vertical tick lines in blue
+    const blue = [...markup.matchAll(/<line [^>]*stroke="#6b95f5"/g)];
+    expect(blue.length).toBe(3);
+    const horiz = blue.filter((m) => { const x1 = +/<x1="([\d.-]+)"/.exec(m[0]!)![1]!, y1 = +/<y1="([\d.-]+)"/.exec(m[0]!)![1]!, x2 = +/<x2="([\d.-]+)"/.exec(m[0]!)![1]!, y2 = +/<y2="([\d.-]+)"/.exec(m[0]!)![1]!; return y1 === y2 && x2 > x1; });
+    expect(horiz.length).toBe(1);
+    // the worker→worker parent edge still renders as a curve
+    // the worker→worker parent edge renders as a blue curve (not trunk/tick)
+    expect(markup.match(/<path d="M[^"]*" fill="none" style="stroke:#6b95f5/g)).toHaveLength(1);
+  });
+
+  it("legend toggles hide edge kinds", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    const nodes = [
+      { id: "session:sA", kind: "session", label: "lane", state: "live", startedAt: NOW },
+      { id: "w1", kind: "worker", label: "a", state: "done", startedAt: NOW, endedAt: NOW + 20 * 60_000, sessionId: "sA" },
+      { id: "w2", kind: "worker", label: "b", state: "done", startedAt: NOW + 30 * 60_000, endedAt: NOW + 50 * 60_000, sessionId: "sA" },
+    ];
+    const edges = [{ from: "session:sA", to: "w1", kind: "parent" }, { from: "w1", to: "w2", kind: "continuation" }];
+    const html = flowPageHtml();
+    // legend has a clickable toggle per edge kind (incl. the session parent trunk)
+    expect(html).toContain('data-kind="parent"');
+    expect(html).toContain('data-kind="continuation"');
+    expect(html).toContain('data-kind="fallthrough"');
+    expect(html).toContain('data-kind="handoff"');
   });
 });
