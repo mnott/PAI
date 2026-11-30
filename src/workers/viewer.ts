@@ -222,10 +222,11 @@ export function psOutput(
   } catch {
     /* an extra line: never fail ps over it */
   }
+  const stray = strayWorkerProcesses(statuses);
   // the sandbox denies `ps` (EPERM on spawn): the listing is blind, so liveness
   // comes from kill(pid,0) alone and the machine/cross-check sections say so
+  // (checked after the table read above, which is what sets the flag)
   if (psTableDenied()) parts.push(c("dim", "(process listing denied in sandbox: liveness approximate)"));
-  const stray = strayWorkerProcesses(statuses);
   if (stray.length) {
     parts.push(
       c("yellow", `MACHINE cross-check: ${stray.length} pai worker run process(es) with no status file:`) +
