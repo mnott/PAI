@@ -214,13 +214,13 @@ export function isEmptyResponse(resultText: string | undefined, tools: number): 
  * have the live shapes. Let me write the core proxy module.") and stopped — no tool
  * ran after it and no report was parsed. Seen 3x on 2026-11-29/30 (signal-2): the run
  * ended "done rc=0" with the work only salvaged. Cheap check: parse the final text as
- * a report; nothing parses and no tool ran → narration. A run that did real work but
- * forgot its R block is NOT flagged here (tools > 0): that path stays the AG2 re-ask.
+ * a report; nothing parses → narration (a result event is an end_turn, so the last
+ * message has no tool_use by construction). Work done earlier does not matter: the
+ * 19-turn incident had tools > 0.
  */
 export function endsWithoutReport(resultText: string | undefined, tools: number): boolean {
-  if ((resultText ?? "").trim() === "") return false; // empty response has its own handler
-  if (parseWorkerReport(resultText ?? "")) return false;
-  return tools === 0;
+  if ((resultText ?? "").trim() === "") return tools > 0; // zero-tool empty reply has its own handler
+  return !parseWorkerReport(resultText ?? "");
 }
 
 /**

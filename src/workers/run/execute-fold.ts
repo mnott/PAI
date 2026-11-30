@@ -731,7 +731,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     await continueSession(unparsedCallPrompt(unparsedName, grantedTools.join(", ")));
   }
   // a text that only announces an action ends the turn without a tool call: continue, capped per run by the pattern
-  if (headless && status.claudeSession && resultEvent && !unparsedName) {
+  if (headless && a.reportFormat === "ag2" && status.claudeSession && resultEvent && !unparsedName) {
     const hasTools = grantedTools.some((t) => /^(Read|Write|Edit|Bash|Glob|Grep|NotebookEdit)$/.test(t));
     for (let done = 0; ; done++) {
       const d = announcedActionDecision(resultEvent.result, done, hasTools);
@@ -748,7 +748,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
   // run (seen 3x on 2026-11-29/30 with signal-2): continue the SAME session with a short nudge, up to
   // workers.noReportContinues times. A report appearing ends it; the cap ends it failed "no report after N continues".
   let noReportContinues = 0;
-  if (headless && status.claudeSession && resultEvent && !unparsedName) {
+  if (headless && a.reportFormat === "ag2" && status.claudeSession && resultEvent && !unparsedName) {
     const hasTools = grantedTools.some((t) => /^(Read|Write|Edit|Bash|Glob|Grep|NotebookEdit)$/.test(t));
     const cap = config.noReportContinues;
     while (hasTools && endsWithoutReport(resultEvent.result, status.tools) && noReportContinues < cap) {
@@ -761,7 +761,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
       await continueSession(NO_REPORT_NUDGE_TEXT);
     }
   }
-  const noReportCap = headless && noReportContinues > 0 && endsWithoutReport(resultEvent?.result, status.tools) && noReportContinues >= config.noReportContinues;
+  const noReportCap = headless && a.reportFormat === "ag2" && noReportContinues > 0 && endsWithoutReport(resultEvent?.result, status.tools) && noReportContinues >= config.noReportContinues;
   if (noReportCap) {
     status.last = `no report after ${noReportContinues} continues`;
     saveStatus(logDir, status);

@@ -189,8 +189,8 @@ describe("narration-only ending detection", () => {
     expect(endsWithoutReport("", 0)).toBe(false);
     expect(endsWithoutReport(undefined, 0)).toBe(false);
   });
-  it("prose after real work is not flagged here (that path is the AG2 re-ask)", () => {
-    expect(endsWithoutReport(NARRATION, 5)).toBe(false);
+  it("narration after real work (19 turns) is flagged too", () => {
+    expect(endsWithoutReport(NARRATION, 19)).toBe(true);
   });
   it("the nudge text says continue with tools and finish with the R report", () => {
     expect(NO_REPORT_NUDGE_TEXT).toContain("Continue with the next step using tools");
