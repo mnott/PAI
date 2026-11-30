@@ -15,6 +15,16 @@ export type PsRunner = (args: string[]) => string;
 const realRunner: PsRunner = (args) =>
   execFileSync("ps", args, { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, maxBuffer: PS_MAX_BUFFER, timeout: 15_000 });
 
+/**
+ * Whether the last whole-table `ps` failed to RUN at all (spawn denied — EPERM
+ * inside a Seatbelt sandbox — rather than reporting an empty table). A denied
+ * listing says nothing about what is running: readers must degrade to liveness
+ * by kill(pid,0) and say so, never treat the machine as idle (2026-11-30:
+ * `pai worker ps` inside a sandbox died with "spawnSync ps EPERM").
+ */
+let lastPsTableDenied = false;
+export const psTableDenied = (): boolean => lastPsTableDenied;
+
 /** Cut each line of `text` to `max` chars. */
 export function truncateLines(text: string, max = PS_MAX_LINE): string {
   return text
@@ -23,9 +33,20 @@ export function truncateLines(text: string, max = PS_MAX_LINE): string {
     .join("\n");
 }
 
+/** Whether `err` is the sandbox denying `ps` itself (EPERM/EACCES on spawn), not an empty result. */
+export function psDenied(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code === "EPERM" || code === "EACCES";
+}
+
 /** `ps -axo <format>` with a large buffer and truncated lines; throws when ps fails. */
 export function psTable(format: string, run: PsRunner = realRunner, maxLine = PS_MAX_LINE): string {
-  return truncateLines(run(["-axo", format]), maxLine);
+  try {
+    return truncateLines(run(["-axo", format]), maxLine);
+  } catch (e) {
+    if (psDenied(e)) lastPsTableDenied = true;
+    throw e;
+  }
 }
 
 /** psTable that retries, then returns null ("unknown") instead of throwing. */
@@ -47,8 +68,10 @@ export function psTableOrNull(format: string, run: PsRunner = realRunner, tries 
 export function psTableAsync(format: string, timeoutMs = 5_000, maxLine = PS_MAX_LINE): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile("ps", ["-axo", format], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, maxBuffer: PS_MAX_BUFFER, timeout: timeoutMs, killSignal: "SIGKILL" }, (err, stdout) => {
-      if (err) reject(err);
-      else resolve(truncateLines(stdout, maxLine));
+      if (err) {
+        if (psDenied(err)) lastPsTableDenied = true;
+        reject(err);
+      } else resolve(truncateLines(stdout, maxLine));
     });
   });
 }

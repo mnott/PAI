@@ -13,7 +13,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { Readable } from "node:stream";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { followWorkers, workerEnded } from "./viewer.js";
+import { followWorkers, psOutput, strayWorkerProcesses, workerEnded } from "./viewer.js";
+import { psTable, psTableOrNull } from "./ps-table.js";
 import { loadStatus, makeOwnsPid, pidAlive, reconcileStatusesAsync, reconcileStatuses, saveStatus, type ProcTable, type WorkerStatus } from "./status.js";
 
 let dir: string;
@@ -237,5 +238,37 @@ describe("liveness probes inside a sandbox", () => {
       if (prev === undefined) delete process.env.PAI_WORKER_ID;
       else process.env.PAI_WORKER_ID = prev;
     }
+  });
+});
+
+/**
+ * Guarded bug (2026-11-30 02:20): `pai worker ps` inside the write sandbox died with
+ * "pai: spawnSync ps EPERM" — the Seatbelt profile denies exec of /bin/ps, so every
+ * whole-table listing threw. Rendering must degrade to kill(pid,0) liveness and say
+ * so in one dim note, never exit non-zero.
+ */
+describe("ps rendering when `ps` is denied by the sandbox", () => {
+  it("a denied ps table yields no strays instead of throwing", () => {
+    const eperm = Object.assign(new Error("Operation not permitted"), { code: "EPERM" });
+    // a runner that throws EPERM at spawn (what the sandbox does) reads as an unknown table, never a crash
+    expect(psTableOrNull("pid=,command=", () => { throw eperm; })).toBeNull();
+    // an unknown/empty listing yields no strays
+    expect(strayWorkerProcesses([], "")).toEqual([]);
+  });
+
+  it("psOutput completes and prints the approximate-liveness note", () => {
+    const id = "20261130-022000-70001";
+    const st: WorkerStatus = {
+      id, label: "sandboxed-view", cwd: dir, provider: "test", state: "running", rc: null, last: "",
+      term: "", model: "", turns: 0, tools: 0, secs: null, pid: process.pid, // alive by kill(pid,0)
+      started: new Date().toISOString().replace("T", " "), updated: new Date().toISOString().replace("T", " "),
+    };
+    saveStatus(dir, st);
+    // a whole-table ps that throws EPERM marks the listing blind (psTableDenied)
+    const eperm = Object.assign(new Error("Operation not permitted"), { code: "EPERM" });
+    expect(() => psTable("pid=,command=", () => { throw eperm; })).toThrow();
+    const out = psOutput(dir, false, {}, false);
+    expect(out).toContain("(process listing denied in sandbox: liveness approximate)");
+    expect(out).toContain(id); // the worker still renders from its status file
   });
 });
