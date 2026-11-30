@@ -30,6 +30,18 @@ export function fitText(text: string, w: number): string {
   return text.slice(0, Math.max(1, cap - 1)) + "…";
 }
 
+/**
+ * Compact worker label for narrow bars: the tail of the id with an ellipsis
+ * prefix ("…-81075"), truncated to fit `w`. The full id stays in the tooltip.
+ */
+export function compactLabel(id: string, w: number): string {
+  const s = String(id);
+  let label = "…" + s.slice(-6);
+  const cap = Math.max(1, Math.floor(w / CHAR_W));
+  if (label.length > cap) label = label.slice(label.length - cap);
+  return label;
+}
+
 /** Layout constants shared by the server layout and the page renderer. */
 const GUTTER = 210, PAD = 10, MIN_W = 48, NODE_H = 52, SESS_X = 4;
 
@@ -163,11 +175,15 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
     out += `<line class="merge-mark" x1="${mx}" y1="${my - 9}" x2="${mx}" y2="${my + 9}"/><text x="${mx + 4}" y="${my + 4}" fill="#46c47a" font-size="10">merged</text>`;
   }
 
-  // nodes: topic gutter boxes in the fixed left column, workers/bars on the axis;
-  // every label is clipped to its rect and the full text goes in a <title> tooltip
+  // plot nodes: workers, folded bars, session boxes. The topic gutter boxes live in a
+  // FIXED left column (renderGutterSvg) outside the horizontally scrolling plot, so they
+  // never scroll away when the time axis pans; every label is clipped to its rect and the
+  // full text goes in a <title> tooltip
   for (const n of nodes) {
     const kind = String(n.kind ?? "worker");
     if (kind === "band") continue; // already drawn as background above
+    const id0 = String(n.id);
+    if (id0.endsWith("/gutter")) continue; // fixed column draws it
     const collapsed = !!n.collapsed;
     const cls = kind === "session" ? `node sess${collapsed ? " bar" : ""}` : "node worker";
     const extra = (n.cloud ? " cloud" : "") + (n.merged ? " merged" : "");
@@ -191,41 +207,95 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
     // a lane is folded when its summary bar (id ending "/bar") is collapsed; the
     // gutter box of a folded lane shows the right-triangle, of an unfolded lane the down-triangle
     const foldedHere = !!n.collapsed || String(id).endsWith("/bar") || nodes.some((m) => m.collapsed && String(m.id).endsWith("/bar") && String(m.lane ?? "") === String(n.lane ?? ""));
-    // SVG triangle disclosure glyph (text glyphs ▸/▾ render as bullets in WKWebView)
-    const chevPath = collapsed || kind === "session"
-      ? (foldedHere
-          ? `<path d="M ${x + 8} ${y + 9} l6 4 l-6 4 z" fill="#c8d0e0"/>`
-          : `<path d="M ${x + 7} ${y + 10} l8 0 l-4 6 z" fill="#c8d0e0"/>`)
-      : "";
-    out += `<g class="${cls}${extra}" data-id="${escXml(id)}" data-fold="${collapsed || kind === "session" ? escXml(id) : ""}"><title>${escXml(fullText)}</title>`
-      + `<rect x="${x}" y="${y}" width="${w}" height="${nodeH(n)}" rx="8" fill="${fill}"`
-      + (n.cloud ? ' stroke-dasharray="5 3" stroke="#e8873a"' : "") + (n.merged ? ' stroke="#46c47a" stroke-width="2.4"' : "") + "/>";
-
-    if (collapsed && n.counts) {
-      const parts = Object.entries(n.counts as Record<string, number>).map(([k, v]) => `${v} ${k}`).join(" · ");
-      out += chevPath
-        + `<text x="${x + 20}" y="${y + 16}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
-        + `<text x="${x + 20}" y="${y + 30}" fill="#c9d2e0">${escXml(fitText(parts, inner))}</text>`;
-    } else if (collapsed) {
-      out += chevPath
-        + `<text x="${x + 20}" y="${y + 16}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`;
-      const badge = n.chainLen ? `x${n.chainLen}` : n.l2Count ? `+${n.l2Count} L2` : "";
-      if (badge) out += `<text x="${x + w - 30}" y="${y + 16}" fill="#c9d2e0" font-size="10">${escXml(badge)}</text>`;
-    } else if (kind === "session") {
-      const subs = n.sessions ? (n.sessions as string[]).map((s) => s.slice(0, 8)).join(" ") : "";
-      out += chevPath
-        + `<text x="${x + 20}" y="${y + 16}">${escXml(fitText(String(n.label ?? tail(id)), inner))}</text>`
-        + `<text x="${x + 20}" y="${y + 30}" fill="#8b93a7">${escXml(fitText(subs || tail(id), inner))}</text>`;
-    } else {
-      out += `<text x="${x + 10}" y="${y + 16}">${escXml(fitText(tail(id), inner))}</text>`
-        + `<text x="${x + 10}" y="${y + 30}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
-        + `<text x="${x + 10}" y="${y + 44}" fill="#c9d2e0">${escXml(fitText((n.provider ?? "") + " " + (n.model ?? "") + (n.tier ? " · " + n.tier : ""), inner))}</text>`;
-    }
-    if (n.cloud) out += `<text x="${x + w - 16}" y="${y + 16}" fill="#e8873a">☁</text>`;
-    out += "</g>";
+    out += drawNode(n, foldedHere);
   }
   return out;
 }
+
+/** Draw one laid node into markup; `foldedHere` decides the chevron direction. */
+function drawNode(n: Record<string, unknown>, foldedHere: boolean): string {
+  const kind = String(n.kind ?? "worker");
+  if (kind === "band") return ""; // decorative background, drawn by the caller
+  const collapsed = !!n.collapsed;
+  const cls = kind === "session" ? `node sess${collapsed ? " bar" : ""}` : "node worker";
+  const extra = (n.cloud ? " cloud" : "") + (n.merged ? " merged" : "");
+  const fill = collapsed ? "#31405e" : kind === "session" ? "#243156" : (STATE_COLOR[String(n.state)] ?? "#8b93a7");
+  const x = Number(n.x ?? GUTTER), y = Number(n.y ?? 0), w = Number(n.w ?? MIN_W);
+  const inner = Math.max(8, w - 12); // text starts 10 px in, keeps ≥2 px of right margin
+  const id = String(n.id);
+  const tail = (s: string) => { const p = s.split(":"); return p.length > 1 ? p[p.length - 1]! : s; };
+
+  let fullText = "";
+  if (collapsed && n.counts) {
+    const parts = Object.entries(n.counts as Record<string, number>).map(([k, v]) => `${v} ${k}`).join(" · ");
+    fullText = String(n.label ?? "") + "\n" + parts;
+  } else if (kind === "session") {
+    fullText = String(n.label ?? tail(id)) + "\n" + (n.sessions ? (n.sessions as string[]).join(", ") : tail(id));
+  } else {
+    fullText = tail(id) + (n.label ? "\n" + n.label : "") + (n.provider || n.model ? "\n" + (n.provider ?? "") + " " + (n.model ?? "") : "") + (n.tier ? " · " + n.tier : "");
+  }
+
+  // a gutter box shows the down-triangle only while its topic is actually unfolded (no folded bar in this lane)
+  // SVG triangle disclosure glyph (text glyphs ▸/▾ render as bullets in WKWebView)
+  const chevPath = collapsed || kind === "session"
+    ? (foldedHere
+        ? `<path d="M ${x + 8} ${y + 9} l6 4 l-6 4 z" fill="#c8d0e0"/>`
+        : `<path d="M ${x + 7} ${y + 10} l8 0 l-4 6 z" fill="#c8d2e0"/>`)
+    : "";
+  let out = `<g class="${cls}${extra}" data-id="${escXml(id)}" data-fold="${collapsed || kind === "session" ? escXml(id) : ""}"><title>${escXml(fullText)}</title>`
+    + `<rect x="${x}" y="${y}" width="${w}" height="${nodeH(n)}" rx="8" fill="${fill}"`
+    + (n.cloud ? ' stroke-dasharray="5 3" stroke="#e8873a"' : "") + (n.merged ? ' stroke="#46c47a" stroke-width="2.4"' : "") + "/>";
+
+  if (collapsed && n.counts) {
+    const parts = Object.entries(n.counts as Record<string, number>).map(([k, v]) => `${v} ${k}`).join(" · ");
+    out += chevPath
+      + `<text x="${x + 20}" y="${y + 16}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
+      + `<text x="${x + 20}" y="${y + 30}" fill="#c9d2e0">${escXml(fitText(parts, inner))}</text>`;
+  } else if (collapsed) {
+    out += chevPath
+      + `<text x="${x + 20}" y="${y + 16}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`;
+    const badge = n.chainLen ? `x${n.chainLen}` : n.l2Count ? `+${n.l2Count} L2` : "";
+    if (badge) out += `<text x="${x + w - 30}" y="${y + 16}" fill="#c9d2e0" font-size="10">${escXml(badge)}</text>`;
+  } else if (kind === "session") {
+    const subs = n.sessions ? (n.sessions as string[]).map((s) => s.slice(0, 8)).join(" ") : "";
+    out += chevPath
+      + `<text x="${x + 20}" y="${y + 16}">${escXml(fitText(String(n.label ?? tail(id)), inner))}</text>`
+      + `<text x="${x + 20}" y="${y + 30}" fill="#8b93a7">${escXml(fitText(subs || tail(id), inner))}</text>`;
+  } else {
+    // narrow bars get the compact form: state dot + short id tail ("…-81075");
+    // wide bars keep the readable tail, full text always lives in the tooltip
+    const compact = inner < 42;
+    const first = compact ? compactLabel(String(id), inner) : fitText(tail(id), inner);
+    out += (compact ? `<circle cx="${x + 13}" cy="${y + 12}" r="4" fill="${STATE_COLOR[String(n.state ?? "")] || "#8b93a7"}"/>` : "")
+      + `<text x="${x + (compact ? 20 : 10)}" y="${y + 16}">${escXml(first)}</text>`
+      + `<text x="${x + 10}" y="${y + 30}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
+      + `<text x="${x + 10}" y="${y + 44}" fill="#c9d2e0">${escXml(fitText((n.provider ?? "") + " " + (n.model ?? "") + (n.tier ? " · " + n.tier : ""), inner))}</text>`;
+  }
+  if (n.cloud) out += `<text x="${x + w - 16}" y="${y + 16}" fill="#e8873a">☁</text>`;
+  out += "</g>";
+  return out;
+}
+
+/**
+ * Fixed left gutter column: the topic boxes drawn into their own svg that lives
+ * OUTSIDE the horizontally scrolling plot. It is synced on vertical scroll only,
+ * so names never scroll away when the time axis pans (the old bug: "chiware").
+ */
+export function renderGutterSvg(data: FlowRenderGraph): string {
+  const nodes = data.nodes ?? [];
+  const gutter = data.gutter ?? GUTTER;
+  let H = NODE_H + 70;
+  for (const n of nodes) if (String(n.kind ?? "") !== "band") H = Math.max(H, Number(n.y ?? 0) + nodeH(n) + 70);
+  if (data.height !== undefined) H = Math.max(H, data.height);
+  let out = "";
+  for (const n of nodes) {
+    const id = String(n.id);
+    if (!id.endsWith("/gutter") && !id.endsWith("/bar")) continue; // only the topic boxes live in the column
+    out += drawNode({ ...n, x: SESS_X }, true); // folded lanes show the right-triangle in the column
+  }
+  return wrapSvg(out, gutter, H);
+}
+
 
 /** Wrap `inner` in a root <svg> carrying width/height/viewBox (never browser-default 300x150). */
 export function wrapSvg(inner: string, w: number, h: number): string {
@@ -242,14 +312,17 @@ var GUTTER=210,PAD=10,MIN_W=48,NODE_H=52,SESS_X=4,CHAR_W=6.2,HOUR=3600000;
 function nodeH(n){return n.h||NODE_H;}
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
 var zoomMul=1; // px-per-minute multiplier vs the server default; 1 = default scale
-var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
+var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),gutterSvg=document.getElementById("gutterSvg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
 var axisInner=document.getElementById("axisInner"),axisStrip=document.getElementById("axisStrip");
+var gutterInner=document.getElementById("gutterInner");
 
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];});}
 function tail(id){var p=id.split(":");return p.length>1?p[p.length-1]:id;}
 function shortId(id){return id.length>10?id.slice(0,8):id;}
 /** Truncate text to fit w px (≈CHAR_W px/char at 11px), appending "…". */
 function fitText(text,w){var cap=Math.max(1,Math.floor(w/CHAR_W));if(text.length<=cap)return text;return text.slice(0,Math.max(1,cap-1))+"…";}
+/** Compact label for narrow bars: "…" + short id tail, truncated to fit w. */
+function compactLabel(id,w){var s=String(id),label="…"+s.slice(-6);var cap=Math.max(1,Math.floor(w/CHAR_W));if(label.length>cap)label=label.slice(label.length-cap);return label;}
 
 /** Fold state lives in the URL hash as explicit lists: #open=a,b&closed=c,d — survives reload. */
 function readFold(){var h=location.hash.replace(/^#/,"");var o=[],c=[];
@@ -371,8 +444,21 @@ function render(data){
   var foldedTopics={};
   for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];
     if(n.collapsed&&String(n.id).slice(-4)==="/bar")foldedTopics[String(n.id).slice(0,-4)]=true;}
+  var gutterOut="";
   for(var i=0;i<s.nodes.length;i++){
     var n=s.nodes[i];if(n.kind==="band")continue; // already drawn as background above
+    if(String(n.id).slice(-7)==="/gutter"){gutterOut+=nodeMarkup(n,foldedTopics);continue;} // fixed left column, not the scrolling plot
+    out+=nodeMarkup(n,foldedTopics);
+  }
+  svg.innerHTML=out;
+  if(gutterSvg){gutterSvg.setAttribute("width",GUTTER);gutterSvg.setAttribute("height",H);gutterSvg.setAttribute("viewBox","0 0 "+GUTTER+" "+H);gutterSvg.innerHTML=gutterOut;}
+  wireTips();
+  renderAxis(data);
+}
+
+/** Full markup for one laid node (rect, chevron, labels, tooltip attrs). */
+function nodeMarkup(n,foldedTopics){
+    var out="";
     var collapsed=!!n.collapsed;
     var cls=n.kind==="session"?("node sess"+(collapsed?" bar":"")):"node worker";
     var extra=(n.cloud?" cloud":"")+(n.merged?" merged":"");
@@ -410,16 +496,15 @@ function render(data){
       out+=chevPath+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||shortId(tail(n.id)),inner))+'</text>'
         +'<text x="'+(x+20)+'" y="'+(y+30)+'" fill="#8b93a7">'+esc(fitText(subs,inner))+'</text>';
     }else{
-      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(fitText(tail(n.id),inner))+'</text>'
+      var compact=inner<42; // narrow bars: state dot + short id tail, full text in the tooltip
+      if(compact)out+='<circle cx="'+(x+13)+'" cy="'+(y+12)+'" r="4" fill="'+(STATE_COLOR[n.state]||"#8b93a7")+'"/>';
+      out+='<text x="'+(x+(compact?20:10))+'" y="'+(y+16)+'">'+esc(compact?compactLabel(n.id,inner):fitText(tail(n.id),inner))+'</text>'
         +'<text x="'+(x+10)+'" y="'+(y+30)+'">'+esc(fitText(n.label||"",inner))+'</text>'
         +'<text x="'+(x+10)+'" y="'+(y+44)+'" fill="#c9d2e0">'+esc(fitText((n.provider||"")+" "+(n.model||"")+(n.tier?" · "+n.tier:""),inner))+'</text>';
     }
     if(n.cloud)out+='<text x="'+(x+w-16)+'" y="'+(y+16)+'" fill="#e8873a">☁</text>';
     out+='</g>';
-  }
-  svg.innerHTML=out;
-  wireTips();
-  renderAxis(data);
+    return out;
 }
 
 /** Click a gutter box or a collapsed bar/chain to toggle its fold state.
@@ -527,7 +612,7 @@ wrap.addEventListener("touchstart",function(e){if(e.touches.length===2){pinchSta
 wrap.addEventListener("touchmove",function(e){if(pinchStart&&e.touches.length===2){var d=touchDist(e.touches);if(d>0)setZoom(pinchMul*(d/pinchStart));}},{passive:true});
 wrap.addEventListener("touchend",function(){pinchStart=null;},{passive:true});
 
-wrap.addEventListener("scroll",syncAxis,{passive:true});
+wrap.addEventListener("scroll",function(){syncAxis();if(gutterInner)gutterInner.style.transform="translateY("+(-wrap.scrollTop)+"px)";},{passive:true});
 
 setTab("today");
 buildLegend();
@@ -561,7 +646,12 @@ h1{font-size:15px;margin:0;font-weight:600}
 #axisInner svg text{font-size:11px;fill:var(--dim)}
 /* one scrolling container filling the rest of the window, so its horizontal
    scrollbar sits at the very bottom of the viewport */
-#wrap{flex:1 1 auto;min-height:0;overflow:auto;padding:10px 14px 20px;position:relative}
+/* fixed topic gutter column: OUTSIDE #wrap, so it never scrolls horizontally;
+   its inner svg is translated by -scrollTop to follow the plot vertically */
+#plot{flex:1 1 auto;min-height:0;display:flex}
+#gutterStrip{flex:0 0 auto;width:210px;overflow:hidden;background:var(--bg);border-right:1px solid var(--line)}
+#gutterInner{position:relative;top:0;left:0}
+#wrap{flex:1 1 auto;min-width:0;min-height:0;overflow:auto;padding:10px 14px 20px;position:relative}
 svg text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
 .node rect{stroke:#2a3040;stroke-width:1}
 .node .cloud{stroke-dasharray:5 3;stroke:#e8873a}
@@ -584,7 +674,10 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
 <div id="legend"></div>
 </div>
 <div id="axisStrip"><div id="axisInner"></div></div>
+<div id="plot">
+<div id="gutterStrip"><div id="gutterInner"><svg id="gutterSvg" xmlns="http://www.w3.org/2000/svg"></svg></div></div>
 <div id="wrap"><svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg></div>
+</div>
 <div id="tip"></div>
 <script>
 ${PAGE_SCRIPT}
