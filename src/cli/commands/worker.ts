@@ -658,7 +658,7 @@ const statsCommand: CommandDef = {
   name: "stats",
   summary: "Per-instance serving stats for the local A/B engines",
   description:
-    "`--by instance` answers which engine instance actually served the work: turns per engine key (summed from what the router recorded on each routed turn), runs that touched it, the runs whose majority of turns went to it with their outcome (done / failed / handed off / no report), and the median duration and median turns of those runs. The engine key carries the display label of the model that instance serves when the router learned it. Only workers started in the window count (--since, default 24h).",
+    "`--by instance` answers which engine instance actually served the work: turns per engine key (summed from what the router recorded on each routed turn), runs that touched it, the runs whose majority of turns went to it with their outcome (done / failed / handed off / no report, or running while the run is still live), and the median duration and median turns of those runs. The engine key carries the display label of the model that instance serves when the router learned it. Only workers started in the window count (--since, default 24h).",
   options: [
     { name: "by", type: "string", value: "instance", summary: "Aggregate dimension; only `instance` is supported" },
     { name: "since", type: "string", value: "WHEN", summary: "Only workers started at or after WHEN (ISO time, or 1h / 30m); default 24h" },
@@ -682,9 +682,10 @@ const statsCommand: CommandDef = {
       const runs: RunAttribution[] = statuses.map((s) => ({
         id: s.id,
         outcome: s.handoffMin !== undefined || s.handoffNote ? "handed-off" : s.state === "done" ? "done" : s.state === "failed" || s.state === "killed" || s.state === "lost" ? "failed" : s.state === "review" ? "no-report" : null,
+        live: s.state === "running" || s.state === "queued",
         instanceCounts: s.instanceCounts,
       }));
-      const labels = instanceLabels(readLiveInstances(dir), dir);
+      const labels = instanceLabels(readLiveInstances(dir), dir, readWorkersCached().providers);
       const durMsOf = (s: WorkerStatus): number | null => {
         if (typeof s.secs === "number") return s.secs * 1000;
         const at = new Date(s.started.includes("T") ? s.started : s.started.replace(" ", "T"));
