@@ -134,7 +134,8 @@ describe("layoutFlow", () => {
   it("a cycle does not hang or crash", () => {
     const g: FlowGraph = { nodes: [{ id: "a", kind: "worker", label: "", state: "done", startedAt: 1 }, { id: "b", kind: "worker", label: "", state: "done", startedAt: 2 }], edges: [{ from: "a", to: "b", kind: "parent" }, { from: "b", to: "a", kind: "parent" }] };
     const lay = layoutFlow(g);
-    expect(lay.nodes).toHaveLength(2);
+    // the two workers plus their topic's decorative band
+    expect(lay.nodes.filter((n) => n.kind !== "band")).toHaveLength(2);
   });
 
   /** All lane ids present in a graph (topic lanes + the sessionless "none"). */
@@ -205,7 +206,8 @@ describe("layoutFlow", () => {
     const g = buildFlowGraph([mk("w", { session: { id: "BF5EAF63-7399-40F5-A566-F2F7990F6", name: "" } })], NOW);
     const lay = layoutFlow(g, { open: allLanes(g) });
     // everything on the axis starts right of the gutter; gutter boxes fill it exactly
-    for (const n of lay.nodes) if (!n.id.endsWith("/gutter")) expect(n.x).toBeGreaterThanOrEqual(lay.gutter);
+    // (topic bands are decorative background and intentionally span from the gutter edge)
+    for (const n of lay.nodes) if (!n.id.endsWith("/gutter") && n.kind !== "band") expect(n.x).toBeGreaterThanOrEqual(lay.gutter);
     for (const n of lay.nodes) if (n.id.endsWith("/gutter")) expect(n.x + n.w).toBeLessThanOrEqual(lay.gutter);
   });
 
@@ -247,6 +249,7 @@ describe("layoutFlow", () => {
     for (let i = 0; i < lay.nodes.length; i++) {
       for (let j = i + 1; j < lay.nodes.length; j++) {
         const a = lay.nodes[i], b = lay.nodes[j];
+        if (a.kind === "band" || b.kind === "band") continue; // decorative background overlaps by design
         if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + 52 && b.y < a.y + 52) intersections++;
       }
     }
@@ -321,6 +324,7 @@ describe("layoutFlow", () => {
     for (let i = 0; i < lay.nodes.length; i++) {
       for (let j = i + 1; j < lay.nodes.length; j++) {
         const a = lay.nodes[i], b = lay.nodes[j];
+        if (a.kind === "band" || b.kind === "band") continue; // decorative background overlaps by design
         if (a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + 52 && b.y < a.y + 52) intersections++;
       }
     }
@@ -393,6 +397,24 @@ describe("layoutFlow", () => {
     // folded chain: A and B share one rendered node → internal edge dropped
     const folded = layoutFlow(g, { allOpen: true, closed: new Set(["chain:A"]) });
     expect(remapEdges(folded.nodes, g.edges).filter((e) => e.kind === "continuation")).toHaveLength(0);
+  });
+
+  it("remapEdges drops session→worker parent edges (the page draws trunk + ticks), keeps worker→worker parents", () => {
+    const g = buildFlowGraph([
+      mk("w1", { session: { id: "sA", name: "Alpha" } }),
+      mk("w2", { session: { id: "sA", name: "Alpha" }, parent: "w1" }),
+      mk("w3", { session: { id: "sA", name: "Alpha" } }),
+    ], NOW);
+    const lay = layoutFlow(g, { open: allLanes(g) });
+    const mapped = remapEdges(lay.nodes, g.edges);
+    // no parent edge ever points at a gutter box — that was the spaghetti regression
+    expect(mapped.filter((e) => e.kind === "parent" && e.from.endsWith("/gutter"))).toHaveLength(0);
+    expect(mapped.filter((e) => e.kind === "parent" && e.from.startsWith("session:"))).toHaveLength(0);
+    // worker→worker parent survives, mapped onto rendered ids
+    const ww = mapped.filter((e) => e.kind === "parent");
+    expect(ww).toHaveLength(1);
+    expect(ww[0]!.from).toBe("topic:Alpha/chain:w1");
+    expect(ww[0]!.to).toBe("topic:Alpha/chain:w2");
   });
 
   it("hash round-trips explicit open and closed lists together with filters", () => {
@@ -634,11 +656,12 @@ describe("rendered SVG (flow page)", () => {
       mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49", session: { id: "sA", name: "Alpha" } }),
     ], NOW);
     const folded = await serve(g, { closed: new Set(["topic:Alpha"]) });
-    const foldedText = parseTexts(folded.svg.innerHTML).find((t) => t.text.endsWith("Alpha") || t.text.includes("Alpha"));
+    // the gutter label (not the band's plain background text) carries the chevron
+    const foldedText = parseTexts(folded.svg.innerHTML).find((t) => t.text.includes("Alpha") && !/^[A-Z]/.test(t.text));
     expect(foldedText).toBeTruthy();
     expect(foldedText!.text[0]).toBe("▸");
     const unfolded = await serve(g, { open: allLanes(g) });
-    const unfoldedText = parseTexts(unfolded.svg.innerHTML).find((t) => t.text.includes("Alpha"));
+    const unfoldedText = parseTexts(unfolded.svg.innerHTML).find((t) => t.text.includes("Alpha") && !t.text.startsWith("▸"));
     expect(unfoldedText).toBeTruthy();
     expect(unfoldedText!.text[0]).toBe("▾");
   });
@@ -653,6 +676,32 @@ describe("rendered SVG (flow page)", () => {
     const chainText = texts.find((t) => t.text.includes("x3") || t.text.includes("▸"));
     expect(chainText).toBeTruthy();
     expect(chainText!.text[0]).toBe("▸");
+  });
+
+  it("unfolded topic: every worker lies inside the topic band, gutter height == band height", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    // two workers on different rows of the same topic, so the band spans >1 row
+    const g = buildFlowGraph([
+      mk("w1", { session: { id: "sA", name: "Alpha" }, started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49" }),
+      mk("w2", { session: { id: "sA", name: "Alpha" }, started: "2026-11-30 00:10:49", updated: "2026-11-30 00:30:49" }),
+    ], NOW);
+    const lay = layoutFlow(g, { open: allLanes(g) });
+    const band = lay.nodes.find((n) => n.kind === "band" && n.lane === "topic:Alpha")!;
+    expect(band).toBeTruthy();
+    const gutter = lay.nodes.find((n) => n.id === "topic:Alpha/gutter")!;
+    expect(gutter).toBeTruthy();
+    // the band spans the full plot width and its height equals the gutter box height
+    expect(band.w).toBeGreaterThanOrEqual(lay.width - 10);
+    expect(gutter.h ?? 52).toBe(band.h);
+    const workers = lay.nodes.filter((n) => n.kind === "worker" && n.lane === "topic:Alpha");
+    expect(workers.length).toBeGreaterThanOrEqual(2);
+    for (const w of workers) {
+      expect(w.y).toBeGreaterThanOrEqual(band.y);
+      expect(w.y + 52).toBeLessThanOrEqual(band.y + band.h!);
+    }
+    // the rendered page draws the band group with the topic name at its top-left
+    const { svg } = await serve(g, { open: allLanes(g) });
+    expect(svg.innerHTML).toContain('class="band" data-id="topic:Alpha/band"');
   });
 
   it("every node <g> tag is closed and followed by its <rect> child", async () => {
