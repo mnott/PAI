@@ -33,6 +33,16 @@ export function fitText(text: string, w: number): string {
 /** Layout constants shared by the server layout and the page renderer. */
 const GUTTER = 210, PAD = 10, MIN_W = 48, NODE_H = 52, SESS_X = 4;
 
+/**
+ * Scroll offset after a time-axis zoom of factor `r` anchored at viewport x `px`.
+ * Content left of the gutter (`g`) is fixed: only the part of the scroll past
+ * the gutter scales, so the point under the pointer stays under the pointer.
+ */
+export function zoomScroll(sl: number, px: number, g: number, r: number): number {
+  const a = Math.max(0, px - g);
+  return Math.max(0, (sl + a) * r - a);
+}
+
 /** Rect height of a laid node: bands carry their own `h`, everything else is NODE_H. */
 function nodeH(n: Record<string, unknown>): number {
   return Number(n.h ?? NODE_H);
@@ -177,27 +187,35 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
       fullText = tail(id) + (n.label ? "\n" + n.label : "") + (n.provider || n.model ? "\n" + (n.provider ?? "") + " " + (n.model ?? "") : "") + (n.tier ? " · " + n.tier : "");
     }
 
-    // a gutter box shows ▾ only while its topic is actually unfolded (no folded bar in this lane)
+    // a gutter box shows the down-triangle only while its topic is actually unfolded (no folded bar in this lane)
     // a lane is folded when its summary bar (id ending "/bar") is collapsed; the
-    // gutter box of a folded lane shows ▸, of an unfolded lane ▾
+    // gutter box of a folded lane shows the right-triangle, of an unfolded lane the down-triangle
     const foldedHere = !!n.collapsed || String(id).endsWith("/bar") || nodes.some((m) => m.collapsed && String(m.id).endsWith("/bar") && String(m.lane ?? "") === String(n.lane ?? ""));
-    const chev = collapsed || kind === "session" ? (foldedHere ? "▸" : "▾") : "";
+    // SVG triangle disclosure glyph (text glyphs ▸/▾ render as bullets in WKWebView)
+    const chevPath = collapsed || kind === "session"
+      ? (foldedHere
+          ? `<path d="M ${x + 8} ${y + 9} l6 4 l-6 4 z" fill="#c8d0e0"/>`
+          : `<path d="M ${x + 7} ${y + 10} l8 0 l-4 6 z" fill="#c8d0e0"/>`)
+      : "";
     out += `<g class="${cls}${extra}" data-id="${escXml(id)}" data-fold="${collapsed || kind === "session" ? escXml(id) : ""}"><title>${escXml(fullText)}</title>`
       + `<rect x="${x}" y="${y}" width="${w}" height="${nodeH(n)}" rx="8" fill="${fill}"`
       + (n.cloud ? ' stroke-dasharray="5 3" stroke="#e8873a"' : "") + (n.merged ? ' stroke="#46c47a" stroke-width="2.4"' : "") + "/>";
 
     if (collapsed && n.counts) {
       const parts = Object.entries(n.counts as Record<string, number>).map(([k, v]) => `${v} ${k}`).join(" · ");
-      out += `<text x="${x + 10}" y="${y + 16}">${escXml(chev)}${escXml(fitText(String(n.label ?? ""), inner))}</text>`
-        + `<text x="${x + 10}" y="${y + 30}" fill="#c9d2e0">${escXml(fitText(parts, inner))}</text>`;
+      out += chevPath
+        + `<text x="${x + 20}" y="${y + 16}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
+        + `<text x="${x + 20}" y="${y + 30}" fill="#c9d2e0">${escXml(fitText(parts, inner))}</text>`;
     } else if (collapsed) {
-      out += `<text x="${x + 10}" y="${y + 16}">${escXml(chev)}${escXml(fitText(String(n.label ?? ""), inner))}</text>`;
+      out += chevPath
+        + `<text x="${x + 20}" y="${y + 16}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`;
       const badge = n.chainLen ? `x${n.chainLen}` : n.l2Count ? `+${n.l2Count} L2` : "";
       if (badge) out += `<text x="${x + w - 30}" y="${y + 16}" fill="#c9d2e0" font-size="10">${escXml(badge)}</text>`;
     } else if (kind === "session") {
       const subs = n.sessions ? (n.sessions as string[]).map((s) => s.slice(0, 8)).join(" ") : "";
-      out += `<text x="${x + 10}" y="${y + 16}">${escXml(chev)}${escXml(fitText(String(n.label ?? tail(id)), inner))}</text>`
-        + `<text x="${x + 10}" y="${y + 30}" fill="#8b93a7">${escXml(fitText(subs || tail(id), inner))}</text>`;
+      out += chevPath
+        + `<text x="${x + 20}" y="${y + 16}">${escXml(fitText(String(n.label ?? tail(id)), inner))}</text>`
+        + `<text x="${x + 20}" y="${y + 30}" fill="#8b93a7">${escXml(fitText(subs || tail(id), inner))}</text>`;
     } else {
       out += `<text x="${x + 10}" y="${y + 16}">${escXml(fitText(tail(id), inner))}</text>`
         + `<text x="${x + 10}" y="${y + 30}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
@@ -373,24 +391,24 @@ function render(data){
     else if(n.kind==="session"){fullText=(n.label||shortId(tail(n.id)))+"\n"+(n.sessions?n.sessions.map(shortId).join(" "):tail(n.id));}
     else{fullText=tail(n.id)+(n.label?"\n"+n.label:"")+(n.provider||n.model?"\n"+(n.provider||"")+" "+(n.model||""):"")+(n.tier?" · "+n.tier:"");title2=n.cloud?" ☁":"";}
     var hit=foldId?' style="cursor:pointer"':'';
-    // disclosure chevron at the left edge of every foldable item: ▸ folded, ▾ unfolded
-    var chev=foldId?(foldedHere?"▸":"▾"):"";
+    // SVG triangle disclosure glyph at the left edge of every foldable item (text glyphs render as bullets in WKWebView)
+    var chevPath=foldId?(foldedHere?'<path d="M '+(x+8)+' '+(y+9)+' l6 4 l-6 4 z" fill="#c8d0e0"/>':'<path d="M '+(x+7)+' '+(y+10)+' l8 0 l-4 6 z" fill="#c8d0e0"/>'):"";
     // the full text goes in data-tip, consumed by the custom #tip div; a native <title>
     // would stack a second browser tooltip on top of it
     out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+(foldId?' data-fold="'+esc(foldId)+'"':"")+openAttr+' data-tip="'+esc(fullText)+'">'
       +'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+nodeH(n)+'" rx="8" fill="'+fill+'"'+hit
       +(n.cloud?' stroke-dasharray="5 3" stroke="#e8873a"':"")+(n.merged?' stroke="#46c47a" stroke-width="2.4"':"")+'/>';
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);
-      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(chev)+esc(fitText(n.label||"",inner))+'</text>'
-        +'<text x="'+(x+10)+'" y="'+(y+30)+'" fill="#c9d2e0">'+esc(fitText(parts.join(" · "),inner))+'</text>';
+      out+=chevPath+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||"",inner))+'</text>'
+        +'<text x="'+(x+20)+'" y="'+(y+30)+'" fill="#c9d2e0">'+esc(fitText(parts.join(" · "),inner))+'</text>';
     }else if(collapsed){
-      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(chev)+esc(fitText(n.label||"",inner))+'</text>';
+      out+=chevPath+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||"",inner))+'</text>';
       var badge=n.chainLen?"x"+n.chainLen:(n.l2Count?"+"+n.l2Count+" L2":"");
       if(badge)out+='<text x="'+(x+w-30)+'" y="'+(y+16)+'" fill="#c9d2e0" font-size="10">'+esc(badge)+'</text>';
     }else if(n.kind==="session"){
       var subs=n.sessions?n.sessions.map(shortId).join(" "):tail(n.id);
-      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(chev)+esc(fitText(n.label||shortId(tail(n.id)),inner))+'</text>'
-        +'<text x="'+(x+10)+'" y="'+(y+30)+'" fill="#8b93a7">'+esc(fitText(subs,inner))+'</text>';
+      out+=chevPath+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||shortId(tail(n.id)),inner))+'</text>'
+        +'<text x="'+(x+20)+'" y="'+(y+30)+'" fill="#8b93a7">'+esc(fitText(subs,inner))+'</text>';
     }else{
       out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(fitText(tail(n.id),inner))+'</text>'
         +'<text x="'+(x+10)+'" y="'+(y+30)+'">'+esc(fitText(n.label||"",inner))+'</text>'
@@ -482,14 +500,15 @@ document.getElementById("expandAll").addEventListener("click",function(){writeFo
 document.getElementById("collapseAll").addEventListener("click",function(){writeFold([],["all"]);lastJsonRaw=null;load();});
 
 /** Zoom the TIME axis: multiply px-per-minute around the pointer, re-render (labels stay crisp). */
-function setZoom(m){zoomMul=Math.min(16,Math.max(0.25,m));lastJson&&render(lastJson);}
+function zoomScroll(sl,px,g,r){var a=Math.max(0,px-g);return Math.max(0,(sl+a)*r-a);}
+function setZoom(m,px){var old=zoomMul;zoomMul=Math.min(16,Math.max(0.25,m));if(!lastJson)return;var r=zoomMul/old;var p=(px==null)?wrap.clientWidth/2:px;var sl=zoomScroll(wrap.scrollLeft,p,GUTTER,r);render(lastJson);wrap.scrollLeft=sl;if(typeof syncAxis==="function")syncAxis();}
 document.getElementById("zoomIn").addEventListener("click",function(){setZoom(zoomMul*1.5);});
 document.getElementById("zoomOut").addEventListener("click",function(){setZoom(zoomMul/1.5);});
 document.getElementById("resetZoom").addEventListener("click",function(){setZoom(1);});
 
 // trackpad pinch (wheel with ctrlKey) zooms around the pointer; plain wheel pans in time
 wrap.addEventListener("wheel",function(e){
-  if(e.ctrlKey||e.metaKey){e.preventDefault();setZoom(zoomMul*(e.deltaY<0?1.2:1/1.2));return;}
+  if(e.ctrlKey||e.metaKey){e.preventDefault();setZoom(zoomMul*(e.deltaY<0?1.2:1/1.2), e.clientX-wrap.getBoundingClientRect().left);return;}
   // plain two-finger scroll: vertical wheel scrolls the plot vertically; horizontal pans time
 }, {passive:false});
 
@@ -522,9 +541,9 @@ export const flowPageHtml = (): string => `<!doctype html>
 <title>PAI Work Flow</title>
 <style>
 :root{--bg:#10131a;--card:#181c26;--fg:#e4e8f1;--dim:#8b93a7;--line:#2a3040;--acc:#6b95f5}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
-/* sticky chrome: toolbar + legend + axis stay fixed; only the plot scrolls */
-#chrome{position:sticky;top:0;z-index:3;background:var(--bg);border-bottom:1px solid var(--line)}
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
+/* fixed chrome: toolbar + legend + axis stay at the top; only the plot scrolls */
+#chrome{flex:0 0 auto;background:var(--bg);border-bottom:1px solid var(--line)}
 header{display:flex;align-items:center;gap:12px;padding:8px 14px;flex-wrap:wrap}
 h1{font-size:15px;margin:0;font-weight:600}
 .tabs button,.toolbtn{background:var(--card);color:var(--fg);border:1px solid var(--line);padding:3px 12px;cursor:pointer;font:inherit}
@@ -537,11 +556,12 @@ h1{font-size:15px;margin:0;font-weight:600}
 #legend .box{display:inline-block;width:14px;height:10px;margin-right:4px;border-radius:3px;vertical-align:middle}
 #legend button{background:none;border:none;color:inherit;font:inherit;cursor:pointer;padding:0}
 /* the axis lives in a fixed strip above the scrolling plot, synced to scrollLeft */
-#axisStrip{position:relative;height:28px;overflow:hidden;border-bottom:1px solid var(--line);background:var(--bg)}
+#axisStrip{flex:0 0 auto;position:relative;height:28px;overflow:hidden;border-bottom:1px solid var(--line);background:var(--bg)}
 #axisInner{position:absolute;top:0;left:0;white-space:nowrap}
 #axisInner svg text{font-size:11px;fill:var(--dim)}
-/* one scrolling container for the whole plot; the gutter is sticky inside it */
-#wrap{overflow:auto;padding:10px 14px 20px;position:relative}
+/* one scrolling container filling the rest of the window, so its horizontal
+   scrollbar sits at the very bottom of the viewport */
+#wrap{flex:1 1 auto;min-height:0;overflow:auto;padding:10px 14px 20px;position:relative}
 svg text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
 .node rect{stroke:#2a3040;stroke-width:1}
 .node .cloud{stroke-dasharray:5 3;stroke:#e8873a}
