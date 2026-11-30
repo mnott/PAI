@@ -20,6 +20,16 @@ const EDGE_STYLE: Record<string, string> = {
   handoff: "stroke:#e8873a;stroke-width:1.6",
 };
 
+/** Approximate width (px) of one character at the page's 11px system font. */
+const CHAR_W = 6.2;
+
+/** Truncate `text` so it fits inside `w` px, appending "…"; full text lives in a <title>. */
+export function fitText(text: string, w: number): string {
+  const cap = Math.max(1, Math.floor(w / CHAR_W));
+  if (text.length <= cap) return text;
+  return text.slice(0, Math.max(1, cap - 1)) + "…";
+}
+
 export const flowPageHtml = (): string => String.raw`<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -54,16 +64,17 @@ h1{font-size:15px;margin:0;font-weight:600}
 <div id="tip"></div>
 <script>
 (function(){
-var NOW=Date.now();
 var STATE_COLOR={"running":"#6b95f5","queued":"#8b93a7","done":"#46c47a","failed":"#ef6b6b","lost":"#ef6b6b","killed":"#ef6b6b","review":"#e8a43a","asking":"#e8a43a","deepfrozen":"#9a6bd8","live":"#6b95f5"};
 var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6"};
-var GUTTER=210,MIN_W=48,TARGET_MINUTES=10,TARGET_MIN_W=60,MIN_TICK_GAP=60,NODE_H=52,ROW_H=74,LIVE_SPAN_MS=30*60000,HOUR=3600000;
+var GUTTER=210,PAD=10,MIN_W=48,TARGET_MINUTES=10,TARGET_MIN_W=60,MIN_TICK_GAP=60,NODE_H=52,ROW_H=74,LIVE_SPAN_MS=30*60000,HOUR=3600000,CHAR_W=6.2;
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
 var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
 
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];});}
 function tail(id){var p=id.split(":");return p.length>1?p[p.length-1]:id;}
 function shortId(id){return id.length>10?id.slice(0,8):id;}
+/** Truncate text to fit w px (≈CHAR_W px/char at 11px), appending "…". */
+function fitText(text,w){var cap=Math.max(1,Math.floor(w/CHAR_W));if(text.length<=cap)return text;return text.slice(0,Math.max(1,cap-1))+"…";}
 
 function buildLegend(){
   var el=document.getElementById("legend"),h="";
@@ -74,7 +85,7 @@ function buildLegend(){
 }
 
 /** Map ms → x on the axis; the axis spans [t0,t1] right of the label gutter. */
-function axisX(ms,t0,pxPerMs){return GUTTER+Math.max(0,ms-t0)*pxPerMs;}
+function axisX(ms,t0,pxPerMs){return GUTTER+PAD+Math.max(0,ms-t0)*pxPerMs;}
 
 /** Scale: a 10-minute run is at least 60 px wide; the SVG grows to fit. */
 function scaleFor(spanMs){return Math.max(TARGET_MIN_W/(TARGET_MINUTES*60000),MIN_W/LIVE_SPAN_MS);}
@@ -107,7 +118,7 @@ function timeline(nodes){
   for(var k=0;k<order.length;k++){
     var g=lanes[order[k]];
     var sess=null;for(var i=0;i<g.length;i++)if(g[i].kind==="session")sess=g[i];
-    if(sess){sess.x=GUTTER;sess.y=maxRow*ROW_H+40;sess.w=MIN_W;maxRow++;}
+    if(sess){sess.x=GUTTER;sess.y=maxRow*ROW_H+40;sess.w=GUTTER-PAD;maxRow++;}
     var ws=[];for(var i=0;i<g.length;i++)if(g[i].kind!=="session")ws.push(g[i]);
     ws.sort(function(a,b){return (a.startedAt||0)-(b.startedAt||0);});
     var occ=[];
@@ -122,16 +133,21 @@ function timeline(nodes){
 function render(data){
   var nodes=data.nodes||[],edges=data.edges||[];
   var ax=null;
-  if(nodes.length&&!(nodes[0].x&&nodes[0].lane)){ax=timeline(nodes);}
+  if(nodes.length&&!nodes[0].lane){ax=timeline(nodes);}
   var W=0,H=0;
   for(var i=0;i<nodes.length;i++){W=Math.max(W,(nodes[i].x||GUTTER)+(nodes[i].w||MIN_W)+40);H=Math.max(H,(nodes[i].y||0)+NODE_H+70);}
   var t0=ax?ax.t0:(data.t0!==undefined?data.t0:0),t1=ax?ax.t1:(data.t1!==undefined?data.t1:t0+3600000);
   var pxPerMs=ax?ax.pxPerMs:scaleFor(t1-t0);
   svg.setAttribute("width",Math.max(W,600));svg.setAttribute("height",Math.max(H,120));
   var out="";
-  // time axis header + lane gridlines
+  // time axis header + lane gridlines; ticks are skipped when their labels would collide
   var ticks=axisTicks(t0,t1,pxPerMs);
-  for(var i=0;i<ticks.length;i++){out+='<line x1="'+ticks[i].x+'" y1="30" x2="'+ticks[i].x+'" y2="40" stroke="#2a3040"/><text id="axis" x="'+ticks[i].x+'" y="26">'+esc(ticks[i].label)+'</text>';}
+  var lastTickX=-Infinity;
+  for(var i=0;i<ticks.length;i++){
+    if(ticks[i].x-lastTickX<MIN_TICK_GAP)continue;
+    lastTickX=ticks[i].x;
+    out+='<line x1="'+ticks[i].x+'" y1="30" x2="'+ticks[i].x+'" y2="40" stroke="#2a3040"/><text id="axis" x="'+ticks[i].x+'" y="26">'+esc(ticks[i].label)+'</text>';
+  }
   var byId={};for(var i=0;i<nodes.length;i++)byId[nodes[i].id]=nodes[i];
   // edges first (under nodes)
   for(var i=0;i<edges.length;i++){
@@ -145,22 +161,27 @@ function render(data){
     var mx2=axisX(n.endedAt||n.startedAt,t0,pxPerMs),my=(n.y||0)+NODE_H/2;
     out+='<line class="merge-mark" x1="'+mx2+'" y1="'+(my-9)+'" x2="'+mx2+'" y2="'+(my+9)+'"/><text x="'+(mx2+4)+'" y="'+(my+4)+'" fill="#46c47a" font-size="10">merged</text>';
   }
-  // nodes: session labels live in the fixed left gutter, workers on the axis
+  // nodes: session labels live in the fixed left gutter, workers on the axis;
+  // every label is clipped to its rect and the full text goes in a <title> tooltip
   for(var i=0;i<nodes.length;i++){
     var n=nodes[i];var cls=n.kind==="session"?"node sess":"node worker";
     var extra=(n.cloud?" cloud":"")+(n.merged?" merged":"");
     var fill=n.kind==="session"?"#243156":(STATE_COLOR[n.state]||"#8b93a7");
     var x=n.x||GUTTER,y=n.y||0,w=n.w||MIN_W;
-    var label=n.kind==="session"?esc(n.label||shortId(tail(n.id))):esc(tail(n.id));
-    out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'">'
+    var inner=Math.max(8,w-12); // text starts 10 px in, keeps ≥2 px of right margin
+    var fullText,title2;
+    if(n.kind==="session"){fullText=(n.label||shortId(tail(n.id)))+"\n"+tail(n.id);title2="";}
+    else{fullText=tail(n.id)+(n.label?"\n"+n.label:"")+(n.provider||n.model?"\n"+(n.provider||"")+" "+(n.model||""):"")+(n.tier?" · "+n.tier:"");title2=n.cloud?" ☁":"";}
+    out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"><title>'+esc(fullText)+'</title>'
       +'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+NODE_H+'" rx="8" fill="'+fill+'"'
-      +(n.cloud?' stroke-dasharray="5 3" stroke="#e8873a"':"")+(n.merged?' stroke="#46c47a" stroke-width="2.4"':"")+'/>'
-      +'<text x="'+(x+10)+'" y="'+(y+16)+'">'+label+'</text>';
+      +(n.cloud?' stroke-dasharray="5 3" stroke="#e8873a"':"")+(n.merged?' stroke="#46c47a" stroke-width="2.4"':"")+'/>';
     if(n.kind==="session"){
-      out+='<text x="'+(x+10)+'" y="'+(y+30)+'" fill="#8b93a7">'+esc(shortId(tail(n.id)))+'</text>';
+      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(fitText(n.label||shortId(tail(n.id)),inner))+'</text>'
+        +'<text x="'+(x+10)+'" y="'+(y+30)+'" fill="#8b93a7">'+esc(fitText(shortId(tail(n.id)),inner))+'</text>';
     }else{
-      out+='<text x="'+(x+10)+'" y="'+(y+30)+'">'+esc((n.label||"").slice(0,26))+'</text>'
-        +'<text x="'+(x+10)+'" y="'+(y+44)+'" fill="#c9d2e0">'+esc((n.provider||"")+" "+(n.model||""))+(n.tier?" · "+esc(n.tier):"")+'</text>';
+      out+='<text x="'+(x+10)+'" y="'+(y+16)+'">'+esc(fitText(tail(n.id),inner))+'</text>'
+        +'<text x="'+(x+10)+'" y="'+(y+30)+'">'+esc(fitText(n.label||"",inner))+'</text>'
+        +'<text x="'+(x+10)+'" y="'+(y+44)+'" fill="#c9d2e0">'+esc(fitText((n.provider||"")+" "+(n.model||"")+(n.tier?" · "+n.tier:""),inner))+'</text>';
     }
     if(n.cloud)out+='<text x="'+(x+w-16)+'" y="'+(y+16)+'" fill="#e8873a">☁</text>';
     out+='</g>';
@@ -187,11 +208,21 @@ function wireTips(){
   }
 }
 
+/** "today" with less than 2 h of data (just after midnight): fall back to the last 24 h. */
+function todayIsThin(data,now){
+  var floor=new Date(now);floor.setHours(0,0,0,0);
+  var newest=-Infinity;
+  for(var i=0;i<data.nodes.length;i++){var n=data.nodes[i];var e=n.endedAt||n.startedAt;if(n.startedAt>newest)newest=n.startedAt;if(e>newest)newest=e;}
+  return newest-floor.getTime()<2*3600000;
+}
+
 function load(){
   var url="/cockpit/flow.json?window="+encodeURIComponent(win);
   fetch(url,{cache:"no-store"}).then(function(r){return r.text();}).then(function(txt){
     if(lastJson&&txt===lastJsonRaw){stamp.textContent="live · "+new Date().toLocaleTimeString();return;}
     lastJsonRaw=txt;var data=JSON.parse(txt);lastJson=data;
+    // right after midnight "today" is nearly empty: show the last 24 h instead
+    if(win==="today"&&todayIsThin(data,Date.now())){win="24h";setTab("24h");return load();}
     scrollX=wrap.scrollLeft;scrollY=wrap.scrollTop;
     render(data);
     wrap.scrollLeft=scrollX;wrap.scrollTop=scrollY;
@@ -199,13 +230,15 @@ function load(){
   }).catch(function(e){stamp.textContent="fetch failed: "+e.message;});
 }
 
+function setTab(w){var bs=document.querySelectorAll("#tabs button");for(var i=0;i<bs.length;i++)bs[i].className=(bs[i].getAttribute("data-w")===w)?"on":"";}
+
 document.getElementById("tabs").addEventListener("click",function(e){
   var b=e.target.closest?e.target.closest("button"):null;if(!b)return;
   win=b.getAttribute("data-w");lastJsonRaw=null;
-  var bs=document.querySelectorAll("#tabs button");for(var i=0;i<bs.length;i++)bs[i].className=bs[i]===b?"on":"";
+  setTab(win);
   load();
 });
-document.querySelector('#tabs button[data-w="today"]').className="on";
+setTab("today");
 buildLegend();
 load();
 setInterval(load,3000);
