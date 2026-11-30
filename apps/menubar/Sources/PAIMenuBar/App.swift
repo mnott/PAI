@@ -169,11 +169,6 @@ struct PAIApp: App {
         }
         .menuBarExtraStyle(.window)
     }
-    .commands {
-        CommandGroup(after: .view) {
-            Button("Reload") { reloadWebPanes() }.keyboardShortcut("r")
-        }
-    }
 }
 
 /// Wraps the popover content so the window follows its ideal height.
