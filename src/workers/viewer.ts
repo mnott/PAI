@@ -81,7 +81,7 @@ import { parseWaitOn, waitingLine } from "./waiting.js";
 import { denialLines } from "./denials.js";
 import { scanLine } from "./scan.js";
 import { isPollCommand } from "../hooks/ts/lib/wait-poll.js";
-import { psTable } from "./ps-table.js";
+import { psDenied, psTableOrNull, psTableDenied } from "./ps-table.js";
 import { endLabel } from "./endreason.js";
 import { paneStateWord } from "./pane-bar.js";
 import { readWorkersSection, type WorkersConfig } from "./config.js";
@@ -105,15 +105,17 @@ export const BACKFILL_EVENTS = 200;
  */
 export function strayWorkerProcesses(
   statuses: (Pick<WorkerStatus, "pid" | "started" | "state" | "parentPid"> & Partial<Pick<WorkerStatus, "runPid" | "pool">>)[],
-  psOut: string = psTable("pid=,command=")
+  psOut?: string
 ): Array<{ pid: number; command: string }> {
+  // a denied whole-table `ps` (Seatbelt EPERM) is an empty listing, not a crash
+  const table = psOut ?? psTableOrNull("pid=,command=") ?? "";
   const owned = new Set<number>();
   for (const s of statuses) {
     if ((s.state !== "running" && s.state !== "queued") || !ownsPid(s as WorkerStatus)) continue;
     for (const p of statusPids(s)) owned.add(p);
   }
   const out: Array<{ pid: number; command: string }> = [];
-  for (const line of psOut.split("\n")) {
+  for (const line of table.split("\n")) {
     const t = line.trim();
     if (!t) continue;
     const at = t.indexOf(" ");
@@ -220,6 +222,9 @@ export function psOutput(
   } catch {
     /* an extra line: never fail ps over it */
   }
+  // the sandbox denies `ps` (EPERM on spawn): the listing is blind, so liveness
+  // comes from kill(pid,0) alone and the machine/cross-check sections say so
+  if (psTableDenied()) parts.push(c("dim", "(process listing denied in sandbox: liveness approximate)"));
   const stray = strayWorkerProcesses(statuses);
   if (stray.length) {
     parts.push(
