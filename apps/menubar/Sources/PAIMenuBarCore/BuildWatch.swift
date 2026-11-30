@@ -6,8 +6,8 @@ import Foundation
 /// `shouldPoll` gates the cheap 30 s poll to visible windows only.
 
 /// True when `fresh` is a real build id different from the one seen before.
-/// A nil/empty fresh (router unreachable, header missing) never reloads; a nil
-/// seen means we have not read one yet and nothing to compare against.
+/// A nil/empty fresh (router unreachable, header missing) never reloads; the
+/// first successful read records the id without reloading (seen starts nil).
 public func buildChanged(seen: String?, fresh: String?) -> Bool {
     guard let f = fresh?.trimmingCharacters(in: .whitespacesAndNewlines), !f.isEmpty else { return false }
     guard let s = seen else { return false }
