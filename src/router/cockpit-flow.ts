@@ -225,43 +225,46 @@ export function layoutFlow(graph: FlowGraph): FlowLayout {
   });
 
   const laid: FlowLayoutNode[] = [];
-  // Each session owns a vertical band in the page: its label row on top, then
-  // its own worker rows below it. Rows are packed PER LANE, so a lane's workers
-  // never sit inside another lane's band — the gutter box and the nodes of one
-  // session always line up. Lanes stack top-down in order; no global packing.
-  let bandTop = 0;
+  // Session labels stack top-down in the fixed left gutter. Workers of all
+  // lanes share one row band below them; a worker takes the first free row
+  // where no earlier placed worker (any lane) overlaps its time span, so no
+  // two rectangles ever intersect.
+  let sessRow = 0;
+  const laneWorkers: { lane: string; workers: FlowNode[] }[] = [];
   for (const laneId of lanes) {
     const members = graph.nodes.filter((n) => laneOf(n) === laneId);
+    laneWorkers.push({ lane: laneId, workers: members.filter((n) => n.kind === "worker").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1)) });
     const sess = members.find((n) => n.kind === "session");
     if (sess) {
       // the session label fills the gutter (name + short id), truncated to fit
-      laid.push({ ...sess, x: SESS_X, y: bandTop * ROW_H + 40, w: GUTTER - SESS_X, lane: laneId, row: bandTop, spanEnd: sess.startedAt });
-      bandTop++;
+      laid.push({ ...sess, x: SESS_X, y: sessRow * ROW_H + 40, w: GUTTER - SESS_X, lane: laneId, row: sessRow, spanEnd: sess.startedAt });
+      sessRow++;
     }
-    const workers = members.filter((n) => n.kind === "worker").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
-    // rows are packed inside this lane's band only: two lanes' runs may overlap
-    // in time but live in different bands, so they never share a row; strict
-    // overlap plus a boundary margin so a run that starts exactly when its
-    // predecessor ends does not touch (same rules as before)
-    const occupied: { start: number; end: number }[][] = [];
-    let rows = 0;
+  }
+  // workers start below the last session label so they never touch one
+  const occupied: { start: number; end: number }[][] = [];
+  let maxWorkerRow = -1;
+  for (const { lane, workers } of laneWorkers) {
     for (const w of workers) {
       const start = w.startedAt || t0;
       const end = Math.max(w.endedAt ?? start + LIVE_SPAN_MS, start + LIVE_SPAN_MS);
-      let r = 0; // row 0 is the lane's first worker row (the label sits above it)
+      let r = 1; // row 0 is reserved for the lane's session label
+      // strict overlap AND a shared boundary: a run that starts exactly when
+      // another ends (fallthrough chains) must not touch its rect edge-to-edge.
+      // Float pxPerMs noise can put two rects within a pixel of each other, so
+      // the interval test keeps a 1 ms margin on both sides of every neighbour.
       while (occupied[r]?.some((o) => o.end + GAP_MS >= start && o.start - GAP_MS <= end)) r++;
       occupied[r] ??= [];
       occupied[r].push({ start, end });
-      if (r > rows) rows = r;
+      maxWorkerRow = Math.max(maxWorkerRow, r);
       const x = GUTTER + PAD + Math.max(0, start - t0) * pxPerMs;
-      laid.push({ ...w, x, y: (bandTop + r) * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs), lane: laneId, row: bandTop + r, spanEnd: end });
+      laid.push({ ...w, x, y: (sessRow + r) * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs), lane, row: sessRow + r, spanEnd: end });
     }
-    bandTop += rows + 1;
   }
 
   let width = GUTTER;
   for (const n of laid) width = Math.max(width, n.x + n.w + 40);
-  return { nodes: laid, width, height: (bandTop + 1) * ROW_H + 60, t0, t1, pxPerMs, gutter: GUTTER, ticks };
+  return { nodes: laid, width, height: (sessRow + maxWorkerRow + 2) * ROW_H + 60, t0, t1, pxPerMs, gutter: GUTTER, ticks };
 }
 
 /** The lane a node belongs to: its session lane, or the shared sessionless lane. */

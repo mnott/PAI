@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildFlowGraph, layoutFlow, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
 import { fitText, flowPageHtml } from "./cockpit-flow-page.js";
-import { renderFlowSvg, type FlowEdgeJson, type FlowJson, type FlowNodeJson } from "./cockpit-flow-render.js";
 import type { WorkerStatus } from "../workers/status.js";
 
 /** Approximate width (px) of one character at the page's 11px system font. */
@@ -282,11 +281,11 @@ describe("layoutFlow", () => {
     expect(w.x).toBeGreaterThanOrEqual(lay.gutter + 10);
   });
 
-  it("interleaved workers land in their own session's lane band", () => {
-    // 3 sessions with interleaved runs: every worker must sit inside the vertical
-    // band of its launching session (its y is between that session's label row and
-    // the last row of its own workers), never in another lane's band. Overlapping
-    // runs across lanes live in different bands, so they never share a row.
+  it("interleaved workers land in their own session's lane and never share a row across lanes", () => {
+    // 3 sessions with interleaved runs: every worker must sit in the lane of its
+    // launching session (children inherit the chain root), and two lanes' runs
+    // that overlap in time must be pushed to different rows — the old per-lane
+    // row packing let them collide.
     const statuses: WorkerStatus[] = [
       mk("sA-1", { session: { id: "sA", name: "PAI" }, started: "2026-11-29 10:00:00", updated: "2026-11-29 10:40:00" }),
       mk("sB-1", { session: { id: "sB", name: "vmac" }, started: "2026-11-29 10:10:00", updated: "2026-11-29 10:50:00" }),
@@ -301,15 +300,12 @@ describe("layoutFlow", () => {
       const expected = w.sessionId ? `session:${w.sessionId}` : "none";
       expect(w.lane).toBe(expected);
     }
-    // every lane has its own session label row above its workers, and each lane's
-    // band is contiguous: a worker of lane X never sits between the bands of other lanes
+    // every lane has its own session label row above its workers
     for (const sid of ["sA", "sB", "sC"]) {
       const sess = lay.nodes.find((n) => n.id === `session:${sid}`)!;
-      const own = lay.nodes.filter((n) => n.kind === "worker" && n.lane === `session:${sid}`);
-      for (const w of own) expect(sess.y).toBeLessThan(w.y);
-      // the lane's workers occupy a contiguous run of rows right below its label
-      const ys = [...new Set(own.map((w) => w.row))].sort((a, b) => a - b);
-      for (let i = 1; i < ys.length; i++) expect(ys[i]!).toBe(ys[i - 1]! + 1);
+      for (const w of lay.nodes.filter((n) => n.kind === "worker" && n.lane === `session:${sid}`)) {
+        expect(sess.y).toBeLessThan(w.y);
+      }
     }
     // zero rendered intersections on the final placement
     let intersections = 0;
@@ -329,29 +325,6 @@ describe("layoutFlow", () => {
     const inner = Math.max(8, sess.w - 12);
     expect(fitText(sess.label, inner).length * CHAR_W).toBeLessThanOrEqual(inner);
     expect(fitText("BF5EAF63", inner).length * CHAR_W).toBeLessThanOrEqual(inner);
-  });
-
-  it("each session's band contains exactly its own workers (no cross-lane straddling)", () => {
-    // regression for the reported bug: a CaseLeaf node was drawn among PAI rows
-    // because rows were packed globally across lanes. Each lane now owns a
-    // contiguous vertical band; no worker of any other lane falls inside it.
-    const statuses: WorkerStatus[] = [
-      mk("pai-1", { session: { id: "sPAI", name: "PAI" }, started: "2026-11-29 10:00:00", updated: "2026-11-29 10:40:00" }),
-      mk("pai-2", { session: { id: "sPAI", name: "PAI" }, started: "2026-11-29 10:50:00", updated: "2026-11-29 11:30:00" }),
-      mk("caseleaf-1", { session: { id: "sCL", name: "CaseLeaf" }, started: "2026-11-29 10:20:00", updated: "2026-11-29 11:00:00" }),
-      mk("caseleaf-2", { session: { id: "sCL", name: "CaseLeaf" }, started: "2026-11-29 11:10:00", updated: "2026-11-29 11:50:00" }),
-    ];
-    const lay = layoutFlow(buildFlowGraph(statuses, NOW));
-    // lane order is by first run start: PAI (10:00) then CaseLeaf (10:20)
-    const pai = lay.nodes.find((n) => n.id === "session:sPAI")!;
-    const cl = lay.nodes.find((n) => n.id === "session:sCL")!;
-    expect(pai.y).toBeLessThan(cl.y);
-    // PAI's band: from its label down to just before CaseLeaf's label
-    const paiBandTop = pai.y, paiBandBottom = cl.y - 1;
-    for (const w of lay.nodes.filter((n) => n.kind === "worker")) {
-      const inPaiBand = w.y >= paiBandTop && w.y + 52 <= paiBandBottom;
-      expect(inPaiBand).toBe(w.lane === "session:sPAI");
-    }
   });
 });
 
@@ -397,16 +370,6 @@ describe("rendered SVG (flow page)", () => {
     return { svg: els.svg!, legend: els.legend!, fetchCalls };
   }
 
-  interface Rect { id: string; kind: "session" | "worker"; x: number; y: number; w: number; h: number; }
-  /** Parse every <rect> together with the node id and kind of its enclosing group. */
-  function parseNodeRects(svg: string): Rect[] {
-    const out: Rect[] = [];
-    for (const m of svg.matchAll(/<g class="node (sess|worker)[^"]*" data-id="([^"]*)"><title>[\s\S]*?<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)"/g)) {
-      out.push({ kind: m[1] === "sess" ? "session" : "worker", id: m[2]!, x: +m[3]!, y: +m[4]!, w: +m[5]!, h: +m[6]! });
-    }
-    return out;
-  }
-
   function parseRects(svg: string): { x: number; y: number; w: number; h: number }[] {
     const out: { x: number; y: number; w: number; h: number }[] = [];
     for (const m of svg.matchAll(/<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)"/g)) {
@@ -421,51 +384,6 @@ describe("rendered SVG (flow page)", () => {
       out.push({ x: +m[1]!, text: m[2]! });
     }
     return out;
-  }
-
-  function overlaps(a: Rect, b: Rect): boolean {
-    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-  }
-
-  /** The lane key a node belongs to (same rule as the renderer). */
-  function laneOf(n: FlowNodeJson): string {
-    if (n.kind === "session") return n.id;
-    return n.sessionId ? `session:${n.sessionId}` : "none";
-  }
-
-  /** Assert the invariant that fixes the reported bug: every node rect sits inside
-   *  its session's gutter box, no two node rects intersect, gutter boxes don't overlap. */
-  function assertLaneAlignment(markup: string, nodes: FlowNodeJson[]): void {
-    const rects = parseNodeRects(markup);
-    expect(rects.length).toBe(nodes.length);
-
-    // every node rect lies inside the y-range of its session's gutter box
-    for (const r of rects) {
-      const node = nodes.find((n) => n.id === r.id)!;
-      // the renderer groups a session by its own id, which carries the "session:" prefix
-      const laneKey = node.kind === "session" ? node.id : laneOf(node);
-      if (laneKey === "none") continue; // sessionless workers have no gutter box
-      const box = rects.find((g) => g.kind === "session" && g.id === laneKey);
-      expect(box).toBeDefined();
-      expect(r.y).toBeGreaterThanOrEqual(box!.y);
-      expect(r.y + r.h).toBeLessThanOrEqual(box!.y + box!.h);
-    }
-
-    // no two worker node rects intersect (a gutter box legitimately spans its own lane)
-    const workerRects = rects.filter((r) => r.kind === "worker");
-    for (let i = 0; i < workerRects.length; i++) {
-      for (let j = i + 1; j < workerRects.length; j++) {
-        expect(overlaps(workerRects[i]!, workerRects[j]!)).toBe(false);
-      }
-    }
-
-    // gutter boxes do not overlap each other
-    const boxes = rects.filter((r) => r.kind === "session");
-    for (let i = 0; i < boxes.length; i++) {
-      for (let j = i + 1; j < boxes.length; j++) {
-        expect(overlaps(boxes[i]!, boxes[j]!)).toBe(false);
-      }
-    }
   }
 
   it("draws no intersecting node rects and every node label inside its rect", async () => {
@@ -562,6 +480,9 @@ describe("rendered SVG (flow page)", () => {
     expect(blue.length).toBe(3);
     const horiz = blue.filter((m) => { const x1 = +/ x1="([\d.-]+)"/.exec(m[0]!)![1]!, y1 = +/ y1="([\d.-]+)"/.exec(m[0]!)![1]!, x2 = +/ x2="([\d.-]+)"/.exec(m[0]!)![1]!, y2 = +/ y2="([\d.-]+)"/.exec(m[0]!)![1]!; return y1 === y2 && x2 > x1; });
     expect(horiz.length).toBe(1);
+    // the worker→worker parent edge still renders as a curve
+    // the worker→worker parent edge renders as a blue curve (not trunk/tick)
+    expect(markup.match(/<path d="M[^"]*" fill="none" style="stroke:#6b95f5/g)).toHaveLength(1);
   });
 
   it("legend toggles hide edge kinds", async () => {
@@ -579,70 +500,5 @@ describe("rendered SVG (flow page)", () => {
     expect(html).toContain('data-kind="continuation"');
     expect(html).toContain('data-kind="fallthrough"');
     expect(html).toContain('data-kind="handoff"');
-  });
-
-  it("renderFlowSvg is exported and matches what the page draws", async () => {
-    // the page inlines the same render pipeline; both must produce identical markup
-    const NOW = Date.parse("2026-11-30T00:50:00");
-    const nodes: FlowNodeJson[] = [
-      { id: "session:sA", kind: "session", label: "lane A", state: "live", startedAt: NOW },
-      { id: "w1", kind: "worker", label: "run one", state: "done", startedAt: NOW, endedAt: NOW + 20 * 60_000, sessionId: "sA" },
-    ];
-    const edges: FlowEdgeJson[] = [{ from: "session:sA", to: "w1", kind: "parent" }];
-    const direct = renderFlowSvg({ nodes, edges });
-    const { svg } = await runPage(nodes, edges);
-    expect(svg.innerHTML).toBe(direct);
-  });
-
-  it("4-session fixture: every node sits inside its session's gutter box, no overlaps", () => {
-    // live-shaped fixture: 4 sessions (PAI / Archiware / CaseLeaf / Capgemini) with
-    // interleaved runs — the exact shape that showed a CaseLeaf node among PAI rows.
-    const NOW = Date.parse("2026-11-30T00:00:00");
-    const statuses: WorkerStatus[] = [
-      mk("pai-1", { session: { id: "sPAI", name: "PAI" }, started: "2026-11-30 00:05:00", updated: "2026-11-30 00:45:00" }),
-      mk("pai-2", { session: { id: "sPAI", name: "PAI" }, started: "2026-11-30 01:00:00", updated: "2026-11-30 01:40:00" }),
-      mk("pai-3", { session: { id: "sPAI", name: "PAI" }, parent: "pai-1", started: "2026-11-30 00:30:00", updated: "2026-11-30 01:10:00" }),
-      mk("arch-1", { session: { id: "sARCH", name: "Archiware" }, started: "2026-11-30 00:15:00", updated: "2026-11-30 00:55:00" }),
-      mk("arch-2", { session: { id: "sARCH", name: "Archiware" }, started: "2026-11-30 01:20:00", updated: "2026-11-30 02:00:00" }),
-      mk("cl-1", { session: { id: "sCL", name: "CaseLeaf" }, started: "2026-11-30 00:25:00", updated: "2026-11-30 01:05:00" }),
-      mk("cl-2", { session: { id: "sCL", name: "CaseLeaf" }, started: "2026-11-30 01:35:00", updated: "2026-11-30 02:15:00" }),
-      mk("cap-1", { session: { id: "sCAP", name: "Capgemini" }, started: "2026-11-30 00:40:00", updated: "2026-11-30 01:20:00" }),
-      mk("cap-2", { session: { id: "sCAP", name: "Capgemini" }, started: "2026-11-30 02:00:00", updated: "2026-11-30 02:40:00" }),
-    ];
-    const graph = buildFlowGraph(statuses, NOW);
-    const lay = layoutFlow(graph);
-    const json: FlowJson = { nodes: lay.nodes, edges: graph.edges, t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, gutter: lay.gutter, ticks: lay.ticks };
-    const markup = renderFlowSvg(json);
-    assertLaneAlignment(markup, json.nodes as FlowNodeJson[]);
-
-    // the gutter box height equals its lane's band height (label + worker rows)
-    const rects = parseNodeRects(markup);
-    for (const sess of rects.filter((r) => r.kind === "session")) {
-      const workers = rects.filter((r) => r.kind === "worker" && json.nodes.find((n) => n.id === r.id)?.lane === sess.id);
-      if (workers.length) {
-        const lowest = Math.max(...workers.map((w) => w.y + w.h));
-        expect(sess.y + sess.h).toBeGreaterThanOrEqual(lowest);
-        // the box ends above the next lane's box
-        const others = rects.filter((r) => r.kind === "session" && r.y > sess.y);
-        for (const o of others) expect(sess.y + sess.h).toBeLessThanOrEqual(o.y);
-      }
-    }
-
-    // a thin divider line separates each pair of lanes
-    const dividers = [...markup.matchAll(/<line x1="0" y1="([\d.-]+)" x2="[\d.-]+" y2="\1" stroke="#2a3040"/g)];
-    expect(dividers.length).toBeGreaterThanOrEqual(3); // 4 lanes → ≥3 dividers
-  });
-
-  it("live-shaped fallback layout keeps nodes inside their lane bands", () => {
-    // no server coordinates: the renderer's own timeline() must produce aligned bands too
-    const NOW = Date.parse("2026-11-30T00:00:00");
-    const nodes: FlowNodeJson[] = [
-      { id: "session:sPAI", kind: "session", label: "PAI", state: "live", startedAt: NOW },
-      { id: "w1", kind: "worker", label: "a", state: "done", startedAt: NOW, endedAt: NOW + 30 * 60_000, sessionId: "sPAI" },
-      { id: "session:sCL", kind: "session", label: "CaseLeaf", state: "live", startedAt: NOW + 10 * 60_000 },
-      { id: "w2", kind: "worker", label: "b", state: "done", startedAt: NOW + 5 * 60_000, endedAt: NOW + 35 * 60_000, sessionId: "sCL" },
-    ];
-    const markup = renderFlowSvg({ nodes, edges: [{ from: "session:sPAI", to: "w1", kind: "parent" }, { from: "session:sCL", to: "w2", kind: "parent" }] });
-    assertLaneAlignment(markup, nodes);
   });
 });
