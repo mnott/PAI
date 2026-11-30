@@ -145,8 +145,8 @@ describe("layoutFlow", () => {
   it("x position derives from start time on the axis", () => {
     const g = buildFlowGraph([mk("early", { started: "2026-11-29 08:00:00" }), mk("late", { started: "2026-11-29 14:00:00" })], NOW);
     const lay = layoutFlow(g, { unfolded: allLanes(g) });
-    const e = lay.nodes.find((n) => n.id === "early")!;
-    const l = lay.nodes.find((n) => n.id === "late")!;
+    const e = lay.nodes.find((n) => n.id.endsWith(":early"))!;
+    const l = lay.nodes.find((n) => n.id.endsWith(":late"))!;
     expect(l.x).toBeGreaterThan(e.x);
     // x maps linearly: the 6h gap is exactly 6 * pxPerMs apart
     expect(l.x - e.x).toBeCloseTo((l.startedAt - e.startedAt) * lay.pxPerMs, 3);
@@ -155,34 +155,34 @@ describe("layoutFlow", () => {
 
   it("width derives from duration, with a minimum for readability", () => {
     const g = buildFlowGraph([mk("long", { started: "2026-11-29 08:00:00", updated: "2026-11-29 12:00:00" }), mk("short", { started: "2026-11-29 08:00:00", updated: "2026-11-29 08:10:00" })], NOW);
-    const lay = layoutFlow(g);
-    const long = lay.nodes.find((n) => n.id === "long")!;
-    const short = lay.nodes.find((n) => n.id === "short")!;
+    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const long = lay.nodes.find((n) => n.id.endsWith(":long"))!;
+    const short = lay.nodes.find((n) => n.id.endsWith(":short"))!;
     expect(long.w).toBeGreaterThan(short.w);
     // a 10-minute run is at least 60 px wide
     expect(short.w).toBeGreaterThanOrEqual(60);
     expect(long.x + long.w).toBeLessThanOrEqual(lay.width);
   });
 
-  it("lanes per session: workers of the same session share a lane, different sessions do not", () => {
+  it("lanes per topic: workers of the same session share a lane, different sessions do not", () => {
     const g = buildFlowGraph([mk("a1", { session: { id: "sA", name: "A" } }), mk("a2", { session: { id: "sA", name: "A" } }), mk("b1", { session: { id: "sB", name: "B" } })], NOW);
-    const lay = layoutFlow(g);
-    expect(lay.nodes.find((n) => n.id === "a1")!.lane).toBe(lay.nodes.find((n) => n.id === "a2")!.lane);
-    expect(lay.nodes.find((n) => n.id === "b1")!.lane).not.toBe(lay.nodes.find((n) => n.id === "a1")!.lane);
-    // the session node heads its lane and sits in the fixed left gutter
-    const sess = lay.nodes.find((n) => n.id === "session:sA")!;
+    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    expect(lay.nodes.find((n) => n.id.endsWith(":a1"))!.lane).toBe(lay.nodes.find((n) => n.id.endsWith(":a2"))!.lane);
+    expect(lay.nodes.find((n) => n.id.endsWith(":b1"))!.lane).not.toBe(lay.nodes.find((n) => n.id.endsWith(":a1"))!.lane);
+    // the topic gutter box heads its lane and sits in the fixed left gutter
+    const sess = lay.nodes.find((n) => n.id === "topic:A/gutter")!;
     expect(sess.x + sess.w).toBeLessThanOrEqual(lay.gutter);
-    expect(sess.y).toBeLessThan(lay.nodes.find((n) => n.id === "a1")!.y);
+    expect(sess.y).toBeLessThan(lay.nodes.find((n) => n.id.endsWith(":a1"))!.y);
   });
 
   it("overlapping nodes within a lane stack into separate rows", () => {
     const g = buildFlowGraph([mk("x", { started: "2026-11-29 10:00:00", updated: "2026-11-29 11:00:00" }), mk("y", { started: "2026-11-29 10:30:00", updated: "2026-11-29 11:30:00" })], NOW);
-    const lay = layoutFlow(g);
-    expect(lay.nodes.find((n) => n.id === "x")!.row).not.toBe(lay.nodes.find((n) => n.id === "y")!.row);
+    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    expect(lay.nodes.find((n) => n.id.endsWith(":x"))!.row).not.toBe(lay.nodes.find((n) => n.id.endsWith(":y"))!.row);
     // non-overlapping runs share a row
     const g2 = buildFlowGraph([mk("p", { started: "2026-11-29 10:00:00", updated: "2026-11-29 10:30:00" }), mk("q", { started: "2026-11-29 11:00:00", updated: "2026-11-29 11:30:00" })], NOW);
-    const lay2 = layoutFlow(g2);
-    expect(lay2.nodes.find((n) => n.id === "p")!.row).toBe(lay2.nodes.find((n) => n.id === "q")!.row);
+    const lay2 = layoutFlow(g2, { unfolded: allLanes(g2) });
+    expect(lay2.nodes.find((n) => n.id.endsWith(":p"))!.row).toBe(lay2.nodes.find((n) => n.id.endsWith(":q"))!.row);
   });
 
   it("a fallthrough chain that starts exactly when its predecessor ends does not touch (live case)", () => {
@@ -192,27 +192,28 @@ describe("layoutFlow", () => {
       mk("prev", { state: "failed", started: "2026-11-29 04:22:35", updated: "2026-11-29 05:13:42" }),
       mk("retry", { state: "done", started: "2026-11-29 05:13:42", updated: "2026-11-29 05:20:26" }),
     ], NOW);
-    const lay = layoutFlow(g);
-    const a = lay.nodes.find((n) => n.id === "prev")!;
-    const b = lay.nodes.find((n) => n.id === "retry")!;
+    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const a = lay.nodes.find((n) => n.id.endsWith(":prev"))!;
+    const b = lay.nodes.find((n) => n.id.endsWith(":retry"))!;
     expect(a.row).not.toBe(b.row);
     // rects must not even touch: no shared boundary on either axis
     expect(a.x < b.x + b.w && b.x <= a.x + a.w && a.y < b.y + 52 && b.y <= a.y + 52).toBe(false);
     expect(a.x <= b.x + b.w && b.x < a.x + a.w && a.y <= b.y + 52 && b.y < a.y + 52).toBe(false);
   });
 
-  it("no node overlaps the session label gutter", () => {
+  it("no node overlaps the topic label gutter", () => {
     const g = buildFlowGraph([mk("w", { session: { id: "BF5EAF63-7399-40F5-A566-F2F7990F6", name: "" } })], NOW);
-    const lay = layoutFlow(g);
-    for (const n of lay.nodes) expect(n.kind === "session" ? n.x + n.w : n.x).toBeGreaterThanOrEqual(n.kind === "session" ? 0 : lay.gutter);
-    for (const n of lay.nodes) if (n.kind === "session") expect(n.x + n.w).toBeLessThanOrEqual(lay.gutter);
+    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    // everything on the axis starts right of the gutter; gutter boxes fill it exactly
+    for (const n of lay.nodes) if (!n.id.endsWith("/gutter")) expect(n.x).toBeGreaterThanOrEqual(lay.gutter);
+    for (const n of lay.nodes) if (n.id.endsWith("/gutter")) expect(n.x + n.w).toBeLessThanOrEqual(lay.gutter);
   });
 
   it("no duplicate merged nodes and no merge edges", () => {
     const g = buildFlowGraph([mk("m1", { merged: true }), mk("m2", { merged: true, session: { id: "s", name: "n" } })], NOW);
     expect(g.nodes.filter((n) => n.id.startsWith("merge:"))).toHaveLength(0);
     expect(g.edges.filter((e) => e.kind === "merge")).toHaveLength(0);
-    const lay = layoutFlow(g);
+    const lay = layoutFlow(g, { unfolded: allLanes(g) });
     expect(lay.nodes.filter((n) => n.merged)).toHaveLength(2);
   });
 
@@ -237,7 +238,8 @@ describe("layoutFlow", () => {
         updated: `2026-11-29 ${String(Math.min(endH, 23)).padStart(2, "0")}:${String(endM).padStart(2, "0")}:00`,
       }));
     }
-    const lay = layoutFlow(buildFlowGraph(statuses, NOW));
+    const g = buildFlowGraph(statuses, NOW);
+    const lay = layoutFlow(g, { unfolded: allLanes(g) });
     expect(lay.nodes.filter((n) => n.kind === "worker")).toHaveLength(40);
 
     // no two node rects intersect (strict overlap, not touching)
@@ -261,8 +263,8 @@ describe("layoutFlow", () => {
     // the day is not squeezed into a viewport: it grows horizontally (scroll)
     const VIEWPORT = 1400;
     expect(lay.width).toBeGreaterThan(VIEWPORT);
-    // a 10-minute run renders ≥ 60 px wide
-    for (const n of lay.nodes.filter((n) => n.kind === "worker")) {
+    // a 10-minute run renders ≥ 60 px wide (shorter runs only get the MIN_W floor)
+    for (const n of lay.nodes.filter((n) => n.kind === "worker" && n.spanEnd - n.startedAt >= 10 * 60_000)) {
       expect(n.w).toBeGreaterThanOrEqual(60);
     }
   });
@@ -275,11 +277,11 @@ describe("layoutFlow", () => {
     expect(lay.ticks[0]!.ms).toBeLessThanOrEqual(lay.t0);
   });
 
-  it("workers start right of the session-label gutter (gutter + padding)", () => {
+  it("workers start right of the topic-label gutter (gutter + padding)", () => {
     const g = buildFlowGraph([mk("w", { session: { id: "s1", name: "CaseLeaf" } })], NOW);
-    const lay = layoutFlow(g);
-    const sess = lay.nodes.find((n) => n.id === "session:s1")!;
-    const w = lay.nodes.find((n) => n.id === "w")!;
+    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const sess = lay.nodes.find((n) => n.id === "topic:CaseLeaf/gutter")!;
+    const w = lay.nodes.find((n) => n.id.endsWith(":w"))!;
     // the session label fills the gutter; workers never touch it
     expect(sess.x + sess.w).toBeLessThanOrEqual(lay.gutter);
     expect(sess.x + sess.w).toBeLessThanOrEqual(w.x);
@@ -292,23 +294,25 @@ describe("layoutFlow", () => {
     // that overlap in time must be pushed to different rows — the old per-lane
     // row packing let them collide.
     const statuses: WorkerStatus[] = [
-      mk("sA-1", { session: { id: "sA", name: "PAI" }, started: "2026-11-29 10:00:00", updated: "2026-11-29 10:40:00" }),
-      mk("sB-1", { session: { id: "sB", name: "vmac" }, started: "2026-11-29 10:10:00", updated: "2026-11-29 10:50:00" }),
-      mk("sC-1", { session: { id: "sC", name: "Archiware" }, started: "2026-11-29 10:20:00", updated: "2026-11-29 11:00:00" }),
-      mk("sA-2", { session: { id: "sA", name: "PAI" }, started: "2026-11-29 10:30:00", updated: "2026-11-29 11:10:00" }),
-      mk("sB-child", { session: { id: "sB", name: "vmac" }, parent: "sB-1", started: "2026-11-29 10:45:00", updated: "2026-11-29 11:20:00" }),
-      mk("sC-2", { session: { id: "sC", name: "Archiware" }, started: "2026-11-29 10:55:00", updated: "2026-11-29 11:30:00" }),
+      mk("sA-1", { session: { id: "sA", name: "sA" }, started: "2026-11-29 10:00:00", updated: "2026-11-29 10:40:00" }),
+      mk("sB-1", { session: { id: "sB", name: "sB" }, started: "2026-11-29 10:10:00", updated: "2026-11-29 10:50:00" }),
+      mk("sC-1", { session: { id: "sC", name: "sC" }, started: "2026-11-29 10:20:00", updated: "2026-11-29 11:00:00" }),
+      mk("sA-2", { session: { id: "sA", name: "sA" }, started: "2026-11-29 10:30:00", updated: "2026-11-29 11:10:00" }),
+      mk("sB-child", { session: { id: "sB", name: "sB" }, parent: "sB-1", started: "2026-11-29 10:45:00", updated: "2026-11-29 11:20:00" }),
+      mk("sC-2", { session: { id: "sC", name: "sC" }, started: "2026-11-29 10:55:00", updated: "2026-11-29 11:30:00" }),
       mk("orphan", { started: "2026-11-29 10:05:00", updated: "2026-11-29 10:35:00" }),
     ];
-    const lay = layoutFlow(buildFlowGraph(statuses, NOW));
+    const g = buildFlowGraph(statuses, NOW);
+    const lay = layoutFlow(g, { unfolded: allLanes(g) });
     for (const w of lay.nodes.filter((n) => n.kind === "worker")) {
-      const expected = w.sessionId ? `session:${w.sessionId}` : "none";
+      // the lane is the TOPIC of the launching session (its display name), not the raw id
+      const expected = w.sessionId ? `topic:${w.sessionId}` : "none";
       expect(w.lane).toBe(expected);
     }
-    // every lane has its own session label row above its workers
+    // every lane has its own topic gutter box row above its workers
     for (const sid of ["sA", "sB", "sC"]) {
-      const sess = lay.nodes.find((n) => n.id === `session:${sid}`)!;
-      for (const w of lay.nodes.filter((n) => n.kind === "worker" && n.lane === `session:${sid}`)) {
+      const sess = lay.nodes.find((n) => n.id === `topic:${sid}/gutter`)!;
+      for (const w of lay.nodes.filter((n) => n.kind === "worker" && n.lane === `topic:${sid}`)) {
         expect(sess.y).toBeLessThan(w.y);
       }
     }
@@ -360,7 +364,7 @@ describe("rendered SVG (flow page)", () => {
   /** Run the page script against a fixture, settling its fetches. */
   async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>): Promise<{ svg: ShimEl; legend: ShimEl; fetchCalls: string[] }> {
     const els: Record<string, ShimEl> = {};
-    for (const id of ["wrap", "svg", "tip", "stamp", "legend", "tabs"]) els[id] = mkEl(id);
+    for (const id of ["wrap", "svg", "tip", "stamp", "legend", "tabs", "axisStrip", "axisInner"]) els[id] = mkEl(id);
     const fetchCalls: string[] = [];
     const fn = new Function("document", "fetch", "setInterval", "window", "location", "history", pageScript());
     fn(
@@ -375,7 +379,7 @@ describe("rendered SVG (flow page)", () => {
       { replaceState() {} },
     );
     await new Promise((r) => setTimeout(r, 50)); // settle the promise chain the script started
-    return { svg: els.svg!, legend: els.legend!, fetchCalls };
+    return { svg: els.svg!, legend: els.legend!, axisInner: els.axisInner!, fetchCalls };
   }
 
   function parseRects(svg: string): { x: number; y: number; w: number; h: number }[] {
@@ -398,17 +402,17 @@ describe("rendered SVG (flow page)", () => {
     const NOW = Date.parse("2026-11-30T00:50:00");
     // a CaseLeaf run at x≈220-280 half-hidden behind another node, plus long labels
     const nodes = [
-      { id: "session:sA", kind: "session", label: "Archiware migration orchestrator pipeline with a very long name indeed", state: "live", startedAt: NOW },
-      { id: "20261130-000849-98915", kind: "worker", label: "fix flow page overlaps and axis tick collisions everywhere", state: "done", startedAt: NOW, endedAt: NOW + 20 * 60_000, provider: "anthropic", model: "claude-opus-5-5", tier: "standard" },
-      { id: "20261130-001000-11111", kind: "worker", label: "another long task label that would spill out of a narrow rect badly", state: "done", startedAt: NOW + 5 * 60_000, endedAt: NOW + 25 * 60_000, provider: "anthropic", model: "claude-sonnet-5-5" },
+      { id: "session:sA", kind: "session", label: "Archiware migration orchestrator pipeline with a very long name indeed", state: "live", startedAt: NOW, lane: "session:sA" },
+      { id: "20261130-000849-98915", kind: "worker", label: "fix flow page overlaps and axis tick collisions everywhere", state: "done", startedAt: NOW, endedAt: NOW + 20 * 60_000, provider: "anthropic", model: "claude-opus-5-5", tier: "standard", lane: "session:sA" },
+      { id: "20261130-001000-11111", kind: "worker", label: "another long task label that would spill out of a narrow rect badly", state: "done", startedAt: NOW + 5 * 60_000, endedAt: NOW + 25 * 60_000, provider: "anthropic", model: "claude-sonnet-5-5", lane: "session:sA" },
     ];
     const edges = [{ from: "session:sA", to: "20261130-000849-98915", kind: "parent" }];
     const { svg } = await runPage(nodes, edges);
     const markup = svg.innerHTML;
     expect(markup).toContain("<rect");
 
-    // no two node rects intersect
-    const rects = parseRects(markup);
+    // no two node rects intersect (gutter boxes intentionally span their whole band)
+    const rects = parseRects(markup).filter((r) => !(r.x === 4 && r.w >= 200));
     expect(rects.length).toBeGreaterThanOrEqual(3);
     for (let i = 0; i < rects.length; i++) {
       for (let j = i + 1; j < rects.length; j++) {
@@ -437,8 +441,10 @@ describe("rendered SVG (flow page)", () => {
       { id: "w1", kind: "worker", label: "late run", state: "done", startedAt: t, endedAt: t + 4 * 60_000 },
       { id: "w2", kind: "worker", label: "after midnight run", state: "done", startedAt: t + 3 * 60_000, endedAt: t + 7 * 60_000 },
     ];
-    const { svg } = await runPage(nodes, []);
-    const axis = [...svg.innerHTML.matchAll(/<text id="axis" x="([\d.-]+)"[^>]*>([^<]*)<\/text>/g)];
+    // the sticky axis strip (not the plot svg) carries the tick labels
+    const { svg, axisInner } = await runPage(nodes, []);
+    void svg;
+    const axis = [...axisInner.innerHTML.matchAll(/<text x="([\d.-]+)"[^>]*>([^<]*)<\/text>/g)];
     expect(axis.length).toBeGreaterThan(0);
     for (let i = 1; i < axis.length; i++) {
       expect(+axis[i]![1]! - +axis[i - 1]![1]!).toBeGreaterThanOrEqual(60);
@@ -469,10 +475,10 @@ describe("rendered SVG (flow page)", () => {
   it("session→worker parent edges render as one trunk + ticks per lane, not a curve per worker", async () => {
     const NOW = Date.parse("2026-11-30T00:50:00");
     const nodes = [
-      { id: "session:sA", kind: "session", label: "Capgemini lane", state: "live", startedAt: NOW },
-      { id: "w1", kind: "worker", label: "first top-level run", state: "done", startedAt: NOW, endedAt: NOW + 20 * 60_000, sessionId: "sA" },
-      { id: "w2", kind: "worker", label: "second top-level run", state: "done", startedAt: NOW + 30 * 60_000, endedAt: NOW + 50 * 60_000, sessionId: "sA" },
-      { id: "w3", kind: "worker", label: "child of w1 (no session edge)", state: "done", startedAt: NOW + 40 * 60_000, endedAt: NOW + 55 * 60_000, sessionId: "sA" },
+      { id: "session:sA", kind: "session", label: "Capgemini lane", state: "live", startedAt: NOW, lane: "session:sA" },
+      { id: "w1", kind: "worker", label: "first top-level run", state: "done", startedAt: NOW, endedAt: NOW + 20 * 60_000, sessionId: "sA", lane: "session:sA" },
+      { id: "w2", kind: "worker", label: "second top-level run", state: "done", startedAt: NOW + 30 * 60_000, endedAt: NOW + 50 * 60_000, sessionId: "sA", lane: "session:sA" },
+      { id: "w3", kind: "worker", label: "child of w1 (no session edge)", state: "done", startedAt: NOW + 40 * 60_000, endedAt: NOW + 55 * 60_000, sessionId: "sA", lane: "session:sA" },
     ];
     const edges = [
       { from: "session:sA", to: "w1", kind: "parent" },

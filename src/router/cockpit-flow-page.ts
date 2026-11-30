@@ -265,7 +265,7 @@ function scaled(data){
   var m=zoomMul,nodes=[];
   for(var i=0;i<data.nodes.length;i++){var n=data.nodes[i];
     nodes.push(Object.assign({},n,{x:(n.x-GUTTER)*m+GUTTER,w:Math.max(MIN_W,(n.w||MIN_W)*m)}));}
-  var W=GUTTER;for(var i=0;i<nodes.length;i++)W=Math.max(W,nodes[i].x+(nodes[i].w||MIN_W)+40);
+  var W=data.width||GUTTER;for(var i=0;i<nodes.length;i++)W=Math.max(W,nodes[i].x+(nodes[i].w||MIN_W)+40);
   return {nodes:nodes,edges:data.edges,t0:data.t0,t1:data.t1,pxPerMs:(data.pxPerMs||0)*m,gutter:GUTTER,width:W,height:data.height};
 }
 
