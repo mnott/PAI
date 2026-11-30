@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildFlowGraph, layoutFlow, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
+import { buildFlowGraph, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
 import { fitText, flowPageHtml } from "./cockpit-flow-page.js";
 import type { WorkerStatus } from "../workers/status.js";
 
@@ -144,7 +144,7 @@ describe("layoutFlow", () => {
 
   it("x position derives from start time on the axis", () => {
     const g = buildFlowGraph([mk("early", { started: "2026-11-29 08:00:00" }), mk("late", { started: "2026-11-29 14:00:00" })], NOW);
-    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const lay = layoutFlow(g, { open: allLanes(g) });
     const e = lay.nodes.find((n) => n.id.endsWith(":early"))!;
     const l = lay.nodes.find((n) => n.id.endsWith(":late"))!;
     expect(l.x).toBeGreaterThan(e.x);
@@ -155,7 +155,7 @@ describe("layoutFlow", () => {
 
   it("width derives from duration, with a minimum for readability", () => {
     const g = buildFlowGraph([mk("long", { started: "2026-11-29 08:00:00", updated: "2026-11-29 12:00:00" }), mk("short", { started: "2026-11-29 08:00:00", updated: "2026-11-29 08:10:00" })], NOW);
-    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const lay = layoutFlow(g, { open: allLanes(g) });
     const long = lay.nodes.find((n) => n.id.endsWith(":long"))!;
     const short = lay.nodes.find((n) => n.id.endsWith(":short"))!;
     expect(long.w).toBeGreaterThan(short.w);
@@ -166,7 +166,7 @@ describe("layoutFlow", () => {
 
   it("lanes per topic: workers of the same session share a lane, different sessions do not", () => {
     const g = buildFlowGraph([mk("a1", { session: { id: "sA", name: "A" } }), mk("a2", { session: { id: "sA", name: "A" } }), mk("b1", { session: { id: "sB", name: "B" } })], NOW);
-    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const lay = layoutFlow(g, { open: allLanes(g) });
     expect(lay.nodes.find((n) => n.id.endsWith(":a1"))!.lane).toBe(lay.nodes.find((n) => n.id.endsWith(":a2"))!.lane);
     expect(lay.nodes.find((n) => n.id.endsWith(":b1"))!.lane).not.toBe(lay.nodes.find((n) => n.id.endsWith(":a1"))!.lane);
     // the topic gutter box heads its lane and sits in the fixed left gutter
@@ -177,11 +177,11 @@ describe("layoutFlow", () => {
 
   it("overlapping nodes within a lane stack into separate rows", () => {
     const g = buildFlowGraph([mk("x", { started: "2026-11-29 10:00:00", updated: "2026-11-29 11:00:00" }), mk("y", { started: "2026-11-29 10:30:00", updated: "2026-11-29 11:30:00" })], NOW);
-    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const lay = layoutFlow(g, { open: allLanes(g) });
     expect(lay.nodes.find((n) => n.id.endsWith(":x"))!.row).not.toBe(lay.nodes.find((n) => n.id.endsWith(":y"))!.row);
     // non-overlapping runs share a row
     const g2 = buildFlowGraph([mk("p", { started: "2026-11-29 10:00:00", updated: "2026-11-29 10:30:00" }), mk("q", { started: "2026-11-29 11:00:00", updated: "2026-11-29 11:30:00" })], NOW);
-    const lay2 = layoutFlow(g2, { unfolded: allLanes(g2) });
+    const lay2 = layoutFlow(g2, { open: allLanes(g2) });
     expect(lay2.nodes.find((n) => n.id.endsWith(":p"))!.row).toBe(lay2.nodes.find((n) => n.id.endsWith(":q"))!.row);
   });
 
@@ -192,7 +192,7 @@ describe("layoutFlow", () => {
       mk("prev", { state: "failed", started: "2026-11-29 04:22:35", updated: "2026-11-29 05:13:42" }),
       mk("retry", { state: "done", started: "2026-11-29 05:13:42", updated: "2026-11-29 05:20:26" }),
     ], NOW);
-    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const lay = layoutFlow(g, { open: allLanes(g) });
     const a = lay.nodes.find((n) => n.id.endsWith(":prev"))!;
     const b = lay.nodes.find((n) => n.id.endsWith(":retry"))!;
     expect(a.row).not.toBe(b.row);
@@ -203,7 +203,7 @@ describe("layoutFlow", () => {
 
   it("no node overlaps the topic label gutter", () => {
     const g = buildFlowGraph([mk("w", { session: { id: "BF5EAF63-7399-40F5-A566-F2F7990F6", name: "" } })], NOW);
-    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const lay = layoutFlow(g, { open: allLanes(g) });
     // everything on the axis starts right of the gutter; gutter boxes fill it exactly
     for (const n of lay.nodes) if (!n.id.endsWith("/gutter")) expect(n.x).toBeGreaterThanOrEqual(lay.gutter);
     for (const n of lay.nodes) if (n.id.endsWith("/gutter")) expect(n.x + n.w).toBeLessThanOrEqual(lay.gutter);
@@ -213,7 +213,7 @@ describe("layoutFlow", () => {
     const g = buildFlowGraph([mk("m1", { merged: true }), mk("m2", { merged: true, session: { id: "s", name: "n" } })], NOW);
     expect(g.nodes.filter((n) => n.id.startsWith("merge:"))).toHaveLength(0);
     expect(g.edges.filter((e) => e.kind === "merge")).toHaveLength(0);
-    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const lay = layoutFlow(g, { open: allLanes(g) });
     expect(lay.nodes.filter((n) => n.merged)).toHaveLength(2);
   });
 
@@ -239,7 +239,7 @@ describe("layoutFlow", () => {
       }));
     }
     const g = buildFlowGraph(statuses, NOW);
-    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const lay = layoutFlow(g, { open: allLanes(g) });
     expect(lay.nodes.filter((n) => n.kind === "worker")).toHaveLength(40);
 
     // no two node rects intersect (strict overlap, not touching)
@@ -279,7 +279,7 @@ describe("layoutFlow", () => {
 
   it("workers start right of the topic-label gutter (gutter + padding)", () => {
     const g = buildFlowGraph([mk("w", { session: { id: "s1", name: "CaseLeaf" } })], NOW);
-    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const lay = layoutFlow(g, { open: allLanes(g) });
     const sess = lay.nodes.find((n) => n.id === "topic:CaseLeaf/gutter")!;
     const w = lay.nodes.find((n) => n.id.endsWith(":w"))!;
     // the session label fills the gutter; workers never touch it
@@ -303,7 +303,7 @@ describe("layoutFlow", () => {
       mk("orphan", { started: "2026-11-29 10:05:00", updated: "2026-11-29 10:35:00" }),
     ];
     const g = buildFlowGraph(statuses, NOW);
-    const lay = layoutFlow(g, { unfolded: allLanes(g) });
+    const lay = layoutFlow(g, { open: allLanes(g) });
     for (const w of lay.nodes.filter((n) => n.kind === "worker")) {
       // the lane is the TOPIC of the launching session (its display name), not the raw id
       const expected = w.sessionId ? `topic:${w.sessionId}` : "none";
@@ -334,6 +334,41 @@ describe("layoutFlow", () => {
     const inner = Math.max(8, sess.w - 12);
     expect(fitText(sess.label, inner).length * CHAR_W).toBeLessThanOrEqual(inner);
     expect(fitText("BF5EAF63", inner).length * CHAR_W).toBeLessThanOrEqual(inner);
+  });
+
+  it("Expand all unfolds every lane; Collapse all folds every lane (explicit lists, not XOR)", () => {
+    const g = buildFlowGraph([
+      mk("live1", { state: "running", started: "2026-11-29 10:00:00", session: { id: "sA", name: "Alpha" } }),
+      mk("fin1", { state: "done", started: "2026-11-29 08:00:00", updated: "2026-11-29 09:00:00", session: { id: "sB", name: "Beta" } }),
+    ], NOW);
+    const openAll = layoutFlow(g, { allOpen: true });
+    expect(openAll.nodes.find((n) => n.id === "topic:Alpha/gutter")?.collapsed).toBeUndefined();
+    expect(openAll.nodes.find((n) => n.id === "topic:Beta/gutter")?.collapsed).toBeUndefined();
+    expect(openAll.nodes.filter((n) => n.kind === "worker")).toHaveLength(2);
+    const closedAll = layoutFlow(g, { allClosed: true });
+    expect(closedAll.nodes.find((n) => n.id === "topic:Alpha/bar")?.collapsed).toBe(true);
+    expect(closedAll.nodes.find((n) => n.id === "topic:Beta/bar")?.collapsed).toBe(true);
+    expect(closedAll.nodes.filter((n) => n.kind === "worker")).toHaveLength(0);
+  });
+
+  it("a running lane stays open by default; an explicit closed list folds it anyway", () => {
+    const g = buildFlowGraph([
+      mk("live1", { state: "running", started: "2026-11-29 10:00:00", session: { id: "sA", name: "Alpha" } }),
+    ], NOW);
+    expect(layoutFlow(g).nodes.find((n) => n.id === "topic:Alpha/gutter")?.collapsed).toBeUndefined();
+    const folded = layoutFlow(g, { closed: new Set(["topic:Alpha"]) });
+    expect(folded.nodes.find((n) => n.id === "topic:Alpha/bar")?.collapsed).toBe(true);
+  });
+
+  it("hash round-trips explicit open and closed lists together with filters", () => {
+    const fold = { open: new Set(["topic:Alpha"]), closed: new Set(["topic:Beta"]) };
+    const f = { ...emptyFilterState(), query: "hello world", states: new Set(["running", "failed"]), topics: new Set(["topic:A"]) };
+    const back = decodeViewHash(encodeViewHash(fold, f));
+    expect([...back.fold.open]).toEqual(["topic:Alpha"]);
+    expect([...back.fold.closed]).toEqual(["topic:Beta"]);
+    expect(back.filters.query).toBe("hello world");
+    expect([...back.filters.states].sort()).toEqual(["failed", "running"]);
+    expect([...back.filters.topics]).toEqual(["topic:A"]);
   });
 });
 
@@ -417,7 +452,7 @@ describe("rendered SVG (flow page)", () => {
       mk("20261130-000849-98915", { label: "fix flow page overlaps and axis tick collisions everywhere", session: { id: "sA", name: "Archiware migration orchestrator pipeline with a very long name indeed" }, started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49" }),
       mk("20261130-001000-11111", { label: "another long task label that would spill out of a narrow rect badly", session: { id: "sA", name: "Archiware migration orchestrator pipeline with a very long name indeed" }, started: "2026-11-30 00:13:49", updated: "2026-11-30 00:33:49" }),
     ], NOW);
-    const { svg } = await serve(g, { unfolded: allLanes(g) });
+    const { svg } = await serve(g, { open: allLanes(g) });
     const markup = svg.innerHTML;
     expect(markup).toContain("<rect");
 

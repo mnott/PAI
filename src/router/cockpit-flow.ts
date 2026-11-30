@@ -260,9 +260,37 @@ export function nodeMatches(n: FlowNode, f: FlowFilterState, topicLabel?: string
   return true;
 }
 
+/** ids a collapsed bar/chain hides (members); empty for anything else. */
+export function hiddenMemberIds(n: FlowLayoutNode): string[] {
+  return n.memberIds ?? [];
+}
+
+/**
+ * Explicit fold state: the hash carries BOTH open and closed lists; the default
+ * is "open when a member is running". An explicit entry always wins over the
+ * default, so Expand all / Collapse all are absolute (not XOR toggles).
+ */
+export interface FoldState {
+  /** topic lane ids and chain head ids explicitly unfolded */
+  open: Set<string>;
+  /** topic lane ids and chain head ids explicitly folded */
+  closed: Set<string>;
+}
+
+export function emptyFoldState(): FoldState {
+  return { open: new Set(), closed: new Set() };
+}
+
+/** Whether a fold id is unfolded given explicit state + the running default. */
+export function isFoldOpen(id: string, f: FoldState, autoOpen: boolean): boolean {
+  if (f.open.has(id)) return true;
+  if (f.closed.has(id)) return false;
+  return autoOpen;
+}
+
 /** Hash encoding of the whole view state: fold + query + filters, so a link or reload keeps them. */
-export function encodeViewHash(openIds: string[], f: FlowFilterState): string {
-  const parts = [`open=${encodeURIComponent(openIds.join(",")) || "none"}`];
+export function encodeViewHash(fold: FoldState, f: FlowFilterState): string {
+  const parts = [`open=${encodeURIComponent([...fold.open].join(",")) || "none"}`, `closed=${encodeURIComponent([...fold.closed].join(",")) || "none"}`];
   if (f.query) parts.push(`q=${encodeURIComponent(f.query)}`);
   for (const [key, set] of [["st", f.states], ["rt", f.routes], ["cl", f.classes], ["tp", f.topics], ["hs", f.hosts]] as const) {
     if (set.size) parts.push(`${key}=${encodeURIComponent([...set].join(","))}`);
@@ -270,18 +298,20 @@ export function encodeViewHash(openIds: string[], f: FlowFilterState): string {
   return `#${parts.join("&")}`;
 }
 
-/** Parse a view hash back to fold ids + filter state (unknown keys ignored). */
-export function decodeViewHash(hash: string): { openIds: string[]; filters: FlowFilterState } {
+/** Parse a view hash back to explicit fold lists + filter state (unknown keys ignored). */
+export function decodeViewHash(hash: string): { fold: FoldState; filters: FlowFilterState } {
   const f = emptyFilterState();
-  let openIds: string[] = [];
+  const fold = emptyFoldState();
   const raw = hash.replace(/^#/, "");
-  if (!raw) return { openIds, filters: f };
+  if (!raw) return { fold, filters: f };
   for (const part of raw.split("&")) {
     const [key, val] = part.split("=");
     if (!key || val === undefined) continue;
     const decoded = decodeURIComponent(val);
     switch (key) {
-      case "open": openIds = decoded === "none" ? [] : decoded.split(",").filter(Boolean); break;
+      case "open": fold.open = new Set(decoded === "none" ? [] : decoded.split(",").filter(Boolean)); break;
+      case "closed": fold.closed = new Set(decoded === "none" ? [] : decoded.split(",").filter(Boolean)); break;
+      // legacy hash: #open=… with no closed list — treat listed ids as explicit-open, rest default
       case "q": f.query = decoded; break;
       case "st": f.states = new Set(decoded.split(",").filter(Boolean)); break;
       case "rt": f.routes = new Set(decoded.split(",").filter(Boolean)); break;
@@ -290,12 +320,7 @@ export function decodeViewHash(hash: string): { openIds: string[]; filters: Flow
       case "hs": f.hosts = new Set(decoded.split(",").filter(Boolean)); break;
     }
   }
-  return { openIds, filters: f };
-}
-
-/** ids a collapsed bar/chain hides (members); empty for anything else. */
-export function hiddenMemberIds(n: FlowLayoutNode): string[] {
-  return n.memberIds ?? [];
+  return { fold, filters: f };
 }
 
 export interface FlowLayout {
@@ -382,10 +407,15 @@ function isActive(n: FlowNode): boolean {
  * continuation chain / L2 children collapse into one node unless unfolded.
  * Rows are re-packed on every toggle so nothing overlaps. No dependencies.
  */
-export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?: Set<string>; filters?: FlowFilterState } = {}): FlowLayout {
+export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Set<string>; closed?: Set<string>; allOpen?: boolean; allClosed?: boolean; filters?: FlowFilterState } = {}): FlowLayout {
   const pxPerMs = opts.pxPerMs ?? DEFAULT_PX_PER_MS;
-  // explicit toggles win; otherwise a topic/chain is open when it holds a running run
-  const toggled = opts.unfolded ?? new Set<string>();
+  // explicit open/closed lists win over the running default
+  const allOpen = opts.allOpen === true;
+  const allClosed = opts.allClosed === true;
+  const open = opts.open ?? new Set<string>();
+  const closed = opts.closed ?? new Set<string>();
+  const isOpen = (id: string, hasRunning: boolean): boolean =>
+    allOpen || open.has(id) || (!allClosed && !closed.has(id) && hasRunning);
   const filters = opts.filters ?? emptyFilterState();
 
   // topics: one lane per project display name; workers without a session share "none"
@@ -495,7 +525,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
     if (filters.topics.size && !filters.topics.has(laneId)) continue;
     // the topic is collapsed unless explicitly unfolded; anything running stays open;
     // a search query auto-unfolds every lane that contains a match
-    const topicOpen = toggled.has(laneId) || autoOpenTopic.get(laneId) === true || searchOpen.has(laneId);
+    const topicOpen = isOpen(laneId, autoOpenTopic.get(laneId) === true) || searchOpen.has(laneId);
 
     if (!topicOpen) {
       // ONE row: summary bar spanning the topic's active time, counts per state
@@ -534,7 +564,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
       const group = groupOf.get(w.id);
       // a chain folds unless its head (or the group id) is unfolded; running chains stay open
       // a search match inside a chain also opens it (searchOpen carries every member id)
-      const chainOpen = !group || group.length === 1 || toggled.has(group[0]!) || toggled.has(`${laneId}/chain:${group[0]}`) || autoOpenChain.get(group[0]!) === true || searchOpen.has(w.id);
+      const chainOpen = !group || group.length === 1 || isOpen(group[0]!, autoOpenChain.get(group[0]!) === true) || searchOpen.has(w.id);
       if (!chainOpen) {
         // skip: this worker is rendered as part of its collapsed chain head below
         continue;
