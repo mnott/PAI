@@ -30,6 +30,18 @@ export function fitText(text: string, w: number): string {
   return text.slice(0, Math.max(1, cap - 1)) + "…";
 }
 
+/**
+ * Compact worker label for narrow bars: the tail of the id with an ellipsis
+ * prefix ("…-81075"), truncated to fit `w`. The full id stays in the tooltip.
+ */
+export function compactLabel(id: string, w: number): string {
+  const s = String(id);
+  let label = "…" + s.slice(-6);
+  const cap = Math.max(1, Math.floor(w / CHAR_W));
+  if (label.length > cap) label = label.slice(label.length - cap);
+  return label;
+}
+
 /** Layout constants shared by the server layout and the page renderer. */
 const GUTTER = 210, PAD = 10, MIN_W = 48, NODE_H = 52, SESS_X = 4;
 
@@ -217,7 +229,12 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
         + `<text x="${x + 20}" y="${y + 16}">${escXml(fitText(String(n.label ?? tail(id)), inner))}</text>`
         + `<text x="${x + 20}" y="${y + 30}" fill="#8b93a7">${escXml(fitText(subs || tail(id), inner))}</text>`;
     } else {
-      out += `<text x="${x + 10}" y="${y + 16}">${escXml(fitText(tail(id), inner))}</text>`
+      // narrow bars get the compact form: state dot + short id tail ("…-81075");
+      // wide bars keep the readable tail, full text always lives in the tooltip
+      const compact = inner < 42;
+      const first = compact ? compactLabel(String(id), inner) : fitText(tail(id), inner);
+      out += (compact ? `<circle cx="${x + 13}" cy="${y + 12}" r="4" fill="${STATE_COLOR[String(n.state ?? "")] || "#8b93a7"}"/>` : "")
+        + `<text x="${x + (compact ? 20 : 10)}" y="${y + 16}">${escXml(first)}</text>`
         + `<text x="${x + 10}" y="${y + 30}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
         + `<text x="${x + 10}" y="${y + 44}" fill="#c9d2e0">${escXml(fitText((n.provider ?? "") + " " + (n.model ?? "") + (n.tier ? " · " + n.tier : ""), inner))}</text>`;
     }
