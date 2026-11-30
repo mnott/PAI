@@ -393,6 +393,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
   for (const n of graph.nodes) if (n.kind === "session") sessionTopics.set(n.id.slice("session:".length), topicName(n.label, n.id.slice("session:".length)));
 
   // search: a query auto-unfolds every lane that contains a match; filters hide nodes
+  // (sessionTopics is built once above and reused for lanes and packing)
   const matching = new Set<string>();
   for (const n of graph.nodes) {
     const topicLabel = n.kind === "worker" && n.sessionId ? sessionTopics.get(n.sessionId) : undefined;
@@ -435,9 +436,6 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
     ticks.push({ ms, label: new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
   }
 
-  // topics: one lane per project display name; workers without a session share "none"
-  const sessionTopics = new Map<string, string>();
-  for (const n of graph.nodes) if (n.kind === "session") sessionTopics.set(n.id.slice("session:".length), topicName(n.label, n.id.slice("session:".length)));
   const topicIds = new Set<string>();
   for (const n of graph.nodes) topicIds.add(topicOf(n, sessionTopics));
   const lanes = [...topicIds].sort((a, b) => {
