@@ -129,35 +129,53 @@ export interface FlowLayoutNode extends FlowNode {
   x: number;
   y: number;
   w: number;
+  /** Topic lane id (the folded top level). */
   lane: string;
   row: number;
   /** Epoch ms the node spans to (its own end, or the lane's span start). */
   spanEnd: number;
+  /** Topic display name (project name without id suffix). */
+  topic?: string;
+  /** Session ids folded into this topic lane (secondary gutter label). */
+  sessions?: string[];
+  /** Collapsed summary bar / collapsed chain node. */
+  collapsed?: boolean;
+  /** How many runs a collapsed bar hides. */
+  count?: number;
+  /** Per-state counts of the hidden runs (collapsed bar). */
+  counts?: Record<string, number>;
+  /** ids a collapsed bar or chain hides (click target for unfold). */
+  memberIds?: string[];
+  /** Chain members folded into this node (collapsed chain). */
+  chainLen?: number;
+  /** Direct L2 children folded into this node (collapsed chain). */
+  l2Count?: number;
 }
 
 export interface FlowLayout {
   nodes: FlowLayoutNode[];
   width: number;
   height: number;
-  /** Axis mapping: x = GUTTER + (ms - t0) * pxPerMs. */
+  /** Axis mapping: x = GUTTER + PAD + (ms - t0) * pxPerMs. */
   t0: number;
+  /** Epoch ms the layout ends at (max node end). */
   t1: number;
   pxPerMs: number;
-  /** Left gutter reserved for session labels; nodes never start left of it. */
+  /** Left gutter reserved for topic labels; nodes never start left of it. */
   gutter: number;
   /** Axis ticks in ms → x order, spaced so labels never collide (≥ MIN_TICK_GAP px apart). */
   ticks: { ms: number; label: string }[];
 }
 
-/** Left gutter reserved for session labels; workers start right of it (GUTTER + PAD). */
+/** Left gutter reserved for topic labels; workers start right of it (GUTTER + PAD). */
 const GUTTER = 210;
 /** Gap between the gutter and the first worker node on the axis. */
 const PAD = 10;
-/** Session label boxes start here so they end exactly at the gutter edge. */
+/** Topic label boxes start here so they end exactly at the gutter edge. */
 const SESS_X = 4;
 /** Floor width for a node with no measurable duration (live runs, zero-length). */
 const MIN_W = 48;
-/** A worker run of at least this many minutes gets at least MIN_TARGET_W px of width. */
+/** A worker run of at least this many minutes gets at least TARGET_MIN_W px of width. */
 const TARGET_MINUTES = 10;
 const TARGET_MIN_W = 60;
 /** Axis ticks are never closer than this many pixels apart. */
@@ -169,6 +187,9 @@ const LIVE_SPAN_MS = 30 * 60_000;
 /** Interval margin in packing: keeps rects ≥ ~1 px apart despite float pxPerMs noise. */
 const GAP_MS = 5_000;
 
+/** Default time-axis scale: pixels per millisecond. */
+export const DEFAULT_PX_PER_MS = Math.max(TARGET_MIN_W / (TARGET_MINUTES * 60_000), MIN_W / LIVE_SPAN_MS);
+
 /** Short display label for a session: name when set, else the leading 8 chars of the id. */
 export function sessionLabel(name: string | undefined, id: string): string {
   const n = (name ?? "").trim();
@@ -176,99 +197,193 @@ export function sessionLabel(name: string | undefined, id: string): string {
   return id.length > 10 ? id.slice(0, 8) : id;
 }
 
+/** Topic display name from a session label: strip trailing id-suffixes like "-3". */
+export function topicName(label: string, id: string): string {
+  const raw = (label ?? "").trim();
+  if (!raw) return id;
+  // drop a trailing " - <digits>" / "-<digits>" suffix (e.g. "Capgemini -3")
+  const base = raw.replace(/\s*[-–]\s*\d+$/, "");
+  return base.trim() || raw;
+}
+
+/** The topic lane a node belongs to: its session's topic, or the shared sessionless lane. */
+function topicOf(n: FlowNode): string {
+  if (n.kind === "session") return `topic:${topicName(n.label, n.id.slice("session:".length))}`;
+  const sid = n.sessionId;
+  if (!sid) return "none";
+  // workers join their launching session's topic, not their own label's
+  const s = graph.nodes.find((x) => x.id === `session:${sid}`);
+  return `topic:${topicName(s?.label ?? "", sid)}`;
+}
+
+/** A run's visible span on the axis: [start, end] with a live-run floor. */
+function spanOf(n: FlowNode): { start: number; end: number } {
+  const start = n.startedAt || 0;
+  return { start, end: Math.max(n.endedAt ?? start + LIVE_SPAN_MS, start + LIVE_SPAN_MS) };
+}
+
 /**
- * Timeline layout: every node sits on the time axis drawn above the graph —
- * x = its start time mapped to pixels, width = its duration. The scale is
- * chosen so a TARGET_MINUTES-minute run is at least TARGET_MIN_W px wide; the
- * SVG grows horizontally as needed (the page scrolls) instead of squeezing the
- * whole day into the viewport. Rows are lanes per launching session; sessions
- * stack top-down and their workers sit below them, stacked greedily so
- * overlapping runs never collide. No dependencies.
+ * Timeline layout with folding. Topics (project display names, sessions of the
+ * same project merged) stack top-down; each topic owns a vertical band: its
+ * gutter box fills the band and stays aligned with its rows. A collapsed topic
+ * is ONE row — gutter box + summary bar spanning the topic's active time with
+ * per-state counts. Unfolded topics show their workers, and each worker's
+ * continuation chain / L2 children collapse into one node unless unfolded.
+ * Rows are re-packed on every toggle so nothing overlaps. No dependencies.
  */
-export function layoutFlow(graph: FlowGraph): FlowLayout {
+export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?: Set<string> } = {}): FlowLayout {
+  const pxPerMs = opts.pxPerMs ?? DEFAULT_PX_PER_MS;
+  const unfolded = opts.unfolded ?? new Set<string>();
+
   let t0 = Infinity;
   for (const n of graph.nodes) if (n.startedAt < t0) t0 = n.startedAt;
   let t1 = -Infinity;
   for (const n of graph.nodes) {
-    const end = n.endedAt ?? n.startedAt + LIVE_SPAN_MS;
+    const end = spanOf(n).end;
     if (end > t1) t1 = end;
   }
   if (!Number.isFinite(t0)) t0 = 0;
   if (!Number.isFinite(t1) || t1 <= t0) t1 = t0 + HOUR_MS;
 
-  const span = t1 - t0;
-  // scale: a TARGET_MINUTES-minute run is at least TARGET_MIN_W px wide, so a
-  // day of activity spreads across thousands of px and scrolls, not smears
-  const pxPerMs = Math.max(TARGET_MIN_W / (TARGET_MINUTES * 60_000), MIN_W / LIVE_SPAN_MS);
-
   // axis ticks: hour marks by default; finer steps (15/30 min) when zoomed in,
   // but never closer than MIN_TICK_GAP px apart, so labels never overlap.
   const minStepMs = Math.ceil((MIN_TICK_GAP / pxPerMs) / HOUR_MS) * HOUR_MS;
   let stepMs = HOUR_MS;
-  if (span < 4 * HOUR_MS && minStepMs <= 15 * 60_000) stepMs = 15 * 60_000;
-  else if (span < 8 * HOUR_MS && minStepMs <= 30 * 60_000) stepMs = 30 * 60_000;
+  if (t1 - t0 < 4 * HOUR_MS && minStepMs <= 15 * 60_000) stepMs = 15 * 60_000;
+  else if (t1 - t0 < 8 * HOUR_MS && minStepMs <= 30 * 60_000) stepMs = 30 * 60_000;
   stepMs = Math.max(minStepMs, stepMs);
   const ticks: { ms: number; label: string }[] = [];
   for (let ms = Math.floor(t0 / stepMs) * stepMs; ms <= t1; ms += stepMs) {
     ticks.push({ ms, label: new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
   }
 
-  // lanes: one per launching session; workers without a session share "none"
-  const laneIds = new Set<string>();
-  for (const n of graph.nodes) laneIds.add(n.kind === "session" ? n.id : (n.sessionId ? `session:${n.sessionId}` : "none"));
-
-  // order lanes: sessions by their first run's start, then the sessionless lane
-  const lanes = [...laneIds].sort((a, b) => {
-    const sa = graph.nodes.filter((n) => laneOf(n) === a).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
-    const sb = graph.nodes.filter((n) => laneOf(n) === b).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
+  // topics: one lane per project display name; workers without a session share "none"
+  const topicIds = new Set<string>();
+  for (const n of graph.nodes) topicIds.add(topicOf(n));
+  const lanes = [...topicIds].sort((a, b) => {
+    const sa = graph.nodes.filter((n) => topicOf(n) === a).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
+    const sb = graph.nodes.filter((n) => topicOf(n) === b).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
     return sa - sb || (a < b ? -1 : 1);
   });
 
-  const laid: FlowLayoutNode[] = [];
-  // Session labels stack top-down in the fixed left gutter. Workers of all
-  // lanes share one row band below them; a worker takes the first free row
-  // where no earlier placed worker (any lane) overlaps its time span, so no
-  // two rectangles ever intersect.
-  let sessRow = 0;
-  const laneWorkers: { lane: string; workers: FlowNode[] }[] = [];
-  for (const laneId of lanes) {
-    const members = graph.nodes.filter((n) => laneOf(n) === laneId);
-    laneWorkers.push({ lane: laneId, workers: members.filter((n) => n.kind === "worker").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1)) });
-    const sess = members.find((n) => n.kind === "session");
-    if (sess) {
-      // the session label fills the gutter (name + short id), truncated to fit
-      laid.push({ ...sess, x: SESS_X, y: sessRow * ROW_H + 40, w: GUTTER - SESS_X, lane: laneId, row: sessRow, spanEnd: sess.startedAt });
-      sessRow++;
-    }
+  // chain groups: maximal runs of continuation / fallthrough / handoff edges;
+  // a group folds into one node spanning first start → last end unless unfolded.
+  const adj = new Map<string, string[]>();
+  for (const e of graph.edges) {
+    if (e.kind === "parent") continue; // parent links stay visible when the topic is open
+    adj.set(e.from, [...(adj.get(e.from) ?? []), e.to]);
+    adj.set(e.to, [...(adj.get(e.to) ?? []), e.from]);
   }
-  // workers start below the last session label so they never touch one
-  const occupied: { start: number; end: number }[][] = [];
-  let maxWorkerRow = -1;
-  for (const { lane, workers } of laneWorkers) {
-    for (const w of workers) {
-      const start = w.startedAt || t0;
-      const end = Math.max(w.endedAt ?? start + LIVE_SPAN_MS, start + LIVE_SPAN_MS);
-      let r = 1; // row 0 is reserved for the lane's session label
-      // strict overlap AND a shared boundary: a run that starts exactly when
-      // another ends (fallthrough chains) must not touch its rect edge-to-edge.
-      // Float pxPerMs noise can put two rects within a pixel of each other, so
-      // the interval test keeps a 1 ms margin on both sides of every neighbour.
+  const groups: string[][] = [];
+  const assigned = new Set<string>();
+  for (const n of graph.nodes) {
+    if (n.kind !== "worker" || assigned.has(n.id)) continue;
+    const stack = [n.id];
+    const comp: string[] = [];
+    while (stack.length) {
+      const cur = stack.pop()!;
+      if (assigned.has(cur)) continue;
+      assigned.add(cur);
+      comp.push(cur);
+      for (const nb of adj.get(cur) ?? []) if (!assigned.has(nb)) stack.push(nb);
+    }
+    groups.push(comp);
+  }
+  const groupOf = new Map<string, string[]>();
+  for (const g of groups) for (const id of g) groupOf.set(id, g);
+
+  // direct children (parent edges) of each node — L2 badges for collapsed chains
+  const children = new Map<string, string[]>();
+  for (const e of graph.edges) if (e.kind === "parent") children.set(e.from, [...(children.get(e.from) ?? []), e.to]);
+
+  const laid: FlowLayoutNode[] = [];
+  let cursor = 0;
+  for (const laneId of lanes) {
+    const members = graph.nodes.filter((n) => topicOf(n) === laneId);
+    const workers = members.filter((n) => n.kind === "worker");
+    const sessions = members.filter((n) => n.kind === "session").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
+
+    // the topic is collapsed unless explicitly unfolded
+    const topicOpen = unfolded.has(laneId);
+
+    if (!topicOpen) {
+      // ONE row: summary bar spanning the topic's active time, counts per state
+      let sMin = Infinity, sMax = -Infinity;
+      const counts: Record<string, number> = {};
+      for (const w of workers) {
+        const { start, end } = spanOf(w);
+        if (start < sMin) sMin = start;
+        if (end > sMax) sMax = end;
+        counts[w.state] = (counts[w.state] ?? 0) + 1;
+      }
+      const label = laneId === "none" ? "(no session)" : laneId.slice("topic:".length);
+      laid.push({
+        id: `${laneId}/bar`, kind: "session", label, state: "live", startedAt: sMin === Infinity ? t0 : sMin,
+        x: GUTTER + PAD, y: cursor * ROW_H + 40, w: Math.max(MIN_W, (sMax - sMin) * pxPerMs), lane: laneId, row: cursor,
+        spanEnd: sMax === -Infinity ? t0 : sMax, collapsed: true, count: workers.length, counts, memberIds: workers.map((w) => w.id), topic: label,
+      });
+      // the gutter box is the click target for unfolding the topic
+      laid.push({
+        id: `${laneId}/gutter`, kind: "session", label, state: "live", startedAt: sMin === Infinity ? t0 : sMin,
+        x: SESS_X, y: cursor * ROW_H + 40, w: GUTTER - SESS_X, lane: laneId, row: cursor, spanEnd: sMin === Infinity ? t0 : sMin, topic: label, sessions: sessions.map((s) => s.id.slice("session:".length)),
+      });
+      cursor += 1;
+      continue;
+    }
+
+    // unfolded: workers (with chains folded unless opened) pack into the band
+    const occupied: { start: number; end: number }[][] = [];
+    let localRows = 0;
+    const placed: FlowLayoutNode[] = [];
+    for (const w of workers.sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1))) {
+      const group = groupOf.get(w.id);
+      // a chain folds unless its head (or the group id) is unfolded
+      const chainOpen = !group || group.length === 1 || unfolded.has(group[0]!) || unfolded.has(`${laneId}/chain:${group[0]}`);
+      if (!chainOpen) {
+        // skip: this worker is rendered as part of its collapsed chain head below
+        continue;
+      }
+      let start = w.startedAt, end = spanOf(w).end, ids = [w.id];
+      if (group && group.length > 1) {
+        // collapsed chain: one node spanning first start → last end, final state
+        for (const m of group) {
+          const ms = graph.nodes.find((x) => x.id === m)!;
+          const sp = spanOf(ms);
+          if (sp.start < start) start = sp.start;
+          if (sp.end > end) end = sp.end;
+          ids.push(m);
+        }
+      }
+      let r = 0;
       while (occupied[r]?.some((o) => o.end + GAP_MS >= start && o.start - GAP_MS <= end)) r++;
       occupied[r] ??= [];
       occupied[r].push({ start, end });
-      maxWorkerRow = Math.max(maxWorkerRow, r);
-      const x = GUTTER + PAD + Math.max(0, start - t0) * pxPerMs;
-      laid.push({ ...w, x, y: (sessRow + r) * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs), lane, row: sessRow + r, spanEnd: end });
+      localRows = Math.max(localRows, r + 1);
+      const head = graph.nodes.find((x) => x.id === w.id)!;
+      const folded = group && group.length > 1 ? group[group.length - 1]! : undefined;
+      const finalState = folded ? graph.nodes.find((x) => x.id === folded)!.state : head.state;
+      placed.push({
+        ...head, id: `${laneId}/chain:${w.id}`, state: finalState, startedAt: start,
+        x: GUTTER + PAD + Math.max(0, start - t0) * pxPerMs, y: (cursor + 1 + r) * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs),
+        lane: laneId, row: cursor + 1 + r, spanEnd: end, topic: laneId.slice("topic:".length),
+        collapsed: !!group && group.length > 1, chainLen: group?.length, memberIds: ids,
+        l2Count: children.get(w.id)?.filter((c) => !group?.includes(c)).length || undefined,
+      });
     }
+
+    // the topic's gutter box fills its whole band so it stays aligned with its rows
+    const bandRows = 1 + localRows;
+    const label = laneId === "none" ? "(no session)" : laneId.slice("topic:".length);
+    laid.push({
+      id: `${laneId}/gutter`, kind: "session", label, state: "live", startedAt: sessions[0]?.startedAt ?? t0,
+      x: SESS_X, y: cursor * ROW_H + 40, w: GUTTER - SESS_X, lane: laneId, row: cursor, spanEnd: sessions[0]?.startedAt ?? t0, topic: label,
+      sessions: sessions.map((s) => s.id.slice("session:".length)),
+    });
+    laid.push(...placed);
+    cursor += bandRows;
   }
 
   let width = GUTTER;
   for (const n of laid) width = Math.max(width, n.x + n.w + 40);
-  return { nodes: laid, width, height: (sessRow + maxWorkerRow + 2) * ROW_H + 60, t0, t1, pxPerMs, gutter: GUTTER, ticks };
-}
-
-/** The lane a node belongs to: its session lane, or the shared sessionless lane. */
-function laneOf(n: FlowNode): string {
-  if (n.kind === "session") return n.id;
-  return n.sessionId ? `session:${n.sessionId}` : "none";
+  return { nodes: laid, width, height: cursor * ROW_H + 60, t0, t1, pxPerMs, gutter: GUTTER, ticks };
 }
