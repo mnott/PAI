@@ -193,7 +193,7 @@ Per-instance serving stats for the local A/B engines
 pai worker stats [options]
 ```
 
-`--by instance` answers which engine instance actually served the work: turns per engine key (summed from what the router recorded on each routed turn), runs that touched it, the runs whose majority of turns went to it with their outcome (done / failed / handed off / no report), and the median duration and median turns of those runs. The engine key carries the display label of the model that instance serves when the router learned it. Only workers started in the window count (--since, default 24h).
+`--by instance` answers which engine instance actually served the work: turns per engine key (summed from what the router recorded on each routed turn), runs that touched it, the runs whose majority of turns went to it with their outcome (done / failed / handed off / no report, or running while the run is still live), and the median duration and median turns of those runs. The engine key carries the display label of the model that instance serves when the router learned it. Only workers started in the window count (--since, default 24h).
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
