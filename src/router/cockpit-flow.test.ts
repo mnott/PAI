@@ -492,8 +492,9 @@ describe("rendered SVG (flow page)", () => {
       expect(hosted).toBe(true);
     }
 
-    // full text is available as a tooltip
-    expect(markup).toContain("<title>");
+    // full text is available as a data-tip (the custom #tip tooltip), not a native <title>
+    expect(markup).not.toContain("<title>");
+    expect(markup).toContain("data-tip=");
     expect(markup).toContain("Archiware migration orchestrator pipeline with a very long name indeed");
   });
 
