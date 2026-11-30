@@ -1,7 +1,8 @@
+import { stringify } from "yaml";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { escalationMessage, rerunFromEnv, defaultSpawn, endContinuedOrigins, escalationReason, escalationHeldNote, providerPinned, escalateOverdue, rerouteWorker, taskText, fullTaskText, ID_FILE_ENV, RERUN_ID_FILE_ENV, RERUN_OF_ENV, RERUN_OF_FILE_ENV, URGENT_QUEUED_MIN, type ReroutePolicy, type SpawnSpec } from "./reroute.js";
 import { loadStatus, nowStamp, saveStatus, type WorkerStatus } from "./status.js";
@@ -10,16 +11,18 @@ import { namesTarget, resolveWorkers } from "./session-profile.js";
 import { resolveTarget, type TargetDeps } from "./target.js";
 import { sessionProfileSet, type SessionProfileDeps } from "../daemon-mcp/tools/session-profile.js";
 import { parseLedger } from "./ledger.js";
-import { stopOriginFirst } from "./run/escalate.js";
+import { CLOUD, continuedLocally, fallThroughTarget, sessionEscalationOff, stopOriginFirst } from "./run/escalate.js";
 import { isReadOnlyJob } from "./run/stream.js";
 import { carryGoals } from "./note-delivery.js";
 import { budgetCheck, budgetProgress, distinctTestRuns, budgetText, emptySnapshot, fireBudget, initialBudgetMinutes, nextBudgetMinutes, parseExtendMinutes, reviewNote, DEFAULT_TIME_BUDGET } from "./time-budget.js";
 import { fallThroughReason, fallThroughReasonGuarded, localFirstReportGuard, reportInvalidMessage } from "./policy.js";
 import { buildReportFixNudge, REPORT_FIX_NUDGE_TEMPLATE } from "./run/report-nudge.js";
 import { parseBudget } from "./deadline.js";
+import type { ExecuteArgs, RunOptions } from "./run/types.js";
 
 let dir: string;
 let savedHome: string | undefined;
+let savedWorkersYaml: string | undefined;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "reroute-"));
   writeFileSync(join(dir, "spec.txt"), "do the thing", "utf8");
@@ -27,11 +30,16 @@ beforeEach(() => {
   savedHome = process.env.PAI_HOME;
   process.env.PAI_HOME = join(dir, "home");
   setProfileLedger(() => join(dir, "ledger.log"));
+  // workers.yaml (the `mode:` switch) gets a file of its own: readMode() never reaches the machine's
+  savedWorkersYaml = process.env.PAI_WORKERS_YAML;
+  process.env.PAI_WORKERS_YAML = join(dir, "workers.yaml");
 });
 afterEach(() => {
   setProfileLedger(undefined);
   if (savedHome === undefined) delete process.env.PAI_HOME;
   else process.env.PAI_HOME = savedHome;
+  if (savedWorkersYaml === undefined) delete process.env.PAI_WORKERS_YAML;
+  else process.env.PAI_WORKERS_YAML = savedWorkersYaml;
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -1239,5 +1247,79 @@ describe("local-first: an invalid report never falls through to the cloud", () =
     expect(nudge).toContain("Your report is invalid: invalid report: missing key r");
     expect(nudge).toContain("rewrite the R report");
     expect(REPORT_FIX_NUDGE_TEMPLATE).toContain("<MESSAGE>");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Local-first handoff continuation (2026-11-30 incident 20261130-061239-37559):
+// the 45-min time handoff of a local run continued on the cloud even in worker
+// mode `local` / with --local. The continuation's target is decided by
+// fallThroughTarget (run/escalate.ts), which both the in-process and the pooled
+// continuation paths consult; it now reuses localFirstReportGuard — mode `local`
+// or --local keeps the restart on the run's own local provider. Cloud handoff
+// stays unchanged when the mode allows cloud.
+// ---------------------------------------------------------------------------
+
+describe("local-first: a handoff continues on the local provider, not the cloud", () => {
+  // a minimal ExecuteArgs of a run that ran on the local provider `gyro-l`
+  const args = (over: Partial<ExecuteArgs> = {}): ExecuteArgs =>
+    ({
+      logDir: dir,
+      cwd: "/",
+      claudeArgs: ["do the thing"],
+      label: "signal-2",
+      config: {},
+      target: { providerName: "gyro-l" },
+      model: "gyro-model",
+      parsed: {},
+      reroutes: 0,
+      reportFormat: "ag2",
+      limit: null,
+      noBrowser: false,
+      opts: {},
+      route: { policy: "prefer-local", reason: "route: gyro-l", local: true },
+      ...over,
+    }) as unknown as ExecuteArgs;
+  // a status of a run that fired its 45-min handoff timer
+  const handedOff = (over: Partial<WorkerStatus> = {}): WorkerStatus => queued({ state: "killed", rc: 143, timedOut: true, handoffMin: 45, provider: "gyro-l", ...over });
+
+  it("mode local + handoff -> the continuation runs on the run's own local provider", () => {
+    writeFileSync(join(dir, "workers.yaml"), "mode: local\n", "utf8");
+    expect(fallThroughTarget(args(), handedOff())).toEqual({ provider: "gyro-l", model: "gyro-model" });
+  });
+
+  it("--local + handoff -> the continuation runs on the run's own local provider", () => {
+    writeFileSync(join(dir, "workers.yaml"), "mode: balanced\n", "utf8");
+    expect(fallThroughTarget(args({ opts: { localFlag: true } as RunOptions }), handedOff())).toEqual({ provider: "gyro-l", model: "gyro-model" });
+  });
+
+  it("mode balanced without --local -> the cloud handoff stays as before", () => {
+    writeFileSync(join(dir, "workers.yaml"), "mode: balanced\n", "utf8");
+    expect(fallThroughTarget(args(), handedOff())).toBe(CLOUD);
+  });
+
+  it("no workers.yaml (default balanced) without --local -> cloud; the local-only window and escalate-off still continue locally", () => {
+    expect(fallThroughTarget(args(), handedOff())).toBe(CLOUD); // no mode file: balanced, cloud as before
+    const loFile = join(dir, "local-only.json");
+    writeFileSync(loFile, JSON.stringify({ untilMs: Date.now() + 60_000, label: "later", by: "budget" }), "utf8");
+    process.env.PAI_LOCAL_ONLY_FILE = loFile;
+    try {
+      expect(fallThroughTarget(args(), handedOff())).toEqual({ provider: "gyro-l", model: "gyro-model" }); // the window rule is unchanged
+    } finally {
+      delete process.env.PAI_LOCAL_ONLY_FILE;
+    }
+    // a session with `escalate off` continues locally as before
+    // the store's path is fixed (PAI_HOME/session-profiles.yaml); the test home makes it a temp file
+    const store = profilesPath();
+    mkdirSync(dirname(store), { recursive: true });
+    writeFileSync(store, stringify({ Sess: { escalate: "off", escalate_until: Date.now() + 60_000 } }), "utf8");
+    expect(sessionEscalationOff({ sessionKey: "Sess" })).toBe(true);
+    expect(fallThroughTarget(args(), handedOff({ sessionKey: "Sess" }))).toEqual({ provider: "gyro-l", model: "gyro-model" });
+  });
+
+  it("a local continuation is labelled continued locally, and the target is not the cloud constant", () => {
+    expect(continuedLocally("handoff after 45 min")).toBe("continued locally (local-only): handoff after 45 min");
+    writeFileSync(join(dir, "workers.yaml"), "mode: local\n", "utf8");
+    expect(fallThroughTarget(args(), handedOff())).not.toBe(CLOUD);
   });
 });
