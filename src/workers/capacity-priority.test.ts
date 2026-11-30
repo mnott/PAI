@@ -1013,3 +1013,19 @@ describe("utilization gate (targetUtilization, slackSlots)", () => {
     expect(lines.find((l) => l.includes("slack"))).toContain("waiting: slack slot reserved");
   });
 });
+
+describe("worker lines name the serving instance with its runtime label", () => {
+  it("providerTag shows 'signal-2 #2 EXL3' when lastInstance.url is set", async () => {
+    const { providerTag } = await import("./render.js");
+    const mk = (baseUrl: string, def: string, instances?: string[]) => ({ baseUrl, instances, models: { default: def, fast: def } });
+    const c = { nativeModels: {}, providers: { "signal-2": mk("http://127.0.0.1:8044", "signal-2-flash-next-gyro-s", ["http://127.0.0.1:8044", "http://127.0.0.1:8049"]) } } as never;
+    const rt = { "signal-2": { ready: "http://127.0.0.1:8044/v1/models", label: "Signal 2" }, "inkling-exl3": { ready: "http://127.0.0.1:8049/v1/models", label: "EXL3" } };
+    const w = { id: "w3", provider: "signal-2", model: "signal-2-flash-next-gyro-s", state: "running", cwd: "/x", lastInstance: { engine: "signal-2#2", url: "http://127.0.0.1:8049", servedModel: null, ts: "now" } } as unknown as WorkerStatus;
+    expect(providerTag(w, c, null, undefined, rt)).toBe("[signal-2 #2 EXL3]");
+    const w1 = { ...w, lastInstance: { engine: "signal-2", url: "http://127.0.0.1:8044/v1/models", servedModel: null, ts: "now" } } as unknown as WorkerStatus;
+    expect(providerTag(w1, c, null, undefined, rt)).toBe("[signal-2 #1 Signal 2]");
+    // no lastInstance: the old rendering stays
+    const w0 = { id: "w4", provider: "signal-2", model: "signal-2-flash-next-gyro-s", state: "running", cwd: "/x" } as unknown as WorkerStatus;
+    expect(providerTag(w0, c, null, undefined, rt)).toBe("[signal-2]");
+  });
+});
