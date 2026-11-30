@@ -166,7 +166,7 @@ describe("layoutFlow", () => {
     expect(lay.nodes.find((n) => n.id === "b1")!.lane).not.toBe(lay.nodes.find((n) => n.id === "a1")!.lane);
     // the session node heads its lane and sits in the fixed left gutter
     const sess = lay.nodes.find((n) => n.id === "session:sA")!;
-    expect(sess.x).toBe(lay.gutter);
+    expect(sess.x + sess.w).toBeLessThanOrEqual(lay.gutter);
     expect(sess.y).toBeLessThan(lay.nodes.find((n) => n.id === "a1")!.y);
   });
 
@@ -183,7 +183,8 @@ describe("layoutFlow", () => {
   it("no node overlaps the session label gutter", () => {
     const g = buildFlowGraph([mk("w", { session: { id: "BF5EAF63-7399-40F5-A566-F2F7990F6", name: "" } })], NOW);
     const lay = layoutFlow(g);
-    for (const n of lay.nodes) expect(n.x).toBeGreaterThanOrEqual(lay.gutter);
+    for (const n of lay.nodes) expect(n.kind === "session" ? n.x + n.w : n.x).toBeGreaterThanOrEqual(n.kind === "session" ? 0 : lay.gutter);
+    for (const n of lay.nodes) if (n.kind === "session") expect(n.x + n.w).toBeLessThanOrEqual(lay.gutter);
   });
 
   it("no duplicate merged nodes and no merge edges", () => {
@@ -259,7 +260,7 @@ describe("layoutFlow", () => {
     const sess = lay.nodes.find((n) => n.id === "session:s1")!;
     const w = lay.nodes.find((n) => n.id === "w")!;
     // the session label fills the gutter; workers never touch it
-    expect(sess.x).toBe(lay.gutter);
+    expect(sess.x + sess.w).toBeLessThanOrEqual(lay.gutter);
     expect(sess.x + sess.w).toBeLessThanOrEqual(w.x);
     expect(w.x).toBeGreaterThanOrEqual(lay.gutter + 10);
   });
@@ -283,7 +284,7 @@ describe("rendered SVG (flow page)", () => {
     return m[1]!;
   }
 
-  interface ShimEl { innerHTML: string; attrs: Record<string, string>; addEventListener(): void; setAttribute(k: string, v: string): void; querySelectorAll(sel: string): unknown[]; }
+  interface ShimEl { id: string; innerHTML: string; attrs: Record<string, string>; addEventListener(): void; setAttribute(k: string, v: string): void; querySelectorAll(sel: string): unknown[]; }
   function mkEl(id: string): ShimEl {
     return {
       id, innerHTML: "", attrs: {},
@@ -291,7 +292,9 @@ describe("rendered SVG (flow page)", () => {
       setAttribute(k: string, v: string) { this.attrs[k] = v; },
       querySelectorAll(sel: string) {
         const cls = sel.replace(/^g\./, "");
-        return (this.innerHTML.match(/<g class="([^"]*)"/g) ?? []).filter((t) => t.includes(`class="${cls}"`));
+        return (this.innerHTML.match(/<g class="([^"]*)"/g) ?? [])
+          .filter((t) => t.includes(`class="${cls}"`))
+          .map(() => ({ addEventListener() {}, getAttribute: () => "" }));
       },
     };
   }
@@ -324,7 +327,7 @@ describe("rendered SVG (flow page)", () => {
 
   function parseTexts(svg: string): { x: number; text: string }[] {
     const out: { x: number; text: string }[] = [];
-    for (const m of svg.matchAll(/<text x="([\d.-]+)"[^>]*>([^<]*)<\/text>/g)) {
+    for (const m of svg.replace(/<text id="axis"[^>]*>[^<]*<\/text>/g, "").matchAll(/<text x="([\d.-]+)"[^>]*>([^<]*)<\/text>/g)) {
       out.push({ x: +m[1]!, text: m[2]! });
     }
     return out;
@@ -357,12 +360,9 @@ describe("rendered SVG (flow page)", () => {
     const texts = parseTexts(markup);
     expect(texts.length).toBeGreaterThan(0);
     for (const t of texts) {
-      const owner = rects.find((r) => r.x <= t.x && r.y <= 1e9); // any rect; checked against the tightest below
-      void owner;
-      // find the rect this text belongs to: its x is ≥ 10 right of a rect's x
-      const host = rects.find((r) => t.x >= r.x + 8 && t.x <= r.x + r.w - 2);
-      expect(host).toBeDefined();
-      expect(t.x + t.text.length * CHAR_W).toBeLessThanOrEqual(host!.x + host!.w);
+      // some rect hosts this label: it starts inside it and its text ends before the right edge
+      const hosted = rects.some((r) => t.x >= r.x + 8 && t.x + t.text.length * CHAR_W <= r.x + r.w);
+      expect(hosted).toBe(true);
     }
 
     // full text is available as a tooltip

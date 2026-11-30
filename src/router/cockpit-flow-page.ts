@@ -118,7 +118,7 @@ function timeline(nodes){
   for(var k=0;k<order.length;k++){
     var g=lanes[order[k]];
     var sess=null;for(var i=0;i<g.length;i++)if(g[i].kind==="session")sess=g[i];
-    if(sess){sess.x=GUTTER;sess.y=maxRow*ROW_H+40;sess.w=GUTTER-PAD;maxRow++;}
+    if(sess){sess.x=4;sess.y=maxRow*ROW_H+40;sess.w=GUTTER-4;maxRow++;}
     var ws=[];for(var i=0;i<g.length;i++)if(g[i].kind!=="session")ws.push(g[i]);
     ws.sort(function(a,b){return (a.startedAt||0)-(b.startedAt||0);});
     var occ=[];
@@ -222,7 +222,7 @@ function load(){
     if(lastJson&&txt===lastJsonRaw){stamp.textContent="live · "+new Date().toLocaleTimeString();return;}
     lastJsonRaw=txt;var data=JSON.parse(txt);lastJson=data;
     // right after midnight "today" is nearly empty: show the last 24 h instead
-    if(win==="today"&&todayIsThin(data,Date.now())){win="24h";setTab("24h");return load();}
+    if(win==="today"&&todayIsThin(data,Date.now())){win="24h";lastJsonRaw=null;setTab("24h");return load();}
     scrollX=wrap.scrollLeft;scrollY=wrap.scrollTop;
     render(data);
     wrap.scrollLeft=scrollX;wrap.scrollTop=scrollY;

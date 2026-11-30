@@ -153,6 +153,8 @@ export interface FlowLayout {
 const GUTTER = 210;
 /** Gap between the gutter and the first worker node on the axis. */
 const PAD = 10;
+/** Session label boxes start here so they end exactly at the gutter edge. */
+const SESS_X = 4;
 /** Floor width for a node with no measurable duration (live runs, zero-length). */
 const MIN_W = 48;
 /** A worker run of at least this many minutes gets at least MIN_TARGET_W px of width. */
@@ -233,7 +235,7 @@ export function layoutFlow(graph: FlowGraph): FlowLayout {
     const sess = members.find((n) => n.kind === "session");
     if (sess) {
       // the session label fills the gutter (name + short id), truncated to fit
-      laid.push({ ...sess, x: GUTTER, y: sessRow * ROW_H + 40, w: GUTTER - PAD, lane: laneId, row: sessRow, spanEnd: sess.startedAt });
+      laid.push({ ...sess, x: SESS_X, y: sessRow * ROW_H + 40, w: GUTTER - SESS_X, lane: laneId, row: sessRow, spanEnd: sess.startedAt });
       sessRow++;
     }
   }
