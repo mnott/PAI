@@ -331,6 +331,9 @@ function render(data){
     var x=n.x||GUTTER,y=n.y||0,w=n.w||MIN_W;
     var inner=Math.max(8,w-12); // text starts 10 px in, keeps ≥2 px of right margin
     var foldId=collapsed?n.id:(n.kind==="session"?n.id:"");
+    // a collapsed chain toggles under its canonical key chain:<head> — the same key
+    // layoutFlow checks, so a click actually opens the chain
+    if(collapsed&&n.chainLen){var p=String(n.id).split(":");if(p.length>1)foldId="chain:"+p[p.length-1];}
     var openAttr=(foldId&&!collapsed&&n.id.slice(-7)==="/gutter"&&!foldedTopics[String(n.id).slice(0,-7)])?' data-open="1"':"";
     var fullText,title2;
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);fullText=(n.label||"")+"\n"+parts.join(" · ");}

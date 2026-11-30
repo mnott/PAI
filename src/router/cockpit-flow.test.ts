@@ -351,6 +351,21 @@ describe("layoutFlow", () => {
     expect(closedAll.nodes.filter((n) => n.kind === "worker")).toHaveLength(0);
   });
 
+  it("open=all opens every chain: 3-member chain renders 3 nodes, 0 collapsed; all folded renders 1 collapsed node", () => {
+    const g = buildFlowGraph([mk("A"), mk("B", { resumedFrom: "A" }), mk("C", { resumedFrom: "B" })], NOW);
+    const openAll = layoutFlow(g, { allOpen: true });
+    const chainNodes = openAll.nodes.filter((n) => n.kind === "worker");
+    expect(chainNodes).toHaveLength(3);
+    expect(chainNodes.filter((n) => n.collapsed)).toHaveLength(0);
+    expect(chainNodes.map((n) => n.id).sort()).toEqual(["none/chain:A", "none/chain:B", "none/chain:C"]);
+    // topic open but the chain folded: exactly one collapsed node spanning the chain
+    const chainFolded = layoutFlow(g, { allOpen: true, closed: new Set(["chain:A"]) });
+    const workers = chainFolded.nodes.filter((n) => n.kind === "worker");
+    expect(workers).toHaveLength(1);
+    expect(workers[0]!.collapsed).toBe(true);
+    expect(workers[0]!.chainLen).toBe(3);
+  });
+
   it("a running lane stays open by default; an explicit closed list folds it anyway", () => {
     const g = buildFlowGraph([
       mk("live1", { state: "running", started: "2026-11-29 10:00:00", session: { id: "sA", name: "Alpha" } }),
