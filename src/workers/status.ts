@@ -227,6 +227,8 @@ export interface WorkerStatus {
   noEscalate?: boolean;
   /** --code-graph on|off: this run's explicit code-graph brief-line decision (overrides PAI_BRIEF_CODE_GRAPH and the local/cloud default); a resume of such a run keeps it. */
   codeGraph?: "on" | "off";
+  /** --sandbox: this run forces the Seatbelt write sandbox (PAI_WORKER_SANDBOX=1). Stored so every continuation of its chain (fall-through, escalation, reroute, handoff) inherits it — a cloud fall-through of a sandboxed local run must stay sandboxed (2026-11-30: 20261130-004554-60831 ran unsandboxed). */
+  sandbox?: boolean;
   /** Set by the supervision tick while the session's escalation switch holds back a stalled run ("stalled 12m, escalation off for this session"). */
   escalationHeld?: string;
   /** Copy of the task text (<id>.prompt), kept so the run can be started again elsewhere (reroute.ts). */

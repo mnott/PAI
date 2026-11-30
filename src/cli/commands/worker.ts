@@ -554,6 +554,9 @@ const resumeCommand: CommandDef = {
         // under --approved-by is recorded cloudApproved, and its resume passes
         // the window without a second approval
         ...(old.cloudApproved ? { cloudApproved: true } : {}),
+        // the sandbox decision follows the job too: a resumed run of a --sandbox
+        // worker stays sandboxed (its continuation must not escape the write jail)
+        ...(old.sandbox ? { sandboxFlag: true } : {}),
         ...(plan.cwd ? { cwd: plan.cwd } : {}),
         onWorkerStart: (wid) => {
           newId = wid;

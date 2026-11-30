@@ -127,6 +127,55 @@ describe("start failures are visible (2026-11-26 detached starts)", () => {
     expect(h.uid).toBe("MINE");
   });
 
+  // 2026-11-30: inside the Seatbelt sandbox /bin/ps is denied (EPERM), the tty lookup yields no host, and the
+  // pane open threw "ITERM_SESSION_ID names X, which is not a live iTerm2 session". A denied listing is not a
+  // gone session: the env id is trusted, and if no pane opens the run goes paneless instead of failing.
+  describe("pane from a sandboxed run (process listing denied)", () => {
+    const UID = "11111111-2222-3333-4444-555555555555";
+    const env = { ITERM_SESSION_ID: `w0t0p0:${UID}` } as NodeJS.ProcessEnv;
+    const cfg = {} as never;
+    const ops = {} as never;
+
+    it("listing denied: ITERM_SESSION_ID is the host the pane splits in", async () => {
+      const { openVerifiedPane } = await import("./pane.js");
+      const seen: string[] = [];
+      const out = await openVerifiedPane("/l", cfg, "w1", "", env, ops, {
+        listingDenied: () => true,
+        hostSelected: async () => true,
+        split: (async (_l: string, _c: unknown, _w: string, term: string) => { seen.push(term); return { session: "S1", message: "pane opened" }; }) as never,
+        verify: (async () => "visible") as never,
+      });
+      expect(seen).toEqual([`w0t0p0:${UID}`]);
+      expect(out).toContain("S1");
+    });
+
+    it("listing NOT denied and no host: still refused (a gone session is not trusted)", async () => {
+      const { openVerifiedPane } = await import("./pane.js");
+      await expect(openVerifiedPane("/l", cfg, "w1", "", env, ops, { listingDenied: () => false })).rejects.toThrow(/not a live iTerm2 session/);
+    });
+
+    it("listing denied and the env session cannot open a pane: launchPane resolves null (paneless, one line, no throw)", async () => {
+      const { mkdtempSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const { launchPane } = await import("./pane-launch.js");
+      const dir = mkdtempSync(join(tmpdir(), "panedenied-"));
+      const lines: string[] = [];
+      const w = process.stderr.write.bind(process.stderr);
+      process.stderr.write = ((s: string) => { lines.push(String(s)); return true; }) as never;
+      try {
+        const p = await launchPane({
+          logDir: dir, config: cfg, id: "w2", kind: "pane", term: "", env, ops,
+          seam: { listingDenied: () => true, hostSelected: async () => true, split: (async () => { throw new Error("iTerm session not found"); }) as never },
+        });
+        expect(p).toBeNull();
+      } finally {
+        process.stderr.write = w as never;
+      }
+      expect(lines.filter((l) => l.includes("running without a pane"))).toHaveLength(1);
+    });
+  });
+
   it("recordStartFailure keeps the error in status and <id>.log; supervision quotes it", async () => {
     const { mkdtempSync, readFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");

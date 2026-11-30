@@ -496,6 +496,8 @@ export function rerunFromEnv(run: RunOptions, logDir: string, env: NodeJS.Proces
   run._route = { policy: "auto", reason: `rerouted (${why})`, local: false };
   run._fallThroughOf = of;
   run._priorIds = [of];
+  // the sandbox decision follows the job: a reroute/restart of a --sandbox worker stays sandboxed (2026-11-30 incident: a continuation ran unsandboxed)
+  if (old?.sandbox) run.sandboxFlag = true;
   run._restartOf = of; // a daemon-side start has no terminal of its own: the pane anchors to the old run's
   if (old?.term) run._hostTerm = old.term;
   run.onWorkerStart = (id2) => {
