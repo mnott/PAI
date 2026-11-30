@@ -68,6 +68,11 @@ struct SettingsView: View {
     }
 }
 
+/// Reload the visible web panes at their current URLs (hash preserved). Wired to
+/// the View menu's "Reload" command (Cmd+R) and to the build-id poll.
+@MainActor
+func reloadWebPanes() { WebPaneCache.shared.reloadLiveViews() }
+
 /// Drives refresh cadence (1 s while the popover or the main window is open,
 /// 15 s while neither is) and the menu bar title.
 @MainActor
@@ -78,10 +83,23 @@ final class Poller: ObservableObject {
     /// Main window open (drives fast polling too).
     @Published var mainWindowOpen = false
     private var started = false
+    /// Watches the router's page build id so a new cockpit/flow build reaches an
+    /// open app without restarting it. Polled only while a window is visible.
+    private let buildWatcher = BuildWatcher()
 
     func start() {
         guard !started else { return }
         started = true
+        Task { @MainActor in
+            // Build-id poll: cheap (one GET of /cockpit), only while the popover or
+            // main window is visible; reloads live views when the served build changes.
+            while true {
+                if buildWatcher.pollDue(visible: visible || mainWindowOpen) {
+                    if await buildWatcher.refresh(base: EndpointManager.shared.baseURL) { reloadWebPanes() }
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+        }
         Task { @MainActor in
             while true {
                 await EndpointManager.shared.ensure(failing: Store.shared.error != nil)
@@ -150,6 +168,11 @@ struct PAIApp: App {
             Text(poller.title).task { poller.start(); DictationController.shared.start(); MainWindowController.onVisibilityChange = { [poller] open in poller.mainWindowOpen = open } }
         }
         .menuBarExtraStyle(.window)
+    }
+    .commands {
+        CommandGroup(after: .view) {
+            Button("Reload") { reloadWebPanes() }.keyboardShortcut("r")
+        }
     }
 }
 

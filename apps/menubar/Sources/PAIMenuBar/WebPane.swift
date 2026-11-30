@@ -74,6 +74,17 @@ final class WebPaneCache {
         for (path, w) in views { w.load(URLRequest(url: cockpitURL(base: base, path: path, token: readCockpitToken()))) }
     }
 
+    /// Reload every live view at its *current* URL, hash included. Used by Cmd+R
+    /// and by the build-id poll: the flow page keeps scroll/fold state in the
+    /// URL hash, so reloading the exact current URL preserves it (a fresh
+    /// base-relative load would drop the fragment).
+    func reloadLiveViews() {
+        for (_, w) in views {
+            guard let url = w.url else { continue }
+            w.load(URLRequest(url: url))
+        }
+    }
+
     private func touch(_ path: String) {
         order.removeAll { $0 == path }
         order.append(path)
