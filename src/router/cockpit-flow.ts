@@ -23,10 +23,16 @@ export interface FlowNode {
   startedAt: number;
   /** epoch ms the run ended (Date.parse of `updated` on a terminal state); absent while live. */
   endedAt?: number;
+  /** Machine the run executes on; absent for local runs (same machine as the router). */
+  host?: string;
+  /** Session-registry markers drawn even when the session launched no worker in the window. */
+  markers?: { kind: "start" | "end" | "order" | "idle"; at: number }[];
   /** The launching session resolved through AIBroker. */
   local?: boolean;
   /** Handed off to a cloud worker mid-run (handoffNote/handoffMin). */
   cloud?: boolean;
+  /** This run fell through from another run (retry after a failure). */
+  fallThroughOf?: string;
   /** `pai worker merge` landed this run's branch. */
   merged?: boolean;
   /** The launching session's id (raw, no `session:` prefix), for lane grouping. */
@@ -56,14 +62,30 @@ function parseMs(s: string | undefined): number {
 
 const TERMINAL = new Set(["done", "failed", "review", "killed", "lost", "deepfrozen", "asking"]);
 
+/** A session from the live/recent registry, even when it launched no worker in the window. */
+export interface FlowSessionEntry {
+  id: string;
+  name?: string;
+  /** explicit machine; absent = local */
+  host?: string;
+  startedAt?: number;
+  endedAt?: number;
+  /** Todoist task-bus orders received (count and last time). */
+  orders?: { count: number; at: number };
+  /** registry state: "live" | "idle" | "ended" */
+  state?: string;
+}
+
 /**
- * Build the flow graph from worker statuses. Sessions are deduped by id; a
- * session node is created even when only a worker references it (stub). Edges
- * to unknown workers are skipped — except session edges, which get a stub.
+ * Build the flow graph from worker statuses plus the session registry. Sessions
+ * are deduped by id; a session node is created even when only a worker references
+ * it (stub) AND for every live/recent registry entry that launched no worker —
+ * those lanes carry start/end/order/idle markers instead of workers. Edges to
+ * unknown workers are skipped — except session edges, which get a stub.
  * A merged run is NOT duplicated: the worker itself carries `merged` and the
  * merge edge points at the time-axis marker rendered by the page.
  */
-export function buildFlowGraph(statuses: WorkerStatus[], now: number): FlowGraph {
+export function buildFlowGraph(statuses: WorkerStatus[], now: number, sessions: FlowSessionEntry[] = []): FlowGraph {
   const nodes = new Map<string, FlowNode>();
 
   for (const s of statuses) {
@@ -79,6 +101,7 @@ export function buildFlowGraph(statuses: WorkerStatus[], now: number): FlowGraph
       ...(s.provider ? { provider: s.provider } : {}),
       ...(s.className ? { tier: s.className } : {}),
       ...(terminal ? { endedAt: parseMs(s.updated) || now } : {}),
+      ...(typeof (s as { host?: unknown }).host === "string" ? { host: String((s as { host?: unknown }).host) } : {}), // remote workers record their machine; local runs have none
       ...(s.session?.id ? { local: true, sessionId: s.session.id } : {}),
       ...(s.handoffNote || s.handoffMin ? { cloud: true } : {}),
       ...(s.merged ? { merged: true } : {}),
@@ -92,6 +115,37 @@ export function buildFlowGraph(statuses: WorkerStatus[], now: number): FlowGraph
         nodes.set(sid, { id: sid, kind: "session", label: s.session.name || s.session.id, state: "live", startedAt: parseMs(s.started) });
       }
     }
+  }
+
+  // session registry: live/recent sessions with no workers still get a lane and markers
+  for (const e of sessions) {
+    if (!e.id) continue;
+    const sid = `session:${e.id}`;
+    const existing = nodes.get(sid);
+    if (existing) {
+      // a worker already named the session: add registry markers, keep the label
+      const mk = (kind: "start" | "end" | "order" | "idle", at?: number): void => {
+        if (!at) return;
+        existing.markers ??= [];
+        if (!existing.markers.some((m) => m.kind === kind && m.at === at)) existing.markers.push({ kind, at });
+      };
+      mk("start", e.startedAt);
+      mk("end", e.endedAt);
+      mk("idle", e.state === "idle" ? now : undefined);
+      if (e.orders?.at) mk("order", e.orders.at);
+      if (e.host && !existing.host) existing.host = e.host;
+      continue;
+    }
+    const markers: { kind: "start" | "end" | "order" | "idle"; at: number }[] = [];
+    if (e.startedAt) markers.push({ kind: "start", at: e.startedAt });
+    if (e.endedAt) markers.push({ kind: "end", at: e.endedAt });
+    if (e.orders?.at) markers.push({ kind: "order", at: e.orders.at });
+    if (e.state === "idle") markers.push({ kind: "idle", at: now });
+    nodes.set(sid, {
+      id: sid, kind: "session", label: e.name || e.id, state: e.state ?? "live",
+      startedAt: e.startedAt ?? 0, ...(e.endedAt ? { endedAt: e.endedAt } : {}),
+      ...(e.host ? { host: e.host } : {}), markers,
+    });
   }
 
   const edges: FlowEdge[] = [];
@@ -136,6 +190,8 @@ export interface FlowLayoutNode extends FlowNode {
   spanEnd: number;
   /** Topic display name (project name without id suffix). */
   topic?: string;
+  /** Machine the run executes on; absent for local runs. */
+  host?: string;
   /** Session ids folded into this topic lane (secondary gutter label). */
   sessions?: string[];
   /** Collapsed summary bar / collapsed chain node. */
@@ -146,10 +202,100 @@ export interface FlowLayoutNode extends FlowNode {
   counts?: Record<string, number>;
   /** ids a collapsed bar or chain hides (click target for unfold). */
   memberIds?: string[];
+  /** the query matched this node's own text (highlighted by the page) */
+  match?: boolean;
+  /** a hidden member of this collapsed node matches the query → the page dims it */
+  hasMatchInside?: boolean;
+  /** Session-registry marker drawn on the axis ("start" | "end" | "order" | "idle"). */
+  markerKind?: "start" | "end" | "order" | "idle";
   /** Chain members folded into this node (collapsed chain). */
   chainLen?: number;
   /** Direct L2 children folded into this node (collapsed chain). */
   l2Count?: number;
+}
+
+/** A search/filter state shared by layout, render and the URL hash. */
+export interface FlowFilterState {
+  /** free text matched against worker id, label/task, topic, model/provider, host (case-insensitive substring) */
+  query: string;
+  /** state chips: a worker matches when its state is in the set (empty = all) */
+  states: Set<string>;
+  /** route chips: "local" | "cloud" | "fallthrough" (empty = all) */
+  routes: Set<string>;
+  /** class chips (implement / orchestrate / findings …; empty = all) */
+  classes: Set<string>;
+  /** topic lane ids to keep (empty = all) */
+  topics: Set<string>;
+  /** host names to keep (empty = all); "local" matches a worker with no host */
+  hosts: Set<string>;
+}
+
+export function emptyFilterState(): FlowFilterState {
+  return { query: "", states: new Set(), routes: new Set(), classes: new Set(), topics: new Set(), hosts: new Set() };
+}
+
+/** A node's searchable text: id, label/task, topic, model/provider, host. */
+export function searchText(n: FlowNode): string {
+  return [n.id, n.label ?? "", n.model ?? "", n.provider ?? "", n.host ?? ""].join(" ").toLowerCase();
+}
+
+/** Whether a node matches the active filters; a collapsed bar/chain matches when any member does. */
+export function nodeMatches(n: FlowNode, f: FlowFilterState, topicLabel?: string): boolean {
+  if (f.query) {
+    const hay = searchText(n) + " " + (topicLabel ?? "").toLowerCase();
+    if (!hay.includes(f.query.toLowerCase())) return false;
+  }
+  if (n.kind === "session") {
+    // a gutter box/bar is judged by its members; a bare session node by itself
+    if (f.hosts.size && !(!n.host || f.hosts.has(n.host))) return false;
+    return true;
+  }
+  if (f.states.size && !f.states.has(n.state)) return false;
+  if (f.classes.size && !(n.tier && f.classes.has(n.tier))) return false;
+  if (f.hosts.size && !(n.host ? f.hosts.has(n.host) : f.hosts.has("local"))) return false;
+  if (f.routes.size) {
+    const route = n.fallThroughOf ? "fallthrough" : n.cloud ? "cloud" : "local";
+    if (!f.routes.has(route)) return false;
+  }
+  return true;
+}
+
+/** Hash encoding of the whole view state: fold + query + filters, so a link or reload keeps them. */
+export function encodeViewHash(openIds: string[], f: FlowFilterState): string {
+  const parts = [`open=${encodeURIComponent(openIds.join(",")) || "none"}`];
+  if (f.query) parts.push(`q=${encodeURIComponent(f.query)}`);
+  for (const [key, set] of [["st", f.states], ["rt", f.routes], ["cl", f.classes], ["tp", f.topics], ["hs", f.hosts]] as const) {
+    if (set.size) parts.push(`${key}=${encodeURIComponent([...set].join(","))}`);
+  }
+  return `#${parts.join("&")}`;
+}
+
+/** Parse a view hash back to fold ids + filter state (unknown keys ignored). */
+export function decodeViewHash(hash: string): { openIds: string[]; filters: FlowFilterState } {
+  const f = emptyFilterState();
+  let openIds: string[] = [];
+  const raw = hash.replace(/^#/, "");
+  if (!raw) return { openIds, filters: f };
+  for (const part of raw.split("&")) {
+    const [key, val] = part.split("=");
+    if (!key || val === undefined) continue;
+    const decoded = decodeURIComponent(val);
+    switch (key) {
+      case "open": openIds = decoded === "none" ? [] : decoded.split(",").filter(Boolean); break;
+      case "q": f.query = decoded; break;
+      case "st": f.states = new Set(decoded.split(",").filter(Boolean)); break;
+      case "rt": f.routes = new Set(decoded.split(",").filter(Boolean)); break;
+      case "cl": f.classes = new Set(decoded.split(",").filter(Boolean)); break;
+      case "tp": f.topics = new Set(decoded.split(",").filter(Boolean)); break;
+      case "hs": f.hosts = new Set(decoded.split(",").filter(Boolean)); break;
+    }
+  }
+  return { openIds, filters: f };
+}
+
+/** ids a collapsed bar/chain hides (members); empty for anything else. */
+export function hiddenMemberIds(n: FlowLayoutNode): string[] {
+  return n.memberIds ?? [];
 }
 
 export interface FlowLayout {
@@ -236,10 +382,36 @@ function isActive(n: FlowNode): boolean {
  * continuation chain / L2 children collapse into one node unless unfolded.
  * Rows are re-packed on every toggle so nothing overlaps. No dependencies.
  */
-export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?: Set<string> } = {}): FlowLayout {
+export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?: Set<string>; filters?: FlowFilterState } = {}): FlowLayout {
   const pxPerMs = opts.pxPerMs ?? DEFAULT_PX_PER_MS;
   // explicit toggles win; otherwise a topic/chain is open when it holds a running run
   const toggled = opts.unfolded ?? new Set<string>();
+  const filters = opts.filters ?? emptyFilterState();
+
+  // topics: one lane per project display name; workers without a session share "none"
+  const sessionTopics = new Map<string, string>();
+  for (const n of graph.nodes) if (n.kind === "session") sessionTopics.set(n.id.slice("session:".length), topicName(n.label, n.id.slice("session:".length)));
+
+  // search: a query auto-unfolds every lane that contains a match; filters hide nodes
+  const matching = new Set<string>();
+  for (const n of graph.nodes) {
+    const topicLabel = n.kind === "worker" && n.sessionId ? sessionTopics.get(n.sessionId) : undefined;
+    if (nodeMatches(n, filters, topicLabel)) matching.add(n.id);
+  }
+  const queryActive = !!filters.query;
+  const filterActive = !!(filters.states.size || filters.routes.size || filters.classes.size || filters.topics.size || filters.hosts.size);
+
+  // a lane auto-unfolds when the query hits one of its members (folded bars hide them)
+  const searchOpen = new Set<string>();
+  if (queryActive) {
+    for (const n of graph.nodes) {
+      if (!matching.has(n.id)) continue;
+      const lane = topicOf(n, sessionTopics);
+      searchOpen.add(lane);
+      // chains inside an unfolded lane also need to open so the match is visible
+      if (n.kind === "worker") searchOpen.add(`chain:${n.id}`);
+    }
+  }
 
   let t0 = Infinity;
   for (const n of graph.nodes) if (n.startedAt < t0) t0 = n.startedAt;
@@ -321,8 +493,11 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
     const workers = members.filter((n) => n.kind === "worker");
     const sessions = members.filter((n) => n.kind === "session").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
 
-    // the topic is collapsed unless explicitly unfolded; anything running stays open
-    const topicOpen = toggled.has(laneId) || autoOpenTopic.get(laneId) === true;
+    // topic filter chips hide whole lanes
+    if (filters.topics.size && !filters.topics.has(laneId)) continue;
+    // the topic is collapsed unless explicitly unfolded; anything running stays open;
+    // a search query auto-unfolds every lane that contains a match
+    const topicOpen = toggled.has(laneId) || autoOpenTopic.get(laneId) === true || searchOpen.has(laneId);
 
     if (!topicOpen) {
       // ONE row: summary bar spanning the topic's active time, counts per state
@@ -339,11 +514,13 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
         id: `${laneId}/bar`, kind: "session", label, state: "live", startedAt: sMin === Infinity ? t0 : sMin,
         x: GUTTER + PAD, y: cursor * ROW_H + 40, w: Math.max(MIN_W, (sMax - sMin) * pxPerMs), lane: laneId, row: cursor,
         spanEnd: sMax === -Infinity ? t0 : sMax, collapsed: true, count: workers.length, counts, memberIds: workers.map((w) => w.id), topic: label,
+        hasMatchInside: queryActive && workers.some((w) => matching.has(w.id)),
       });
       // the gutter box is the click target for unfolding the topic
       laid.push({
         id: `${laneId}/gutter`, kind: "session", label, state: "live", startedAt: sMin === Infinity ? t0 : sMin,
         x: SESS_X, y: cursor * ROW_H + 40, w: GUTTER - SESS_X, lane: laneId, row: cursor, spanEnd: sMin === Infinity ? t0 : sMin, topic: label, sessions: sessions.map((s) => s.id.slice("session:".length)),
+        hasMatchInside: queryActive && workers.some((w) => matching.has(w.id)),
       });
       cursor += 1;
       continue;
@@ -354,9 +531,12 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
     let localRows = 0;
     const placed: FlowLayoutNode[] = [];
     for (const w of workers.sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1))) {
+      // filter chips hide non-matching workers and the rows re-pack around them
+      if (filterActive && !matching.has(w.id)) continue;
       const group = groupOf.get(w.id);
       // a chain folds unless its head (or the group id) is unfolded; running chains stay open
-      const chainOpen = !group || group.length === 1 || toggled.has(group[0]!) || toggled.has(`${laneId}/chain:${group[0]}`) || autoOpenChain.get(group[0]!) === true;
+      // a search match inside a chain also opens it (searchOpen carries every member id)
+      const chainOpen = !group || group.length === 1 || toggled.has(group[0]!) || toggled.has(`${laneId}/chain:${group[0]}`) || autoOpenChain.get(group[0]!) === true || searchOpen.has(w.id);
       if (!chainOpen) {
         // skip: this worker is rendered as part of its collapsed chain head below
         continue;
@@ -378,6 +558,10 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
       occupied[r].push({ start, end });
       localRows = Math.max(localRows, r + 1);
       const head = graph.nodes.find((x) => x.id === w.id)!;
+      // a collapsed chain keeps hidden members that match the query (so it can unfold to them)
+      if (group && group.length > 1 && queryActive) {
+        for (const m of group) if (!ids.includes(m)) ids.push(m);
+      }
       // final state: the member that ended last (chronological), not insertion order
       let finalNode = head, finalEnd = spanOf(head).end;
       if (group && group.length > 1) {
@@ -388,12 +572,26 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
         }
       }
       placed.push({
-        ...head, id: `${laneId}/chain:${w.id}`, state: finalNode.state, startedAt: start,
+        ...head, match: queryActive && matching.has(w.id), id: `${laneId}/chain:${w.id}`, state: finalNode.state, startedAt: start,
         x: GUTTER + PAD + Math.max(0, start - t0) * pxPerMs, y: (cursor + 1 + r) * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs),
         lane: laneId, row: cursor + 1 + r, spanEnd: end, topic: laneId.slice("topic:".length),
         collapsed: !!group && group.length > 1, chainLen: group?.length, memberIds: ids,
         l2Count: children.get(w.id)?.filter((c) => !group?.includes(c)).length || undefined,
       });
+    }
+
+    // session-registry markers: start/end/order/idle ticks drawn even with no workers
+    for (const s of sessions) {
+      if (!s.markers?.length) continue;
+      const label = laneId === "none" ? "(no session)" : laneId.slice("topic:".length);
+      let r = localRows; // markers ride the last row of the band, never collide with workers
+      for (const m of s.markers) {
+        placed.push({
+          id: `${laneId}/mark:${m.kind}:${m.at}`, kind: "session", label: `${m.kind} · ${label}`, state: "live", startedAt: m.at,
+          x: GUTTER + PAD + Math.max(0, m.at - t0) * pxPerMs, y: (cursor + 1 + r) * ROW_H + 40, w: MIN_W, lane: laneId, row: cursor + 1 + r,
+          spanEnd: m.at, topic: label, markerKind: m.kind,
+        });
+      }
     }
 
     // the topic's gutter box fills its whole band so it stays aligned with its rows
@@ -403,6 +601,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; unfolded?
       id: `${laneId}/gutter`, kind: "session", label, state: "live", startedAt: sessions[0]?.startedAt ?? t0,
       x: SESS_X, y: cursor * ROW_H + 40, w: GUTTER - SESS_X, lane: laneId, row: cursor, spanEnd: sessions[0]?.startedAt ?? t0, topic: label,
       sessions: sessions.map((s) => s.id.slice("session:".length)),
+      hasMatchInside: queryActive && workers.some((w) => matching.has(w.id)),
     });
     laid.push(...placed);
     cursor += bandRows;
