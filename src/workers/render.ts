@@ -34,6 +34,7 @@ import { readSchedFile, instanceLabel } from "../router/scheduler.js";
 import { servedMismatch, servedModelOf } from "./served-model.js";
 import { runtimeLabelForUrl } from "./served-instances.js";
 import { readRuntimeCommands } from "./model-runtimes.js";
+import { instanceNumber } from "./local-instances.js";
 
 export type ColorEnabled = boolean;
 
@@ -789,7 +790,8 @@ export function providerTag(
   // a LOCAL serving instance is authoritative once known: "signal-2 #2 EXL3" (short label only — no model id)
   if (runtimes && s.lastInstance?.url) {
     const rt = runtimeLabelForUrl(s.lastInstance.url, runtimes);
-    if (rt) return `[${instanceNumber(s.lastInstance.engine, providerUrls)} ${rt}]`;
+    const n = instanceNumber(s.lastInstance.engine);
+    return `[${s.provider} #${n} ${rt}]`;
   }
   const name = instance ?? s.provider;
   const base = !model || (dflt && shortModel(dflt) === model) ? `[${name}]` : `[${name}/${model}]`;
