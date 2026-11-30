@@ -585,6 +585,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai worker run` | Run one task on a worker (another provider or model) |
 | `pai worker sandbox-check` | Smoke-check the worker write sandbox exactly as an L2 runs it |
 | `pai worker say` | Send a message to a running or queued worker |
+| `pai worker stats` | Per-instance serving stats for the local A/B engines |
 | `pai worker status-line` | One-line worker summary for a status bar |
 | `pai worker test-run` | Run a test command; when it goes silent, say where it is stuck |
 | `pai worker thaw` | Continue one frozen worker |

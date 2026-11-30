@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { createServedModelCache, parseServedModel } from "./served-cache.js";
+import { __resetServed, __seedServed, instanceLabels, persistServed, servedFile, servedModelOfInstance } from "./served-instances.js";
+import type { LocalInstance } from "./local-instances.js";
+
+const inst = (id: string, provider: string, url: string): LocalInstance => ({
+  id, model: provider, provider, url, origin: "managed", port: 8044, state: "ready", startedAt: 0, log: "",
+});
 
 describe("parseServedModel", () => {
   it("takes the first listed id", () => {
@@ -52,5 +61,41 @@ describe("createServedModelCache", () => {
   it("an unprobed url reads null", () => {
     const cache = createServedModelCache({ fetch: async () => "x" });
     expect(cache.get("http://never:3")).toBeNull();
+  });
+});
+
+describe("persisted served map (cross-process)", () => {
+  let dir: string;
+  afterEach(() => {
+    __resetServed();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = "";
+  });
+
+  const instances = [inst("signal-2#1", "signal-2", "http://127.0.0.1:8044"), inst("signal-2#2", "signal-2", "http://127.0.0.1:8049")];
+
+  it("a fresh process reads the label back from the file the router wrote", async () => {
+    dir = mkdtempSync(join(tmpdir(), "served-"));
+    // router process: seeded cache knows what each instance serves; it persists that map
+    __seedServed({ "http://127.0.0.1:8044": "signal-2-flash-next-gyro-s", "http://127.0.0.1:8049": "signal-2-flash-next" });
+    persistServed(dir, instances);
+    const file = JSON.parse(readFileSync(servedFile(dir), "utf8")) as Record<string, { servedModel: string; at: number }>;
+    expect(Object.keys(file).length).toBeGreaterThan(0);
+
+    // second process: module state is fresh — without the file it would see nothing
+    __resetServed();
+    expect(servedModelOfInstance(instances[0])).toBeNull();
+    expect(instanceLabels(instances)).toEqual({});
+    // with the logDir it falls back to the persisted file
+    expect(servedModelOfInstance(instances[0], dir)).not.toBeNull();
+    const labels = instanceLabels(instances, dir);
+    expect(labels["signal-2"]).toMatch(/Signal 2/);
+  });
+
+  it("an entry older than 10 min is ignored", () => {
+    dir = mkdtempSync(join(tmpdir(), "served-stale-"));
+    const stale = { "http://127.0.0.1:8044": { servedModel: "signal-2-flash-next-gyro-s", at: Date.now() - 11 * 60_000 } };
+    writeFileSync(servedFile(dir), JSON.stringify(stale));
+    expect(servedModelOfInstance(instances[0], dir)).toBeNull();
   });
 });

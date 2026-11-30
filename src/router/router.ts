@@ -72,13 +72,13 @@ import { tierProviderNames, withTierProviders } from "../workers/local-provider.
 import { isLoopbackUrl, isLoopbackHostname } from "../utils/loopback.js";
 import type { EndpointHealth } from "../workers/endpoint-health.js";
 import { endpointRegistry, instanceEngineKey, instanceNumber, pickInstance, readInstances, rememberEngine, stickyEngine, type LocalInstance } from "../workers/local-instances.js";
-import { refreshServed, servedModelOfInstance } from "../workers/served-instances.js";
+import { persistServed, refreshServed, servedModelOfInstance } from "../workers/served-instances.js";
 import type { LocalConfig } from "../workers/local-tiers.js";
 import { resolveSelector } from "../workers/route-table.js";
 import { refuseUnlessLoopback, isTailnetOrLocalName } from "../utils/loopback-guard.js";
 import { hostAllowed, originAllowed, isCockpitPath } from "./cockpit-auth.js";
 import { captureRunId, defaultLoopCaptureRing, LOOP_CAPTURE_FLUSH_PATH, routerCaptureLogDir, routerFlushLoopCapture, routerFlushRunNow, routerRecordTurn } from "./router-loop-capture.js";
-import { loadStatus, saveStatus, type WorkerStatus } from "../workers/status.js";
+import { recordInstanceTurn } from "../workers/instance-stats.js";
 import { LOOP_CAPTURE_MAX_BYTES, type LoopCaptureRing } from "../workers/proxy/loop-capture.js";
 
 /** The router's port (router.port in config.yaml). */
@@ -885,6 +885,7 @@ export function routerHandler(
         const registry = endpointRegistry(instancesOf(), providers, launched());
         if (health) void Promise.all([health.refresh(registry), health.refreshManaged(registry)]);
         refreshServed(registry); // learn what each instance actually serves (GET /v1/models, 60s cache)
+        persistServed(workersLogDir(readWorkersCached()), registry); // hand the answer to other processes (ps reads it back)
         const live = resolveSelector(target.name, registry).filter(healthy);
         if (target.provider.instances) siblings = live;
         const picked = pickInstance(prov, live, (k) => held.get(k) ?? 0, {
@@ -1571,6 +1572,13 @@ export function routerHandler(
           }
           const stickKey = alts.length ? sess : "";
           const worker = headerValue(req.headers["x-pai-worker"], 80) || `conn:${sessionId?.slice(0, 8) ?? req.socket.remotePort ?? "?"}`;
+          // attribute this turn once to the instance that ends up serving it (once per turn: a yield re-queues but does not recount)
+          let attributed = false;
+          const attributeTurn = (): void => {
+            if (attributed) return;
+            attributed = true;
+            recordInstanceTurn(workersLogDir(readWorkersCached()), worker, { engine, url: up.url.origin, servedModel: servedModelOfInstance({ url: up.url.origin }) });
+          };
           const hint = ["high", "normal", "low"].find((l) => l === headerValue(req.headers["x-pai-priority"], 10)) as "high" | "normal" | "low" | undefined;
           const streaming = safeBody(up.body)?.stream === true;
           let gone = false;
@@ -1619,6 +1627,7 @@ export function routerHandler(
                     }
                   }
                   engine = ticket.engine;
+                  attributeTurn(); // the instance the scheduler finally handed us
                   if (alts.length) sharedParker().noteEngine(engine, up.url.origin);
                   if (alts.length) rememberEngine(prov, stickKey, engine);
                   touchHold = () => ticket.touch();

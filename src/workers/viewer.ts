@@ -178,7 +178,7 @@ export function psOutput(
     /* an extra line: never fail ps over it */
   }
   try {
-    const lm = [localIdleLine(readLocalIdle(logDir)), schedLine(readSchedFile(logDir), undefined, instanceLabels(readLiveInstances(logDir)))].filter(Boolean).join(" · ");
+    const lm = [localIdleLine(readLocalIdle(logDir)), schedLine(readSchedFile(logDir), undefined, instanceLabels(readLiveInstances(logDir), logDir))].filter(Boolean).join(" · ");
     if (lm) parts.unshift(lm);
   } catch {
     /* an extra line: never fail ps over it */

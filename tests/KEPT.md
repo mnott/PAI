@@ -116,3 +116,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/operator.test.ts | a | 2026-11-29: live workers 173310/173359 lost their operator socket files while their runners held the inode (say failed 'no operator socket'); pins createOperatorServer never unlinks a socket something answers on, say falls back to the note path for every live worker without a socket, and the runner re-listens when its socket file vanishes |
 | src/router/cockpit-flow.test.ts | a | flow-graph builder: statuses to nodes/edges |
 | src/workers/served-cache.test.ts | a | unit test of the /v1/models parse and per-instance served-model cache (A/B visibility, 2026-11-30) |
+| src/workers/instance-stats.test.ts | a | per-instance served-model attribution across processes: the router's in-process cache left ps label-less (L0 2026-11-30); pins recordInstanceTurn count/lastInstance merge and aggregateInstances majority/tie/median |
