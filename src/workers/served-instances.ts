@@ -8,7 +8,8 @@
  */
 
 import { createServedModelCache, type ServedModelCache } from "./served-cache.js";
-import type { LocalInstance } from "./local-instances.js";
+import { engineLabel } from "./engine-label.js";
+import { instanceEngineKey, type LocalInstance } from "./local-instances.js";
 
 let cache: ServedModelCache | null = null;
 
@@ -25,4 +26,16 @@ export function refreshServed(instances: LocalInstance[]): void {
 /** The cached served model of an instance's url, null when it has never been learned. */
 export function servedModelOfInstance(i: Pick<LocalInstance, "url">): string | null {
   return shared().get(i.url);
+}
+
+/** engine key (`signal-2`, `signal-2#2`) → the display label of the live instance behind it ("Signal 2 · gyro-s"),
+ *  from its served model; engines with no live instance or nothing learned yet are left out. */
+export function instanceLabels(instances: LocalInstance[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const i of instances) {
+    const sm = servedModelOfInstance(i);
+    if (!sm) continue;
+    out[instanceEngineKey(i)] = engineLabel(sm);
+  }
+  return out;
 }

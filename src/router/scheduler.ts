@@ -701,8 +701,9 @@ export function instanceLabel(engine: string, snap: SchedSnapshot | null): strin
 }
 
 /** `ps` / cockpit line: "scheduler: gyro-m running (sess-a) · queued sess-b 2 · counters sess-a 1200, sess-b 300"; "" when idle.
- *  names: session id → display name — a known session reads by name, an unknown one by its first 8 chars, never a raw uuid. */
-export function schedLine(s: SchedSnapshot | null, names?: Record<string, string>): string {
+ *  names: session id → display name — a known session reads by name, an unknown one by its first 8 chars, never a raw uuid.
+ *  labels: engine key → what the instance actually serves ("Signal 2 · gyro-s"), shown per copy: `#1 Signal 2 · gyro-s 0/1`. */
+export function schedLine(s: SchedSnapshot | null, names?: Record<string, string>, labels?: Record<string, string>): string {
   if (!s) return "";
   const label = (sid: string): string => names?.[sid] ?? sid.slice(0, 8);
   // copies of one model (`gyro-m`, `gyro-m#2`) read as one engine: `gyro-m x2`
@@ -714,7 +715,9 @@ export function schedLine(s: SchedSnapshot | null, names?: Record<string, string
     const base = name.replace(/#\d+$/, "");
     if (!active.has(base)) continue;
     groups.set(base, [...(groups.get(base) ?? []), e]);
-    perInstance.set(base, [...(perInstance.get(base) ?? []), `#${/#(\d+)$/.exec(name)?.[1] ?? "1"} ${e.flights?.length ?? (e.inflight ? 1 : 0)}/${e.slots ?? 1}`]);
+    const n = /#(\d+)$/.exec(name)?.[1] ?? "1";
+    const lbl = labels?.[name];
+    perInstance.set(base, [...(perInstance.get(base) ?? []), `#${n}${lbl ? ` ${lbl}` : ""} ${e.flights?.length ?? (e.inflight ? 1 : 0)}/${e.slots ?? 1}`]);
   }
   const parts: string[] = [];
   for (const [base, es] of groups) {
@@ -729,8 +732,10 @@ export function schedLine(s: SchedSnapshot | null, names?: Record<string, string
     }
     const q = Object.entries(queued);
     const c = Object.entries(counters).map(([k, v]) => `${label(k)} ${v} tokens served`);
+    const onlyKey = Object.keys(s.engines).find((k) => k.replace(/#\d+$/, "") === base);
+    const one = es.length === 1 && onlyKey ? labels?.[onlyKey] : undefined;
     parts.push(
-      `${base}${es.length > 1 ? ` x${es.length}` : ""} ${inflight.length ? `in flight ${busy}/${cap} (${inflight.join(", ")})` : "idle"}${es.length > 1 ? ` [${perInstance.get(base)!.join(" · ")}]` : ""}` +
+      `${base}${one ? ` · ${one}` : ""}${es.length > 1 ? ` x${es.length}` : ""} ${inflight.length ? `in flight ${busy}/${cap} (${inflight.join(", ")})` : "idle"}${es.length > 1 ? ` [${perInstance.get(base)!.join(" · ")}]` : ""}` +
         (q.length ? `, queued ${q.map(([k, n]) => `${label(k)} ${n}`).join(" ")}` : "") +
         (c.length ? `, ${c.join(", ")}` : "")
     );
@@ -745,7 +750,7 @@ function compactCount(n: number): string {
 
 /** Cockpit line in plain words: "local engine gyro-m: 1 request in flight, 1 queued; served 10.8k tokens this window".
  *  No session ids in the line; the per-session detail (name if known, else "session <8 chars>") is the title. */
-export function schedPlain(s: SchedSnapshot | null, names?: Record<string, string>): { text: string; title: string } {
+export function schedPlain(s: SchedSnapshot | null, names?: Record<string, string>, labels?: Record<string, string>): { text: string; title: string } {
   if (!s) return { text: "", title: "" };
   const label = (sid: string): string => names?.[sid] ?? `session ${sid.slice(0, 8)}`;
   const lines: string[] = [];
@@ -756,7 +761,7 @@ export function schedPlain(s: SchedSnapshot | null, names?: Record<string, strin
     const queued = q.reduce((a, [, n]) => a + n, 0);
     const served = Object.values(e.counters).reduce((a, v) => a + v, 0);
     lines.push(
-      `local engine ${name}: ${e.inflight ? "1 request in flight" : "idle"}, ${queued} queued` +
+      `local engine ${name}${labels?.[name] ? ` (${labels[name]})` : ""}: ${e.inflight ? "1 request in flight" : "idle"}, ${queued} queued` +
         (served ? `; served ${compactCount(served)} tokens this window` : "")
     );
     if (e.inflight) titles.push(`${name} in flight: ${label(e.inflight.session)}`);
