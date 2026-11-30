@@ -149,8 +149,12 @@ export interface FlowLayout {
   ticks: { ms: number; label: string }[];
 }
 
-/** Left gutter for session labels, and the node/row metrics of the timeline layout. */
+/** Left gutter reserved for session labels; workers start right of it (GUTTER + PAD). */
 const GUTTER = 210;
+/** Gap between the gutter and the first worker node on the axis. */
+const PAD = 10;
+/** Session label boxes start here so they end exactly at the gutter edge. */
+const SESS_X = 4;
 /** Floor width for a node with no measurable duration (live runs, zero-length). */
 const MIN_W = 48;
 /** A worker run of at least this many minutes gets at least MIN_TARGET_W px of width. */
@@ -230,7 +234,8 @@ export function layoutFlow(graph: FlowGraph): FlowLayout {
     laneWorkers.push({ lane: laneId, workers: members.filter((n) => n.kind === "worker").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1)) });
     const sess = members.find((n) => n.kind === "session");
     if (sess) {
-      laid.push({ ...sess, x: GUTTER, y: sessRow * ROW_H + 40, w: MIN_W, lane: laneId, row: sessRow, spanEnd: sess.startedAt });
+      // the session label fills the gutter (name + short id), truncated to fit
+      laid.push({ ...sess, x: SESS_X, y: sessRow * ROW_H + 40, w: GUTTER - SESS_X, lane: laneId, row: sessRow, spanEnd: sess.startedAt });
       sessRow++;
     }
   }
@@ -246,7 +251,7 @@ export function layoutFlow(graph: FlowGraph): FlowLayout {
       occupied[r] ??= [];
       occupied[r].push({ start, end });
       maxWorkerRow = Math.max(maxWorkerRow, r);
-      const x = GUTTER + Math.max(0, start - t0) * pxPerMs;
+      const x = GUTTER + PAD + Math.max(0, start - t0) * pxPerMs;
       laid.push({ ...w, x, y: (sessRow + r) * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs), lane, row: sessRow + r, spanEnd: end });
     }
   }

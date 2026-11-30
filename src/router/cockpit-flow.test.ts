@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { buildFlowGraph, layoutFlow, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
+import { fitText, flowPageHtml } from "./cockpit-flow-page.js";
 import type { WorkerStatus } from "../workers/status.js";
+
+/** Approximate width (px) of one character at the page's 11px system font. */
+const CHAR_W = 6.2;
 
 /** Minimal status with the fields the builder reads. */
 function mk(id: string, over: Partial<WorkerStatus> = {}): WorkerStatus {
@@ -162,7 +166,7 @@ describe("layoutFlow", () => {
     expect(lay.nodes.find((n) => n.id === "b1")!.lane).not.toBe(lay.nodes.find((n) => n.id === "a1")!.lane);
     // the session node heads its lane and sits in the fixed left gutter
     const sess = lay.nodes.find((n) => n.id === "session:sA")!;
-    expect(sess.x).toBe(lay.gutter);
+    expect(sess.x + sess.w).toBeLessThanOrEqual(lay.gutter);
     expect(sess.y).toBeLessThan(lay.nodes.find((n) => n.id === "a1")!.y);
   });
 
@@ -179,7 +183,8 @@ describe("layoutFlow", () => {
   it("no node overlaps the session label gutter", () => {
     const g = buildFlowGraph([mk("w", { session: { id: "BF5EAF63-7399-40F5-A566-F2F7990F6", name: "" } })], NOW);
     const lay = layoutFlow(g);
-    for (const n of lay.nodes) expect(n.x).toBeGreaterThanOrEqual(lay.gutter);
+    for (const n of lay.nodes) expect(n.kind === "session" ? n.x + n.w : n.x).toBeGreaterThanOrEqual(n.kind === "session" ? 0 : lay.gutter);
+    for (const n of lay.nodes) if (n.kind === "session") expect(n.x + n.w).toBeLessThanOrEqual(lay.gutter);
   });
 
   it("no duplicate merged nodes and no merge edges", () => {
@@ -247,5 +252,156 @@ describe("layoutFlow", () => {
     expect(lay.t0).toBe(g.nodes.find((n) => n.id === "late")!.startedAt);
     // the first tick is at or before t0, so the view opens with real data
     expect(lay.ticks[0]!.ms).toBeLessThanOrEqual(lay.t0);
+  });
+
+  it("workers start right of the session-label gutter (gutter + padding)", () => {
+    const g = buildFlowGraph([mk("w", { session: { id: "s1", name: "CaseLeaf" } })], NOW);
+    const lay = layoutFlow(g);
+    const sess = lay.nodes.find((n) => n.id === "session:s1")!;
+    const w = lay.nodes.find((n) => n.id === "w")!;
+    // the session label fills the gutter; workers never touch it
+    expect(sess.x + sess.w).toBeLessThanOrEqual(lay.gutter);
+    expect(sess.x + sess.w).toBeLessThanOrEqual(w.x);
+    expect(w.x).toBeGreaterThanOrEqual(lay.gutter + 10);
+  });
+
+  it("session label text fits inside the gutter rect (truncated, never spilling)", () => {
+    const g = buildFlowGraph([mk("w", { session: { id: "BF5EAF63-7399-40F5-A566-F2F7990F6", name: "Archiware migration orchestrator pipeline" } })], NOW);
+    const lay = layoutFlow(g);
+    const sess = lay.nodes.find((n) => n.id === "session:s1") ?? lay.nodes.find((n) => n.kind === "session")!;
+    const inner = Math.max(8, sess.w - 12);
+    expect(fitText(sess.label, inner).length * CHAR_W).toBeLessThanOrEqual(inner);
+    expect(fitText("BF5EAF63", inner).length * CHAR_W).toBeLessThanOrEqual(inner);
+  });
+});
+
+describe("rendered SVG (flow page)", () => {
+  /** Pull the <script> body out of the served page so it can be run headless. */
+  function pageScript(): string {
+    const html = flowPageHtml();
+    const m = /<script>\n([\s\S]*?)<\/script>/.exec(html);
+    if (!m) throw new Error("no <script> block in the flow page");
+    return m[1]!;
+  }
+
+  interface ShimEl { id: string; innerHTML: string; attrs: Record<string, string>; addEventListener(): void; setAttribute(k: string, v: string): void; querySelectorAll(sel: string): unknown[]; }
+  function mkEl(id: string): ShimEl {
+    return {
+      id, innerHTML: "", attrs: {},
+      addEventListener() {},
+      setAttribute(k: string, v: string) { this.attrs[k] = v; },
+      querySelectorAll(sel: string) {
+        const cls = sel.replace(/^g\./, "");
+        return (this.innerHTML.match(/<g class="([^"]*)"/g) ?? [])
+          .filter((t) => t.includes(`class="${cls}"`))
+          .map(() => ({ addEventListener() {}, getAttribute: () => "" }));
+      },
+    };
+  }
+
+  /** Run the page script against a fixture, settling its fetches. */
+  async function runPage(nodes: unknown[], edges: unknown[]): Promise<{ svg: ShimEl; fetchCalls: string[] }> {
+    const els: Record<string, ShimEl> = {};
+    for (const id of ["wrap", "svg", "tip", "stamp", "legend", "tabs"]) els[id] = mkEl(id);
+    const fetchCalls: string[] = [];
+    const fn = new Function("document", "fetch", "setInterval", pageScript());
+    fn(
+      { getElementById: (id: string) => els[id] ?? mkEl(id), querySelector: () => null, querySelectorAll: () => [] },
+      (url: string) => {
+        fetchCalls.push(url);
+        return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ nodes, edges })) });
+      },
+      () => {},
+    );
+    await new Promise((r) => setTimeout(r, 50)); // settle the promise chain the script started
+    return { svg: els.svg!, fetchCalls };
+  }
+
+  function parseRects(svg: string): { x: number; y: number; w: number; h: number }[] {
+    const out: { x: number; y: number; w: number; h: number }[] = [];
+    for (const m of svg.matchAll(/<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)"/g)) {
+      out.push({ x: +m[1]!, y: +m[2]!, w: +m[3]!, h: +m[4]! });
+    }
+    return out;
+  }
+
+  function parseTexts(svg: string): { x: number; text: string }[] {
+    const out: { x: number; text: string }[] = [];
+    for (const m of svg.replace(/<text id="axis"[^>]*>[^<]*<\/text>/g, "").matchAll(/<text x="([\d.-]+)"[^>]*>([^<]*)<\/text>/g)) {
+      out.push({ x: +m[1]!, text: m[2]! });
+    }
+    return out;
+  }
+
+  it("draws no intersecting node rects and every node label inside its rect", async () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    // a CaseLeaf run at x≈220-280 half-hidden behind another node, plus long labels
+    const nodes = [
+      { id: "session:sA", kind: "session", label: "Archiware migration orchestrator pipeline with a very long name indeed", state: "live", startedAt: NOW },
+      { id: "20261130-000849-98915", kind: "worker", label: "fix flow page overlaps and axis tick collisions everywhere", state: "done", startedAt: NOW, endedAt: NOW + 20 * 60_000, provider: "anthropic", model: "claude-opus-5-5", tier: "standard" },
+      { id: "20261130-001000-11111", kind: "worker", label: "another long task label that would spill out of a narrow rect badly", state: "done", startedAt: NOW + 5 * 60_000, endedAt: NOW + 25 * 60_000, provider: "anthropic", model: "claude-sonnet-5-5" },
+    ];
+    const edges = [{ from: "session:sA", to: "20261130-000849-98915", kind: "parent" }];
+    const { svg } = await runPage(nodes, edges);
+    const markup = svg.innerHTML;
+    expect(markup).toContain("<rect");
+
+    // no two node rects intersect
+    const rects = parseRects(markup);
+    expect(rects.length).toBeGreaterThanOrEqual(3);
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i]!, b = rects[j]!;
+        expect(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h).toBe(false);
+      }
+    }
+
+    // every node label lies within its rect (x ≥ rect.x, x + text width ≤ rect.x + rect.w)
+    const texts = parseTexts(markup);
+    expect(texts.length).toBeGreaterThan(0);
+    for (const t of texts) {
+      // some rect hosts this label: it starts inside it and its text ends before the right edge
+      const hosted = rects.some((r) => t.x >= r.x + 8 && t.x + t.text.length * CHAR_W <= r.x + r.w);
+      expect(hosted).toBe(true);
+    }
+
+    // full text is available as a tooltip
+    expect(markup).toContain("<title>");
+    expect(markup).toContain("Archiware migration orchestrator pipeline with a very long name indeed");
+  });
+
+  it("skips axis ticks whose labels would collide (the 23:00/00:00 case)", async () => {
+    const t = Date.parse("2026-11-29T23:58:00");
+    const nodes = [
+      { id: "w1", kind: "worker", label: "late run", state: "done", startedAt: t, endedAt: t + 4 * 60_000 },
+      { id: "w2", kind: "worker", label: "after midnight run", state: "done", startedAt: t + 3 * 60_000, endedAt: t + 7 * 60_000 },
+    ];
+    const { svg } = await runPage(nodes, []);
+    const axis = [...svg.innerHTML.matchAll(/<text id="axis" x="([\d.-]+)"[^>]*>([^<]*)<\/text>/g)];
+    expect(axis.length).toBeGreaterThan(0);
+    for (let i = 1; i < axis.length; i++) {
+      expect(+axis[i]![1]! - +axis[i - 1]![1]!).toBeGreaterThanOrEqual(60);
+    }
+  });
+
+  it("falls back to the last 24 h when 'today' has less than 2 hours of data", async () => {
+    const justAfterMidnight = Date.parse("2026-11-30T00:40:00");
+    const nodes = [
+      { id: "w-old", kind: "worker", label: "yesterday run", state: "done", startedAt: justAfterMidnight - 5 * 3_600_000, endedAt: justAfterMidnight - 4 * 3_600_000 },
+    ];
+    const { fetchCalls } = await runPage(nodes, []);
+    // first request is today; the thin-data fallback re-requests the 24 h window
+    expect(fetchCalls[0]).toContain("window=today");
+    expect(fetchCalls.some((u) => u.includes("window=24h"))).toBe(true);
+  });
+
+  it("keeps 'today' when there are ≥ 2 hours of data today", async () => {
+    const now = Date.parse("2026-11-30T05:00:00");
+    const nodes = [
+      { id: "w-a", kind: "worker", label: "morning run", state: "done", startedAt: now - 3 * 3_600_000, endedAt: now - 2 * 3_600_000 },
+    ];
+    const { fetchCalls } = await runPage(nodes, []);
+    expect(fetchCalls[0]).toContain("window=today");
+    expect(fetchCalls.some((u) => u.includes("window=24h"))).toBe(false);
   });
 });
