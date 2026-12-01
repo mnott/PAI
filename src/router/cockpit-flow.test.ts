@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildFlowGraph, buildFlowJson, flowWindowFloor, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, remapEdges, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
-import { axisInsetFor, fitText, flowPageHtml, initialScrollFor, matchesQuery, zoomScroll } from "./cockpit-flow-page.js";
+import { axisInsetFor, edgePath, fitText, flowPageHtml, initialScrollFor, matchesQuery, zoomScroll } from "./cockpit-flow-page.js";
 import type { WorkerStatus } from "../workers/status.js";
 
 /** Approximate width (px) of one character at the page's 11px system font. */
@@ -957,6 +957,24 @@ describe("pure page helpers", () => {
   it("axisInsetFor is gutter (border-box) + wrap padding", () => {
     expect(axisInsetFor(210, 14)).toBe(224);
     expect(axisInsetFor(0, 0)).toBe(0);
+  });
+
+  it("edgePath: parent links and backward links are elbows from the parent's edge, successors stay curves", () => {
+    const NODE_H = 52;
+    // parent a runs on while child b starts: x2 (200) < x1 (500) — elbow, no curve
+    const parent = edgePath({ x: 100, w: 400, y: 0 }, { x: 200, y: 74 }, "parent", NODE_H);
+    expect(parent.startsWith("M200 52")).toBe(true); // drop from a's bottom edge (a.y + NODE_H) at b's start x
+    expect(parent.includes("V")).toBe(true);
+    expect(parent.includes("C")).toBe(false);
+    expect(parent.endsWith("H206")).toBe(true); // 6 px stub into the child
+    // backward non-parent link gets the same treatment
+    const back = edgePath({ x: 100, w: 400, y: 74 }, { x: 200, y: 0 }, "continuation", NODE_H);
+    expect(back.startsWith("M200 74")).toBe(true); // child above the parent → drop from a's top edge
+    expect(back.includes("C")).toBe(false);
+    // successor that starts after its predecessor ends keeps the bezier curve
+    const succ = edgePath({ x: 100, w: 50, y: 0 }, { x: 300, y: 0 }, "continuation", NODE_H);
+    expect(succ.includes("C")).toBe(true);
+    expect(succ.startsWith("M150 26")).toBe(true); // right edge of a, vertical center
   });
 });
 
