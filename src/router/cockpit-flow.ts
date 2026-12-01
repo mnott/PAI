@@ -85,8 +85,14 @@ export interface FlowSessionEntry {
  * A merged run is NOT duplicated: the worker itself carries `merged` and the
  * merge edge points at the time-axis marker rendered by the page.
  */
-export function buildFlowGraph(statuses: WorkerStatus[], now: number, sessions: FlowSessionEntry[] = []): FlowGraph {
+export function buildFlowGraph(
+  statuses: WorkerStatus[], now: number, sessions: FlowSessionEntry[] = [],
+  opts: { allStatuses?: WorkerStatus[] } = {},
+): FlowGraph {
   const nodes = new Map<string, FlowNode>();
+  // origins whose status exists but lies outside the window (so it is not a node)
+  // still get a stub link; `allStatuses` is the unfiltered list when given.
+  const knownIds = new Set<string>((opts.allStatuses ?? statuses).map((s) => s.id));
 
   // a run's session: its own, else the nearest ancestor's via parent / continuation / fallthrough
   // links; none on the chain = no session (a run label never becomes a topic)
@@ -174,12 +180,19 @@ export function buildFlowGraph(statuses: WorkerStatus[], now: number, sessions: 
 
   const edges: FlowEdge[] = [];
   const seen = new Set<string>();
+  // an origin outside the window (its status was filtered out before this call)
+  // gets a stub edge "outside:<id>" instead of being dropped, so the link is not lost
   const addEdge = (from: string, to: string, kind: FlowEdgeKind): void => {
-    if (from === to || !nodes.has(from) || !nodes.has(to)) return;
-    const key = `${kind}\u0000${from}\u0000${to}`;
+    if (from === to || !nodes.has(to)) return;
+    let src = from;
+    if (!nodes.has(from)) {
+      if (!knownIds.has(from)) return; // unknown origin: no stub
+      src = `outside:${from}`;
+    }
+    const key = `${kind}\u0000${src}\u0000${to}`;
     if (seen.has(key)) return;
     seen.add(key);
-    edges.push({ from, to, kind });
+    edges.push({ from: src, to, kind });
   };
 
   for (const s of statuses) {
@@ -775,9 +788,10 @@ export function remapEdges(nodes: FlowLayoutNode[], edges: FlowEdge[]): FlowEdge
   const seen = new Set<string>();
   const out: FlowEdge[] = [];
   for (const e of edges) {
-    if (e.from.startsWith("session:")) {
-      // keep the trunk edge: the page renders session→worker parents as a lane
-      // trunk + ticks, never as curves; only the target needs mapping.
+    if (e.from.startsWith("session:") || e.from.startsWith("outside:")) {
+      // keep the stub/trunk source as-is: the page draws session parents as a lane
+      // trunk and outside-window origins as a dashed stub from the plot's left edge;
+      // only the target needs mapping.
       const to = rawToRendered.get(e.to);
       if (!to) continue;
       const key = `${e.kind}\u0000${e.from}\u0000${to}`;
@@ -828,7 +842,7 @@ export function buildFlowJson(
   const floor = flowWindowFloor(win, now);
   const kept = filterStatusesToWindow(statuses, floor);
   const reg = registry.filter((e) => (e.startedAt ?? 0) >= floor || (e.endedAt ?? 0) >= floor || e.state === "live" || e.state === "idle");
-  const graph = buildFlowGraph(kept, now, reg);
+  const graph = buildFlowGraph(kept, now, reg, { allStatuses: statuses });
   const openRaw = opts.open ?? "", closedRaw = opts.closed ?? "";
   const lay = layoutFlow(graph, {
     allOpen: openRaw === "all", allClosed: closedRaw === "all",
