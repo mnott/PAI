@@ -204,6 +204,11 @@ struct PopoverRoot: View {
                 PopoverContent(store: store, endpoints: endpoints, visible: $visible)
             }
         }
+        // The system's translucent menu material lets a bright desktop show
+        // through and wash out chart labels and secondary text. A near-opaque
+        // windowBackgroundColor layer (follows light/dark) on the root view is
+        // the one place opacity is set; per-section backgrounds stay as they are.
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.94))
         .background(WindowConfigurator(windowSize: windowSize))
     }
 }
