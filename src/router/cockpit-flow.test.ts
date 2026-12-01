@@ -481,11 +481,13 @@ describe("rendered SVG (flow page)", () => {
     return m[1]!;
   }
 
-  interface ShimEl { id: string; innerHTML: string; attrs: Record<string, string>; style: Record<string, string>; value?: string; addEventListener(): void; setAttribute(k: string, v: string): void; querySelectorAll(sel: string): unknown[]; scrollTop?: number; scrollLeft?: number; clientWidth?: number; scrollWidth?: number; }
+  interface ShimEl { id: string; innerHTML: string; attrs: Record<string, string>; style: Record<string, string>; value?: string; addEventListener(ev: string, fn: (e: any) => void): void; dispatch(ev: string, e: any): void; setAttribute(k: string, v: string): void; querySelectorAll(sel: string): unknown[]; scrollTop?: number; scrollLeft?: number; clientWidth?: number; scrollWidth?: number; }
   function mkEl(id: string): ShimEl {
+    const listeners: Record<string, Array<(e: any) => void>> = {};
     return {
       id, innerHTML: "", attrs: {}, style: {}, value: "",
-      addEventListener() {},
+      addEventListener(ev: string, fn: (e: any) => void) { (listeners[ev] ??= []).push(fn); },
+      dispatch(ev: string, e: any) { for (const fn of listeners[ev] ?? []) fn(e); },
       setAttribute(k: string, v: string) { this.attrs[k] = v; },
       querySelectorAll(sel: string) {
         const cls = sel.replace(/^g\./, "");
@@ -497,24 +499,29 @@ describe("rendered SVG (flow page)", () => {
   }
 
   /** Run the page script against a fixture, settling its fetches. */
-  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; gutterSvg: ShimEl; wrap: ShimEl; search: ShimEl; fetchCalls: string[] }> {
+  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>, fetchImpl?: (url: string) => Promise<{ text(): Promise<string> }>): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; gutterSvg: ShimEl; wrap: ShimEl; search: ShimEl; fetchCalls: string[] }> {
     const els: Record<string, ShimEl> = {};
     for (const id of ["wrap", "svg", "gutterSvg", "gutterInner", "tip", "stamp", "legend", "tabs", "axisStrip", "axisInner", "search", "searchCount"]) els[id] = mkEl(id);
     // give the viewport real numbers so the open-at-now jump can run headless
     els.wrap!.clientWidth = 800;
     els.wrap!.scrollWidth = Number(layout?.width ?? 600) + 40;
     const fetchCalls: string[] = [];
+    const location = { hash: "", pathname: "/cockpit/flow", search: "" };
+    const history = { replaceState(_: unknown, __: unknown, url?: string) { if (typeof url === "string") { const i = url.indexOf("#"); location.hash = i >= 0 ? url.slice(i) : ""; } } };
+    const fetch = (url: string) => {
+      fetchCalls.push(url);
+      return fetchImpl
+        ? fetchImpl(url)
+        : Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ nodes, edges, ...layout })) });
+    };
     const fn = new Function("document", "fetch", "setInterval", "window", "location", "history", pageScript());
     fn(
       { getElementById: (id: string) => els[id] ?? mkEl(id), querySelector: () => null, querySelectorAll: () => [] },
-      (url: string) => {
-        fetchCalls.push(url);
-        return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ nodes, edges, ...layout })) });
-      },
+      fetch,
       () => {},
       { addEventListener() {}, innerWidth: 1200 },
-      { hash: "", pathname: "/cockpit/flow", search: "" },
-      { replaceState() {} },
+      location,
+      history,
     );
     await new Promise((r) => setTimeout(r, 50)); // settle the promise chain the script started
     return { svg: els.svg!, legend: els.legend!, axisInner: els.axisInner!, gutterSvg: els.gutterSvg!, wrap: els.wrap!, search: els.search!, fetchCalls };
@@ -702,6 +709,40 @@ describe("rendered SVG (flow page)", () => {
     const gutter = gutterSvg.innerHTML.match(/<g class="[^"]*" data-id="topic:Alpha\/gutter"[^>]*>/);
     expect(gutter).toBeTruthy();
     expect(gutter![0]).toContain('data-open="1"');
+  });
+
+  it("gutter fold clicks: open lane → next fetch closed=, second click → open=", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-11-30T04:30:00"));
+    try {
+      const g = buildFlowGraph([
+        mk("w1", { state: "done", started: "2026-11-30 00:08:49", updated: "2026-11-30 03:28:49", session: { id: "sA", name: "Alpha" } }),
+      ], Date.parse("2026-11-30T04:30:00"));
+      // the mock fetch re-lays the graph from the open/closed params, like the server does
+      const fetchImpl = (url: string) => {
+        const o = /[?&]open=([^&]*)/.exec(url)?.[1];
+        const c = /[?&]closed=([^&]*)/.exec(url)?.[1];
+        const open = new Set<string>(o && o !== "none" ? decodeURIComponent(o).split(",").filter(Boolean) : []);
+        const closed = new Set<string>(c && c !== "none" ? decodeURIComponent(c).split(",").filter(Boolean) : []);
+        const lay = layoutFlow(g, { open, closed });
+        return Promise.resolve({ text: () => Promise.resolve(JSON.stringify({ nodes: lay.nodes, edges: g.edges, t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, width: lay.width, height: lay.height, ticks: lay.ticks, gutter: lay.gutter })) });
+      };
+      const { gutterSvg, fetchCalls } = await runPage([], [], { width: 900 }, fetchImpl);
+      expect(fetchCalls[0]).toContain("window=today");
+      const fakeG = { getAttribute: (k: string) => (k === "data-fold" ? "topic:Alpha" : "") };
+      const fakeTarget = { closest: () => fakeG };
+      // first click on an open lane: the next fetch carries closed=topic:Alpha
+      gutterSvg.dispatch("click", { target: fakeTarget });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(fetchCalls.some((u) => u.includes("closed=topic%3AAlpha"))).toBe(true);
+      expect(fetchCalls.some((u) => u.includes("open=topic%3AAlpha"))).toBe(false);
+      // second click (the lane is folded now): the next fetch carries open=topic:Alpha
+      gutterSvg.dispatch("click", { target: fakeTarget });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(fetchCalls.some((u) => u.includes("open=topic%3AAlpha"))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fold affordance: no chevron text glyphs anywhere; folded lane gutter carries a right-pointing triangle", async () => {
