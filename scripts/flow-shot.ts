@@ -12,8 +12,8 @@
  *        [--out <png>]   (default out: flow-shot.png next to the fixture)
  */
 
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { flowPageHtml } from "../src/router/cockpit-flow-page.js";
@@ -44,8 +44,7 @@ function openHash(open: string): string {
 
 // serve the fixture + page from a local server so fetch("/cockpit/flow.json?...") works as-is
 const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
-let html = flowPageHtml();
-html = html.replace("</body>", `<script>location.hash="${openHash(openArg)}";</script></body>`);
+const html = flowPageHtml();
 
 const server = createServer((req, res) => {
   if (req.url?.startsWith("/cockpit/flow.json")) {
@@ -61,13 +60,6 @@ async function main(): Promise<void> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
 
-  // write the served page to a temp file the Swift helper can load by URL
-  const tmpDir = join(process.cwd(), ".pai-scratch");
-  mkdirSync(tmpDir, { recursive: true });
-  const pageFile = join(tmpDir, `flow-page-${process.pid}.html`);
-  // rewrite the absolute fetch to our server so it works when loaded as a file URL too
-  writeFileSync(pageFile, html.replace('fetch(url', `fetch("http://127.0.0.1:${port}/cockpit/flow.json?window=${window}"`));
-
   if (!outPath) outPath = join(dirname(fixturePath), `${window}.png`);
   mkdirSync(dirname(outPath), { recursive: true });
 
@@ -77,9 +69,16 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const r = spawnSync(helper, [pageFile, outPath, String(width), String(height)], { stdio: "inherit" });
+  // load the page itself from the server (same origin, so fetch("/cockpit/flow.json") works);
+  // run the helper asynchronously so the event loop keeps serving while it waits for the page.
+  const url = `http://127.0.0.1:${port}/${openHash(openArg)}`;
+  const code = await new Promise<number>((resolve, reject) => {
+    const child = spawn(helper, [url, outPath, String(width), String(height)], { stdio: "inherit" });
+    child.on("error", reject);
+    child.on("close", (c) => resolve(c ?? 1));
+  });
   server.close();
-  if (r.status !== 0) { console.error(`swift-shot failed (${r.status})`); process.exit(r.status ?? 1); }
+  if (code !== 0) { console.error(`swift-shot failed (${code})`); process.exit(code); }
   console.log(`rendered ${outPath} from ${fixturePath} (window=${window}, open=${openArg}, ${width}x${height})`);
 }
 
