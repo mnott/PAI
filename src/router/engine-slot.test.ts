@@ -147,6 +147,34 @@ describe("stale holder", () => {
   });
 });
 
+describe("wait spans", () => {
+  it("records a [queuedAt, dispatchedAt] span for a wait over 1 s", async () => {
+    let now = 1_000_000;
+    const s = new RequestScheduler(() => DEFAULT_SCHED, () => now);
+    const t1 = await s.acquire("e", "s", "wA"); // takes the engine slot
+    const p2 = s.acquire("e", "s", "wB"); // queued at t
+    now += 3_000; // A finishes at t+3000
+    t1.release(); // frees the slot; B is granted at t+3000
+    const t2 = await p2;
+    expect(t2.waitedMs).toBe(3_000);
+    expect(s.snapshot().workers["wB"]!.waits).toEqual([[1_000_000, 1_003_000]]);
+    t2.release();
+  });
+
+  it("adds no span for a wait under 1 s", async () => {
+    let now = 1_000_000;
+    const s = new RequestScheduler(() => DEFAULT_SCHED, () => now);
+    const t1 = await s.acquire("e", "s", "wA");
+    const p2 = s.acquire("e", "s", "wB");
+    now += 500;
+    t1.release();
+    const t2 = await p2;
+    expect(t2.waitedMs).toBe(500);
+    expect(s.snapshot().workers["wB"]!.waits).toBeUndefined();
+    t2.release();
+  });
+});
+
 describe("stale reaper counts prompt reading as progress", () => {
   const mk = (): { s: RequestScheduler; adv: (ms: number) => void } => {
     let now = 1_000_000;
