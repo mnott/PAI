@@ -475,9 +475,12 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
 
   // chain groups: maximal runs of continuation / fallthrough / handoff edges;
   // a group folds into one node spanning first start → last end unless unfolded.
+  const byId = new Map<string, FlowNode>();
+  for (const n of graph.nodes) byId.set(n.id, n);
   const adj = new Map<string, string[]>();
   for (const e of graph.edges) {
     if (e.kind === "parent") continue; // parent links stay visible when the topic is open
+    if (!byId.has(e.from) || !byId.has(e.to)) continue; // outside-window edges never join a chain
     const a = adj.get(e.from);
     if (a) a.push(e.to); else adj.set(e.from, [e.to]);
     const b = adj.get(e.to);
@@ -545,8 +548,6 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
   // one pass per node: lane id, members per lane, min start per lane, has-active flag.
   // (the old code recomputed topicOf — a regex — over every node inside the lane sort,
   // autoOpenTopic and the per-lane filter: quadratic on a 6720-node graph)
-  const byId = new Map<string, FlowNode>();
-  for (const n of graph.nodes) byId.set(n.id, n);
   const membersByLane = new Map<string, FlowNode[]>();
   const minStartByLane = new Map<string, number>();
   const laneHasActive = new Set<string>();
