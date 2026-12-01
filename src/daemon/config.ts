@@ -279,6 +279,11 @@ export interface PaiDaemonConfig {
    *  the string itself never goes in this file. The view must expose src_key, dst_key, kind, page_hint, updated_at. */
   externalGraph?: ExternalGraphConfig;
 
+  /** Extra folders a project's content scan also reads (e.g. an Obsidian vault kept outside the project folder).
+   *  `project` is the registered project root; `include`/`exclude` are top-level folder names under `path`;
+   *  `maxFiles` defaults to 20000. Read-only. */
+  contentRoots?: Array<{ project: string; path: string; include?: string[]; exclude?: string[]; maxFiles?: number }>;
+
   /** Registry project_id to use for vault chunks in memory_chunks. Default: auto-detected. */
   vaultProjectId?: number;
 

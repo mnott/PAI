@@ -135,6 +135,8 @@ export const MAIN_CONFIG_SECTION_COMMENTS: Record<string, string> = {
   vaultPath: "Obsidian vault root path for zettelkasten indexing, if any.",
   externalGraph:
     "Optional external document graph for `pai graph related`: { enabled (default false), connectionEnv (env var holding the Postgres connection string), schema, view }. The view needs src_key, dst_key, kind, page_hint, updated_at. Read-only; unreachable means queries run without it.",
+  contentRoots:
+    "Extra read-only folders a project's content index also reads: list of { project (its registered root path), path, include?, exclude? (top-level folder names), maxFiles? (default 20000) }.",
   vaultProjectId: "Registry project_id used for vault chunks in memory_chunks. Default: auto-detected.",
   notifications: "Notification subsystem configuration.",
   search: "Search defaults, applied when an MCP tool or CLI call doesn't specify one.",

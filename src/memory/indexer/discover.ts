@@ -4,8 +4,9 @@
  * session-title chunks its Notes directories yield.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join, relative, basename } from "node:path";
+import { loadConfig } from "../../daemon/config.js";
 import type { ChunkRow } from "../../storage/interface.js";
 import {
   sha256File,
@@ -59,6 +60,33 @@ function memoryFiles(base: string, pathPrefix?: string): IndexFile[] {
   return files;
 }
 
+export interface ContentRootSpec { project: string; path: string; include?: string[]; exclude?: string[]; maxFiles?: number }
+
+/** Markdown files of one configured extra content root, limited to its include/exclude top-level folders. */
+export function contentRootFiles(spec: ContentRootSpec): IndexFile[] {
+  const base = spec.path;
+  if (!existsSync(base)) return [];
+  const cap = spec.maxFiles ?? 20_000;
+  const exclude = new Set(spec.exclude ?? []);
+  const include = spec.include ? new Set(spec.include) : null;
+  const acc: string[] = [];
+  for (const entry of readdirSync(base, { withFileTypes: true })) {
+    if (entry.isSymbolicLink() || exclude.has(entry.name)) continue;
+    if (include && !include.has(entry.name)) continue;
+    const full = join(base, entry.name);
+    if (entry.isDirectory()) walkMdFiles(full, acc, cap);
+    else if (entry.isFile() && entry.name.endsWith(".md") && !include) acc.push(full);
+  }
+  const pathPrefix = `${basename(base)}/`;
+  return acc.slice(0, cap).map((absPath) => ({ absPath, rootBase: base, source: "content", tier: "topic", pathPrefix }));
+}
+
+function extraContentFiles(rootPath: string): IndexFile[] {
+  let specs: ContentRootSpec[] = [];
+  try { specs = loadConfig().contentRoots ?? []; } catch { return []; }
+  return specs.filter((s) => s.project === rootPath).flatMap(contentRootFiles);
+}
+
 /**
  * Everything a project contributes to the index: the files to chunk and the
  * session-title chunks to insert. `claudeMemoryPrefix` namespaces the claude
@@ -83,6 +111,8 @@ export function discoverProjectFiles(
       files.push({ absPath, rootBase: rootPath, source: "content", tier: "topic" });
     }
   }
+
+  files.push(...extraContentFiles(rootPath));
 
   if (claudeNotesDir && claudeNotesDir !== notesDir) {
     for (const absPath of walkMdFiles(claudeNotesDir)) {
