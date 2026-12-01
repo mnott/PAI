@@ -8,7 +8,7 @@
 import type { WorkerStatus } from "../workers/status.js";
 
 export type FlowNodeKind = "session" | "worker" | "band" | "chainhead";
-export type FlowEdgeKind = "parent" | "continuation" | "fallthrough" | "handoff" | "merge" | "escalation";
+export type FlowEdgeKind = "parent" | "continuation" | "fallthrough" | "handoff" | "merge" | "escalation" | "sametask";
 
 export interface FlowNode {
   id: string;
@@ -50,6 +50,19 @@ export interface FlowEdge {
 export interface FlowGraph {
   nodes: FlowNode[];
   edges: FlowEdge[];
+}
+
+/** A run's task identity: its label without retry/handoff decorations, lower-case. */
+export function taskKey(label: string | undefined): string {
+  let s = String(label ?? "").trim();
+  for (;;) {
+    const t = s.replace(/^↩\s*/, "")
+      .replace(/\s*\((rerouted|handed off|fall-through|escalated[^)]*|\d+)\)\s*$/i, "")
+      .trim();
+    if (t === s) break;
+    s = t;
+  }
+  return s.toLowerCase();
 }
 
 /** "handed off to anthropic as <id> at 45 min" — the continuation id, when present. */
@@ -216,6 +229,19 @@ export function buildFlowGraph(
     }
     // merge: the worker itself is marked merged; the page draws a marker on
     // the time axis at its end — no synthetic node, no edge to render.
+  }
+
+  // same task: within one session, each run links to the previous run (by start) with the same task key,
+  // unless the pair is already linked by another edge
+  const linked = new Set(edges.map((e) => `${e.from}\u0000${e.to}`));
+  const lastByTask = new Map<string, string>();
+  const ordered = statuses.filter((s) => nodes.has(s.id) && s.session?.id && s.label)
+    .sort((a, b) => parseMs(a.started) - parseMs(b.started));
+  for (const s of ordered) {
+    const key = `${s.session!.id}\u0000${taskKey(s.label)}`;
+    const prev = lastByTask.get(key);
+    if (prev && !linked.has(`${prev}\u0000${s.id}`) && !linked.has(`${s.id}\u0000${prev}`)) addEdge(prev, s.id, "sametask");
+    lastByTask.set(key, s.id);
   }
 
   return { nodes: [...nodes.values()], edges };

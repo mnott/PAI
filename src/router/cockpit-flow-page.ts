@@ -19,6 +19,7 @@ const EDGE_STYLE: Record<string, string> = {
   fallthrough: "stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4",
   handoff: "stroke:#e8873a;stroke-width:1.6",
   escalation: "stroke:#e8873a;stroke-width:1.6;stroke-dasharray:6 3",
+  sametask: "stroke:#8b93a7;stroke-width:1;stroke-dasharray:2 3",
 };
 
 /** Approximate width (px) of one character at the page's 11px system font. */
@@ -367,7 +368,7 @@ export function wrapSvg(inner: string, w: number, h: number): string {
 /** Page script: runs in the browser only. No DOM/window access at module load. */
 const PAGE_SCRIPT = String.raw`(function(){
 var STATE_COLOR={"running":"#6b95f5","queued":"#8b93a7","done":"#46c47a","failed":"#ef6b6b","lost":"#ef6b6b","killed":"#ef6b6b","review":"#e8a43a","asking":"#e8a43a","deepfrozen":"#9a6bd8","live":"#6b95f5"};
-var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6","escalation":"stroke:#e8873a;stroke-width:1.6;stroke-dasharray:6 3"};
+var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6","escalation":"stroke:#e8873a;stroke-width:1.6;stroke-dasharray:6 3","sametask":"stroke:#8b93a7;stroke-width:1;stroke-dasharray:2 3"};
 var hidden={}; // edge kinds toggled off from the legend
 var GUTTER=210,PAD=10,MIN_W=48,NODE_H=52,SESS_X=4,CHAR_W=6.2,HOUR=3600000;
 /** Search predicate: lowercased query is a substring of label, id, model or topic (lane); "" matches all. */
@@ -487,7 +488,8 @@ function writeFold(open,closed){var q="#open="+encodeURIComponent(open.join(",")
 
 function buildLegend(){
   var el=document.getElementById("legend"),h="";
-  for(var k in EDGE_STYLE){h+='<button class="lg-toggle" data-kind="'+k+'"><i class="sw" style="border-top:3px '+(EDGE_STYLE[k].indexOf("dasharray")>=0?"dashed":"solid")+' '+/stroke:(#[0-9a-f]+)/.exec(EDGE_STYLE[k])[1]+'"></i>'+k+'</button>';}
+  var kindNames={sametask:"same task"};
+  for(var k in EDGE_STYLE){h+='<button class="lg-toggle" data-kind="'+k+'"><i class="sw" style="border-top:3px '+(EDGE_STYLE[k].indexOf("dasharray")>=0?"dashed":"solid")+' '+/stroke:(#[0-9a-f]+)/.exec(EDGE_STYLE[k])[1]+'"></i>'+(kindNames[k]||k)+'</button>';}
   for(var s in STATE_COLOR){if(s==="live")continue;h+='<span><i class="box" style="background:'+STATE_COLOR[s]+'"></i>'+s+'</span>';}
   h+='<span><i class="box" style="background:#181c26;border:1px dashed #e8873a"></i>cloud handoff</span><span><i class="box" style="background:#181c26;border:2.4px solid #46c47a"></i>merged</span>';
   h+='<span><i class="box" style="background:#0d1117;opacity:.55"></i>▨ waiting for an engine slot</span>';
