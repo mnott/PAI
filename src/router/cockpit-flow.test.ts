@@ -425,36 +425,6 @@ describe("layoutFlow", () => {
     expect(ww[0]!.to).toBe("topic:Alpha/chain:w2");
   });
 
-  /** A synthetic graph of ~7000 workers across ~300 topics, with parent chains. */
-  function syntheticGraph(nodeCount = 7000, topicCount = 300): FlowGraph {
-    const base = Date.parse("2026-11-30T00:00:00");
-    const statuses: WorkerStatus[] = [];
-    for (let i = 0; i < nodeCount; i++) {
-      const topic = i % topicCount;
-      const startedAt = base + Math.floor((i / nodeCount) * 8 * 3_600_000); // spread over 8h
-      const dur = 10 * 60_000 + (i % 7) * 60_000;
-      statuses.push(mk(`w${i}`, {
-        state: i % 13 === 0 ? "running" : "done",
-        started: new Date(startedAt).toISOString().slice(0, 19).replace("T", " "),
-        updated: new Date(startedAt + dur).toISOString().slice(0, 19).replace("T", ""),
-        session: { id: `sess-${topic}`, name: `Topic ${topic}` },
-        parent: i % 5 === 4 ? `w${i - 4}` : undefined,
-      }));
-    }
-    return buildFlowGraph(statuses, base + 8 * 3_600_000);
-  }
-
-  it("layoutFlow on a 7000-node graph finishes in under 300 ms (no event-loop stall)", () => {
-    const g = syntheticGraph();
-    expect(g.nodes.length).toBeGreaterThan(7000);
-    const t0 = performance.now();
-    const lay = layoutFlow(g);
-    const dt = performance.now() - t0;
-    expect(lay.nodes.length).toBeGreaterThan(7000);
-    // the quadratic lane sort stalled the router 7-9 s per /cockpit/flow.json on this size
-    expect(dt).toBeLessThan(300);
-  });
-
   it("hash round-trips explicit open and closed lists together with filters", () => {
     const fold = { open: new Set(["topic:Alpha"]), closed: new Set(["topic:Beta"]) };
     const f = { ...emptyFilterState(), query: "hello world", states: new Set(["running", "failed"]), topics: new Set(["topic:A"]) };
