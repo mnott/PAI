@@ -88,8 +88,32 @@ export interface FlowSessionEntry {
 export function buildFlowGraph(statuses: WorkerStatus[], now: number, sessions: FlowSessionEntry[] = []): FlowGraph {
   const nodes = new Map<string, FlowNode>();
 
+  // a run's session: its own, else the nearest ancestor's via parent / continuation / fallthrough
+  // links; none on the chain = no session (a run label never becomes a topic)
+  const byStatus = new Map<string, WorkerStatus>();
+  for (const s of statuses) if (!byStatus.has(s.id)) byStatus.set(s.id, s);
+  const sessionOfRun = (s: WorkerStatus): { id: string; name?: string } | undefined => {
+    const seenIds = new Set<string>();
+    let queue: WorkerStatus[] = [s];
+    while (queue.length) {
+      const next: WorkerStatus[] = [];
+      for (const cur of queue) {
+        if (seenIds.has(cur.id)) continue;
+        seenIds.add(cur.id);
+        if (cur.session?.id) return cur.session;
+        for (const link of [cur.parent, cur.resumedFrom, cur.resumedBy, cur.fallThroughOf]) {
+          const t = link ? byStatus.get(link) : undefined;
+          if (t) next.push(t);
+        }
+      }
+      queue = next;
+    }
+    return undefined;
+  };
+
   for (const s of statuses) {
     if (nodes.has(s.id)) continue; // one status per id wins
+    const sess = sessionOfRun(s);
     const terminal = TERMINAL.has(s.state);
     const node: FlowNode = {
       id: s.id,
@@ -102,17 +126,17 @@ export function buildFlowGraph(statuses: WorkerStatus[], now: number, sessions: 
       ...(s.className ? { tier: s.className } : {}),
       ...(terminal ? { endedAt: parseMs(s.updated) || now } : {}),
       ...(typeof (s as { host?: unknown }).host === "string" ? { host: String((s as { host?: unknown }).host) } : {}), // remote workers record their machine; local runs have none
-      ...(s.session?.id ? { local: true, sessionId: s.session.id } : {}),
+      ...(sess?.id ? { local: true, sessionId: sess.id } : {}),
       ...(s.handoffNote || s.handoffMin ? { cloud: true } : {}),
       ...(s.merged ? { merged: true } : {}),
     };
     nodes.set(s.id, node);
 
     // launching session → session node (deduped by session id)
-    if (s.session?.id) {
-      const sid = `session:${s.session.id}`;
+    if (sess?.id) {
+      const sid = `session:${sess.id}`;
       if (!nodes.has(sid)) {
-        nodes.set(sid, { id: sid, kind: "session", label: s.session.name || s.session.id, state: "live", startedAt: parseMs(s.started) });
+        nodes.set(sid, { id: sid, kind: "session", label: sess.name || sess.id, state: "live", startedAt: parseMs(s.started) });
       }
     }
   }
@@ -412,13 +436,12 @@ function isActive(n: FlowNode): boolean {
  */
 export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Set<string>; closed?: Set<string>; allOpen?: boolean; allClosed?: boolean; filters?: FlowFilterState; t0?: number; t1?: number } = {}): FlowLayout {
   const pxPerMs = opts.pxPerMs ?? DEFAULT_PX_PER_MS;
-  // explicit open/closed lists win over the running default
-  const allOpen = opts.allOpen === true;
+  // explicit open/closed lists win; every lane and chain is unfolded by default (folding is opt-in)
   const allClosed = opts.allClosed === true;
   const open = opts.open ?? new Set<string>();
   const closed = opts.closed ?? new Set<string>();
-  const isOpen = (id: string, hasRunning: boolean): boolean =>
-    closed.has(id) ? false : open.has(id) ? true : allClosed ? false : allOpen ? true : hasRunning;
+  const isOpen = (id: string, _hasRunning: boolean): boolean =>
+    closed.has(id) ? false : open.has(id) ? true : !allClosed;
   const filters = opts.filters ?? emptyFilterState();
 
   // topics: one lane per project display name; workers without a session share "none"
@@ -518,14 +541,23 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
     if (arr) arr.push(n); else membersByLane.set(laneId, [n]);
     const cur = minStartByLane.get(laneId);
     if (cur === undefined || n.startedAt < cur) minStartByLane.set(laneId, n.startedAt);
-    if (isActive(n)) laneHasActive.add(laneId);
+    if (n.kind === "worker" && isActive(n)) laneHasActive.add(laneId);
   }
 
-  // lanes: same order as before — minimum start first, tie-break on id
-  const lanes = [...membersByLane.keys()].sort((a, b) => {
-    const sa = minStartByLane.get(a)!;
-    const sb = minStartByLane.get(b)!;
-    return sa - sb || (a < b ? -1 : 1);
+  // lanes: only topics with at least one worker run (session nodes alone never make a lane);
+  // lanes with a running/queued run first, then latest run end (newest first), tie-break on id
+  const laneEnd = new Map<string, number>();
+  for (const [laneId, members] of membersByLane) {
+    let end = -Infinity;
+    for (const n of members) if (n.kind === "worker") end = Math.max(end, isActive(n) ? Infinity : spanOf(n).end);
+    laneEnd.set(laneId, end);
+  }
+  const lanes = [...membersByLane.keys()].filter((l) => laneEnd.get(l)! > -Infinity).sort((a, b) => {
+    const aa = laneHasActive.has(a) ? 1 : 0, ab = laneHasActive.has(b) ? 1 : 0;
+    if (aa !== ab) return ab - aa;
+    const ea = laneEnd.get(a)!, eb = laneEnd.get(b)!;
+    if (ea !== eb) return ea === Infinity ? -1 : eb === Infinity ? 1 : eb - ea;
+    return a < b ? -1 : 1;
   });
 
   // direct children (parent edges) of each node — L2 badges for collapsed chains
@@ -567,7 +599,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
         if (end > sMax) sMax = end;
         counts[w.state] = (counts[w.state] ?? 0) + 1;
       }
-      const label = laneId === "none" ? "(no session)" : laneId.slice("topic:".length);
+      const label = laneId === "none" ? "No session" : laneId.slice("topic:".length);
       laid.push({
         id: `${laneId}/band`, kind: "band", label, state: "live", startedAt: sMin === Infinity ? t0 : sMin,
         x: SESS_X, y: cursor * ROW_H + 32, w: GUTTER - SESS_X, h: ROW_H, lane: laneId, row: cursor, spanEnd: sMin === Infinity ? t0 : sMin, topic: label,
@@ -647,7 +679,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
     // session-registry markers: start/end/order/idle ticks drawn even with no workers
     for (const s of sessions) {
       if (!s.markers?.length) continue;
-      const label = laneId === "none" ? "(no session)" : laneId.slice("topic:".length);
+      const label = laneId === "none" ? "No session" : laneId.slice("topic:".length);
       let r = localRows; // markers ride the last row of the band, never collide with workers
       for (const m of s.markers) {
         placed.push({
@@ -661,7 +693,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
     // the topic's band: a subtle background rect from the gutter across the full
     // plot width over all its rows; the gutter box is exactly as tall as the band
     const bandRows = 1 + localRows;
-    const label = laneId === "none" ? "(no session)" : laneId.slice("topic:".length);
+    const label = laneId === "none" ? "No session" : laneId.slice("topic:".length);
     laid.push({
       id: `${laneId}/band`, kind: "band", label, state: "live", startedAt: sessions[0]?.startedAt ?? t0,
       x: SESS_X, y: cursor * ROW_H + 32, w: GUTTER - SESS_X, h: bandRows * ROW_H, lane: laneId, row: cursor, spanEnd: sessions[0]?.startedAt ?? t0, topic: label,

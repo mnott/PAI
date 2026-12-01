@@ -134,8 +134,8 @@ describe("layoutFlow", () => {
   it("a cycle does not hang or crash", () => {
     const g: FlowGraph = { nodes: [{ id: "a", kind: "worker", label: "", state: "done", startedAt: 1 }, { id: "b", kind: "worker", label: "", state: "done", startedAt: 2 }], edges: [{ from: "a", to: "b", kind: "parent" }, { from: "b", to: "a", kind: "parent" }] };
     const lay = layoutFlow(g);
-    // the two workers plus their topic's decorative band
-    expect(lay.nodes.filter((n) => n.kind !== "band")).toHaveLength(2);
+    // the two workers (the open lane adds its gutter box and band)
+    expect(lay.nodes.filter((n) => n.kind === "worker")).toHaveLength(2);
   });
 
   /** All lane ids present in a graph (topic lanes + the sessionless "none"). */
@@ -990,5 +990,23 @@ describe("flow window (flow.json)", () => {
     const j = buildFlowJson(sts, [], now, "today", { open: "all" }) as { edges: { kind: string }[] };
     expect(j.edges.length).toBeGreaterThan(0);
     expect(j.edges.some((e) => e.kind === "continuation")).toBe(true);
+  });
+  it("lays out only topics with runs in the window; running lane first", () => {
+    vi.useFakeTimers();
+    try {
+      const now = new Date(2026, 11, 1, 15, 0, 0).getTime();
+      vi.setSystemTime(now);
+      const midnight = new Date(2026, 11, 1, 0, 0, 0).getTime();
+      const sts = [
+        mk("w-done", { state: "done", started: stamp(midnight + 3_600_000), updated: stamp(midnight + 7_200_000), session: { id: "sd", name: "done topic" } }),
+        mk("w-run", { state: "running", started: stamp(midnight + 1_800_000), updated: stamp(now - 60_000), session: { id: "sr", name: "running topic" } }),
+      ];
+      const reg = ["a", "b", "c"].map((k) => ({ id: `so-${k}`, name: `session only ${k}`, startedAt: midnight + 600_000, endedAt: midnight + 900_000, state: "ended" }));
+      const j = buildFlowJson(sts, reg, now, "today") as { nodes: { kind: string; label: string }[] };
+      const lanes = j.nodes.filter((n) => n.kind === "band");
+      expect(lanes.length).toBe(2);
+      expect(lanes[0]!.label).toBe("running topic");
+      expect(lanes[1]!.label).toBe("done topic");
+    } finally { vi.useRealTimers(); }
   });
 });
