@@ -8,7 +8,7 @@
 import type { WorkerStatus } from "../workers/status.js";
 
 export type FlowNodeKind = "session" | "worker" | "band" | "chainhead";
-export type FlowEdgeKind = "parent" | "continuation" | "fallthrough" | "handoff" | "merge";
+export type FlowEdgeKind = "parent" | "continuation" | "fallthrough" | "handoff" | "merge" | "escalation";
 
 export interface FlowNode {
   id: string;
@@ -189,6 +189,8 @@ export function buildFlowGraph(statuses: WorkerStatus[], now: number, sessions: 
     if (s.resumedFrom) addEdge(s.resumedFrom, s.id, "continuation");
     else if (s.resumedBy) addEdge(s.id, s.resumedBy, "continuation");
     if (s.fallThroughOf) addEdge(s.fallThroughOf, s.id, "fallthrough");
+    if (s.escalatedTo) addEdge(s.id, s.escalatedTo, "escalation");
+    if (s.fallThroughTo) addEdge(s.id, s.fallThroughTo, "fallthrough");
     // cloud handoff: the note names the continuation ("… as <id> …"); the edge
     // only exists when that id is in the graph, otherwise the flag alone marks it
     if (s.handoffNote || s.handoffMin) {
@@ -758,9 +760,10 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
  * Map graph edges (raw ids) onto the rendered node ids. Laid nodes carry lane and
  * chain prefixes ("topic:PAI/chain:2026…") that raw edge endpoints never match, so
  * without this the page finds no endpoint pair and draws zero lines. A member of a
- * collapsed bar/chain maps to its container; a bare worker maps to its rendered id;
- * a session maps to its lane's gutter box (the trunk start). Edges whose ends map to
- * the same node or to nothing are dropped, and duplicates collapse on (from,to,kind).
+ * collapsed bar/chain maps to its container; a bare worker maps to its rendered id.
+ * Edges whose ends map to the same node or to nothing are dropped, and duplicates
+ * collapse on (from,to,kind). Session→worker parent edges are kept as-is (only the
+ * target is mapped): the page draws them as a lane trunk + ticks, not curves.
  */
 export function remapEdges(nodes: FlowLayoutNode[], edges: FlowEdge[]): FlowEdge[] {
   const rawToRendered = new Map<string, string>();
@@ -769,21 +772,21 @@ export function remapEdges(nodes: FlowLayoutNode[], edges: FlowEdge[]): FlowEdge
     if (n.memberIds?.length) for (const m of n.memberIds) rawToRendered.set(m, n.id);
     else rawToRendered.set(n.id, n.id);
   }
-  const sessionLane = new Map<string, string>(); // session id → lane whose gutter holds it
-  for (const g of nodes) {
-    if (!g.id.endsWith("/gutter")) continue;
-    for (const sid of g.sessions ?? []) sessionLane.set(sid, g.lane);
-  }
   const seen = new Set<string>();
   const out: FlowEdge[] = [];
   for (const e of edges) {
-    let from: string | undefined;
     if (e.from.startsWith("session:")) {
-      // session→worker parents are drawn by the page as a lane trunk + ticks,
-      // never as curves: dropping them here keeps remapped edges curve-free.
+      // keep the trunk edge: the page renders session→worker parents as a lane
+      // trunk + ticks, never as curves; only the target needs mapping.
+      const to = rawToRendered.get(e.to);
+      if (!to) continue;
+      const key = `${e.kind}\u0000${e.from}\u0000${to}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ from: e.from, to, kind: "parent" });
       continue;
     }
-    from = rawToRendered.get(e.from);
+    const from = rawToRendered.get(e.from);
     const to = rawToRendered.get(e.to);
     if (!from || !to || from === to) continue;
     const key = `${e.kind}\u0000${from}\u0000${to}`;
