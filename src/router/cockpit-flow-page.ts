@@ -477,6 +477,7 @@ function buildLegend(){
   for(var k in EDGE_STYLE){h+='<button class="lg-toggle" data-kind="'+k+'"><i class="sw" style="border-top:3px '+(EDGE_STYLE[k].indexOf("dasharray")>=0?"dashed":"solid")+' '+/stroke:(#[0-9a-f]+)/.exec(EDGE_STYLE[k])[1]+'"></i>'+k+'</button>';}
   for(var s in STATE_COLOR){if(s==="live")continue;h+='<span><i class="box" style="background:'+STATE_COLOR[s]+'"></i>'+s+'</span>';}
   h+='<span><i class="box" style="background:#181c26;border:1px dashed #e8873a"></i>cloud handoff</span><span><i class="box" style="background:#181c26;border:2.4px solid #46c47a"></i>merged</span>';
+  h+='<span><i class="box" style="background:#0d1117;opacity:.55"></i>▨ waiting for an engine slot</span>';
   el.innerHTML=h;
   el.querySelectorAll(".lg-toggle").forEach(function(b){
     var k=b.getAttribute("data-kind");
@@ -605,10 +606,10 @@ function render(data){
   var gutterOut="";
   for(var i=0;i<s.nodes.length;i++){
     var n=s.nodes[i];if(n.kind==="band")continue; // already drawn as background above
-    if(String(n.id).slice(-7)==="/gutter"){gutterOut+=nodeMarkup(n,foldedTopics);continue;} // fixed left column, not the scrolling plot
-    out+=nodeMarkup(n,foldedTopics);
+    if(String(n.id).slice(-7)==="/gutter"){gutterOut+=nodeMarkup(n,foldedTopics,s.t0,s.pxPerMs);continue;} // fixed left column, not the scrolling plot
+    out+=nodeMarkup(n,foldedTopics,s.t0,s.pxPerMs);
   }
-  svg.innerHTML=out;
+  svg.innerHTML='<defs><pattern id="wh" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,.18)" stroke-width="2"/></pattern></defs>'+out;
   if(gutterSvg){gutterSvg.setAttribute("width",GUTTER);gutterSvg.setAttribute("height",H);gutterSvg.setAttribute("viewBox","0 0 "+GUTTER+" "+H);gutterSvg.innerHTML=gutterOut;}
   wireTips();
   renderAxis(data);
@@ -616,7 +617,7 @@ function render(data){
 }
 
 /** Full markup for one laid node (rect, chevron, labels, tooltip attrs). */
-function nodeMarkup(n,foldedTopics){
+function nodeMarkup(n,foldedTopics,t0,pxPerMs){
     var out="";
     var collapsed=!!n.collapsed;
     var cls=n.kind==="session"?("node sess"+(collapsed?" bar":"")):"node worker";
@@ -645,6 +646,17 @@ function nodeMarkup(n,foldedTopics){
     out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+(foldId?' data-fold="'+esc(foldId)+'"':"")+openAttr+' data-tip="'+esc(fullText)+'">'
       +'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+nodeH(n)+'" rx="8" fill="'+fill+'"'+hit
       +(n.cloud?' stroke-dasharray="5 3" stroke="#e8873a"':"")+(n.merged?' stroke="#46c47a" stroke-width="2.4"':"")+'/>';
+    // waiting-for-an-engine-slot spans: a lighter shade + hatch under the labels
+    if(n.waits&&n.waits.length){
+      for(var wi=0;wi<n.waits.length;wi++){var sp=n.waits[wi];
+        var wx1=axisX(Math.max(sp[0],t0),t0,pxPerMs),wx2=axisX(sp[1],t0,pxPerMs);
+        var a1=Math.max(x,wx1),a2=Math.min(x+w,wx2);
+        if(a2>a1){
+          out+='<rect class="waitshade" x="'+a1+'" y="'+y+'" width="'+(a2-a1)+'" height="'+NODE_H+'" rx="0"/>'
+            +'<rect x="'+a1+'" y="'+y+'" width="'+(a2-a1)+'" height="'+NODE_H+'" rx="0" fill="url(#wh)" pointer-events="none"/>';
+        }
+      }
+    }
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);
       out+=chevPath+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||"",inner))+'</text>'
         +'<text x="'+(x+20)+'" y="'+(y+30)+'" fill="#c9d2e0">'+esc(fitText(parts.join(" · "),inner))+'</text>';
@@ -891,6 +903,7 @@ path.hot,line.hot{stroke-width:3.2px!important;opacity:1}
 #wrap{flex:1 1 auto;min-width:0;min-height:0;overflow:auto;padding:10px 14px 20px;position:relative}
 svg text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
 .node rect{stroke:#2a3040;stroke-width:1}
+.waitshade{fill:#0d1117;opacity:.55;pointer-events:none}
 .node .cloud{stroke-dasharray:5 3;stroke:#e8873a}
 .node .merged{stroke:#46c47a;stroke-width:2.4}
 .node text{fill:#fff;font-size:11px}
@@ -914,7 +927,7 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
 <div id="axisStrip"><div id="axisInner"></div></div>
 <div id="plot">
 <div id="gutterStrip"><div id="gutterInner"><svg id="gutterSvg" xmlns="http://www.w3.org/2000/svg"></svg></div></div>
-<div id="wrap"><svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg></div>
+<div id="wrap"><svg id="svg" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="wh" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,.18)" stroke-width="2"/></pattern></defs></svg></div>
 </div>
 <div id="tip"></div>
 <div id="focusPanel"></div>

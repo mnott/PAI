@@ -74,6 +74,7 @@ export function activeText(
 interface RouterAcct {
   waitMsTotal?: number;
   waitingSince?: number;
+  waits?: Array<[number, number]>;
 }
 
 const schedCache = new Map<string, { mtimeMs: number; workers: Record<string, RouterAcct> }>();
@@ -93,6 +94,11 @@ function routerAcct(logDir: string, id: string): RouterAcct | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The spans [queuedAt, dispatchedAt] of this worker's requests that waited over 1 s for an engine slot. */
+export function routerWaitSpans(logDir: string, id: string): Array<[number, number]> {
+  return routerAcct(logDir, id)?.waits ?? [];
 }
 
 /** Total ms the worker's model requests waited in the router queue, the wait in progress included. */
