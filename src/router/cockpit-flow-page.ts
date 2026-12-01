@@ -343,6 +343,7 @@ var zoomMul=1; // px-per-minute multiplier vs the server default; 1 = default sc
 // later polls leave the user's scroll alone. A manual scroll also stops the jump.
 var jumped=false,userScrolled=false,pendingTab=false;
 var query="",matchIdx=-1,matches=[]; // client-side search over the last JSON (survives polls)
+var lastById=null; // id → laid node from the current render (scaled), for O(1) lookups
 var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),gutterSvg=document.getElementById("gutterSvg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
 var axisInner=document.getElementById("axisInner"),axisStrip=document.getElementById("axisStrip");
 var gutterInner=document.getElementById("gutterInner");
@@ -355,13 +356,13 @@ function applySearch(){
   for(var i=0;i<gs.length;i++){
     var g=gs[i],id=g.getAttribute("data-id")||"";
     if(id.slice(-7)==="/gutter"){g.classList.remove("search-dim","search-hit");continue;} // fixed gutter boxes always stay normal
-    var n=null,data=lastJson;if(data){for(var j=0;j<data.nodes.length;j++)if(data.nodes[j].id===id){n=data.nodes[j];break;}}
+    var n=lastById?lastById[id]:null;
     var m=n?matchesQuery(n,query):true;
     if(m){g.classList.remove("search-dim");g.classList.add("search-hit");hit++;}
     else{g.classList.remove("search-hit");g.classList.add("search-dim");}
   }
   matches=[];
-  if(lastJson&&query){for(var j=0;j<lastJson.nodes.length;j++){var nn=lastJson.nodes[j];if(nn.kind==="band")continue;if(matchesQuery(nn,query))matches.push(nn);}}
+  if(query&&lastById){for(var id in lastById){var nn=lastById[id];if(nn.kind==="band"||String(nn.id).slice(-7)==="/gutter")continue;if(matchesQuery(nn,query))matches.push(nn);}}
   matchIdx=-1;
   searchCount.textContent=query?(hit+" match"+(hit===1?"":"es")):"";
 }
@@ -448,7 +449,7 @@ function scaled(data){
   for(var i=0;i<data.nodes.length;i++){var n=data.nodes[i];
     if(n.kind==="band"){nodes.push(Object.assign({},n,{x:PAD,w:(data.width||GUTTER)-GUTTER}));continue;} // bands span the plot width inside #wrap
     nodes.push(Object.assign({},n,{x:(n.x-GUTTER)*m+PAD,w:Math.max(MIN_W,(n.w||MIN_W)*m)}));}
-  var W=(data.width||GUTTER)-GUTTER;for(var i=0;i<nodes.length;i++)W=Math.max(W,nodes[i].x+(nodes[i].w||MIN_W)+40);
+  var W=data.width||GUTTER;for(var i=0;i<nodes.length;i++){var n2=nodes[i];if(n2.kind==="band")continue;W=Math.max(W,n2.x+(n2.w||MIN_W)+40+GUTTER);}
   return {nodes:nodes,edges:data.edges,t0:data.t0,t1:data.t1,pxPerMs:(data.pxPerMs||0)*m,gutter:GUTTER,width:W,height:data.height};
 }
 
@@ -464,6 +465,7 @@ function render(data){
   svg.setAttribute("viewBox","0 0 "+fw+" "+fh);
   var out="";
   var byId={};for(var i=0;i<s.nodes.length;i++)byId[s.nodes[i].id]=s.nodes[i];
+  lastById=byId; // node lookup for search/tooltip wiring without an O(N^2) scan per render
   // topic bands: subtle background from the gutter across the full plot width over
   // all the topic's rows, drawn under everything; topic name at its top-left corner
   for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(n.kind!=="band")continue;
@@ -471,7 +473,9 @@ function render(data){
     out+='<g class="band" data-id="'+esc(n.id)+'">'
       +'<rect x="'+bx+'" y="'+by+'" width="'+bw+'" height="'+bh+'" rx="10" fill="#243156" opacity="0.35"/></g>';}
   // session→worker parents render as ONE horizontal trunk per lane plus a tick
-  // into each top-level worker — not a curve per worker.
+  // into each top-level worker — not a curve per worker. The trunk starts at the
+  // right edge of the lane's gutter box (x = GUTTER, just outside #wrap) and runs
+  // to the farthest root worker; ticks drop from the trunk onto each worker.
   var lanes=[];for(var i=0;i<s.nodes.length;i++){var l=s.nodes[i].lane;if(l&&lanes.indexOf(l)<0)lanes.push(l);}
   for(var li=0;li<lanes.length;li++){
     var rooted=[];
@@ -480,7 +484,7 @@ function render(data){
     if(!rooted.length)continue;
     var gn=byId[lanes[li]+"/gutter"];var ty=(gn?gn.y:0)+NODE_H/2,spanEnd=-Infinity;
     for(var i=0;i<rooted.length;i++){var t=byId[rooted[i].to];var tx=t.x||PAD,tw=t.w||MIN_W;if(tx+tw>spanEnd)spanEnd=tx+tw;}
-    var gx=(gn?gn.x:4)+(gn?gn.w:GUTTER-4);
+    var gx=PAD; // the trunk starts at the plot's left edge (the gutter column is outside #wrap)
     out+='<line x1="'+gx+'" y1="'+ty+'" x2="'+spanEnd+'" y2="'+ty+'" stroke="#6b95f5" stroke-width="1.6"/>';
     for(var i=0;i<rooted.length;i++){var t=byId[rooted[i].to];
       out+='<line x1="'+(t.x||PAD)+'" y1="'+ty+'" x2="'+(t.x||PAD)+'" y2="'+((t.y||0)+NODE_H/2)+'" stroke="#6b95f5" stroke-width="1.6"/>';}
@@ -595,8 +599,7 @@ function wireTips(){
   for(var i=0;i<gs.length;i++){
     (function(g){
       g.addEventListener("mousemove",function(e){
-        var n=null,data=lastJson;if(!data)return;
-        for(var j=0;j<data.nodes.length;j++)if(data.nodes[j].id===g.getAttribute("data-id")){n=data.nodes[j];break;}
+        var n=lastById?lastById[g.getAttribute("data-id")||""]:null;
         if(!n)return;
         tip.textContent=n.id+"\n"+(n.label||"")+"\nstate: "+n.state+(n.provider?" · "+n.provider:"")+(n.model?" / "+n.model:"")
           +(n.tier?"\nclass: "+n.tier:"")+(n.cloud?"\nhanded off to cloud":"")+(n.merged?"\nmerged":"")
