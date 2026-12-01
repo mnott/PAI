@@ -5,4 +5,7 @@
 FROM vmac-base
 POOL 1
 
+SHARE src ~/.vmac/shares/pai/src ro
+SHARE results ~/.vmac/shares/pai/results rw
+
 TASK flow-shot rsync -rlt --delete {src}/ "$HOME/pai-flow/" >/dev/null 2>&1; cd "$HOME/pai-flow"; swiftc -O -o scripts/swift-shot scripts/swift-shot.swift >{out}/swift-build.log 2>&1 || { echo "FAIL swift compile (see swift-build.log)" | tee {out}/flow-shot.log; exit 1; }; for w in today 24h 7d; do npx tsx scripts/flow-shot.ts --fixture test/fixtures/flow/$w.json --window $w --open all --width 1920 --height 1080 --out {out}/flow-$w.png >>{out}/flow-shot.log 2>&1 || { echo "FAIL render $w" | tee -a {out}/flow-shot.log; exit 1; }; done; echo "OK flow-shot: today/24h/7d rendered" | tee -a {out}/flow-shot.log
