@@ -28,7 +28,7 @@ import { recordFailures, suspectLines } from "./suspect-test.js";
 import { appendLedger } from "./ledger.js";
 import { ledgerPath, statusPath, workersLogDir } from "./paths.js";
 import { readWorkersSection } from "./config.js";
-import { escalationState, invalidatePendingCache } from "./pending.js";
+import { escalationState, invalidatePendingCache, STALE_HOURS } from "./pending.js";
 import { markSuperseded } from "./lineage.js";
 import { poolStatePath, readPoolState } from "./pool.js";
 import { loadConfig } from "../daemon/config.js";
@@ -4104,6 +4104,24 @@ export function gcWorktrees(
     }
   };
 
+  // a tree the session still needs: its continuation is running (it must merge this branch), or it
+  // ended recently with commits not on main (waiting for review/merge). Neither the age loop nor the
+  // size cap may take it; STALE_HOURS (24 h) is when an unmerged run counts as abandoned.
+  const stillNeeded = (st: WorkerStatus, tree: { dir: string; branch: string }, end: number): string | null => {
+    const next = st.fallThroughTo ?? st.escalatedTo;
+    if (next) {
+      const c = loadStatus(logDir, next);
+      if (c && isLive(c)) return `continuation ${next} running`;
+    }
+    if (!st.merged && now - end < STALE_HOURS * 3_600_000) {
+      try {
+        const tip = git(tree.dir, ["rev-parse", "HEAD"]);
+        if (!landedOnMain(st.cwd, tip)) return "unmerged commits, ended < 24 h ago";
+      } catch { /* unreadable tree: let the existing rules decide */ }
+    }
+    return null;
+  };
+
   // Landed work goes first, at any age; in a dry run the trees stay on disk, so they are skipped below.
   const landed = gcLandedTrees(logDir, statuses, [...new Set([...statuses.map((s) => s.cwd), foreignRepo, process.cwd()])], out, report, archive);
   const mark = out.length;
@@ -4138,6 +4156,11 @@ export function gcWorktrees(
     } catch {
       continue;
     }
+    const keep = stillNeeded(st, tree, end);
+    if (keep) {
+      if (report) out.push({ id: st.id, skipped: `kept: ${keep}` });
+      continue;
+    }
     if (end > cutoff) {
       young.push({ st, tree, end });
       continue;
@@ -4154,6 +4177,8 @@ export function gcWorktrees(
       console.error(`worktree gc: ${(total / 1024 ** 3).toFixed(1)} GB over cap ${maxGb} GB, archiving oldest finished`);
       for (const y of young.sort((a, b) => a.end - b.end)) {
         if (total <= cap) break;
+        const keep = stillNeeded(y.st, y.tree, y.end);
+        if (keep) { console.error(`worktree gc: cap kept ${y.st.id}: ${keep}`); continue; }
         const size = dirBytes(y.tree.dir);
         const before = out.length;
         archive(y.st.id, y.tree.dir, y.tree.branch, y.st);

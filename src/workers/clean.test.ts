@@ -250,6 +250,75 @@ describe("worktree gc output", () => {
   });
 });
 
+describe("worktree gc keeps trees the session still needs", () => {
+  // a finished run's commits wait for review/merge; its continuation may still be running on them.
+  // Neither the age loop nor the size cap may archive such a tree (2026-12-01: a handoff origin was
+  // archived while its continuation was mid-run, and an unmerged run was cap-archived 70 s after it ended).
+  const DAY = 86_400_000;
+
+  function needsFixture() {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "pai-gckeep-")));
+    roots.push(root);
+    const logDir = join(root, "logs");
+    const repo = join(root, "repo");
+    mkdirSync(join(logDir, "worktrees"), { recursive: true });
+    mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base");
+    const tree = (id: string): string => {
+      const dir = join(logDir, "worktrees", id);
+      git(repo, "worktree", "add", "-q", "-b", `worker/${id}`, dir);
+      writeFileSync(join(dir, `${id}.txt`), id);
+      git(dir, "add", `${id}.txt`);
+      git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", `work ${id}`);
+      return dir;
+    };
+    // a finished status whose file mtime (the gc's `end`) is `msAgo` before NOW
+    const ended = (id: string, dir: string, msAgo: number, over: Record<string, unknown> = {}): void => {
+      const p = join(logDir, `${id}.status`);
+      writeFileSync(p, JSON.stringify({ id, pid: 999_999_1, label: id, cwd: repo, term: "", provider: "p", model: "m", state: "done", started: stamp, updated: stamp, turns: 1, tools: 0, last: "", rc: 0, secs: 1, worktreeDir: dir, branch: `worker/${id}`, ...over }));
+      const t = new Date(NOW - msAgo);
+      utimesSync(p, t, t);
+    };
+    return { logDir, repo, tree, ended };
+  }
+
+  it("a finished run with commits not on main, ended a minute ago, is kept over the size cap", async () => {
+    const { logDir, repo, tree, ended } = needsFixture();
+    const dir = tree("w-unmerged");
+    ended("w-unmerged", dir, 60_000);
+    const { gcWorktrees } = await import("./worktree.js");
+    // cap below the tree's size: without the keep rule this would be archived
+    const res = gcWorktrees(logDir, 24, false, NOW, true, 0.000001);
+    expect(res.find((r) => r.id === "w-unmerged")?.archive).toBeUndefined();
+    expect(existsSync(dir)).toBe(true);
+    expect(git(repo, "rev-parse", "--verify", `refs/heads/worker/w-unmerged`)).toBeTruthy();
+  });
+
+  it("the same unmerged run ended 25 h ago is archived (abandoned)", async () => {
+    const { logDir, tree, ended } = needsFixture();
+    const dir = tree("w-old-unmerged");
+    ended("w-old-unmerged", dir, 25 * 3_600_000);
+    const { gcWorktrees } = await import("./worktree.js");
+    const res = gcWorktrees(logDir, 24, false, NOW, true, 0.000001);
+    expect(res.find((r) => r.id === "w-old-unmerged")?.archive).toBeTruthy();
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("a finished origin whose fall-through continuation is running is kept", async () => {
+    const { logDir, repo, tree, ended } = needsFixture();
+    const dirA = tree("w-origin");
+    ended("w-origin", dirA, 60_000, { fallThroughTo: "w-cont" });
+    const dirC = tree("w-cont");
+    // the continuation is live (its own pid) and must merge w-origin's branch
+    writeFileSync(join(logDir, "w-cont.status"), JSON.stringify({ id: "w-cont", pid: process.pid, label: "w-cont", cwd: repo, term: "", provider: "p", model: "m", state: "running", started: nowStamp(new Date(NOW)), updated: nowStamp(new Date(NOW)), turns: 1, tools: 0, last: "", rc: null, secs: null, worktreeDir: dirC, branch: "worker/w-cont", fallThroughOf: "w-origin" }));
+    const { gcWorktrees } = await import("./worktree.js");
+    const res = gcWorktrees(logDir, 24 * 365, false, NOW, true);
+    expect(res.find((r) => r.id === "w-origin")?.archive).toBeUndefined();
+    expect(existsSync(dirA)).toBe(true);
+  });
+});
+
 describe("git identity backstop", () => {
   it("restores a repo identity a worker changed and logs the worker id", () => {
     const root = mkdtempSync(join(tmpdir(), "pai-gid-"));
