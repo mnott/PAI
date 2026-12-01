@@ -1,0 +1,68 @@
+/**
+ * flow-fixture.ts — writes the live /cockpit/flow.json for today/24h/7d into
+ * test/fixtures/flow/*.json (host, read-only GET). Session names, labels and
+ * free-text fields are replaced with neutral placeholders so no personal data
+ * ever lands in the repo. Run: npx tsx scripts/flow-fixture.ts [--base URL]
+ */
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const BASE = process.argv.find((a) => a.startsWith("--base="))?.slice(7) ?? "http://127.0.0.1:8790";
+const OUT_DIR = join(process.cwd(), "test", "fixtures", "flow");
+const WINDOWS = ["today", "24h", "7d"] as const;
+
+/** Topic/session names must never reach the repo: map each distinct name to "Session A", "Session B", … */
+const topicNames = new Map<string, string>();
+function neutralTopic(name: string): string {
+  if (!topicNames.has(name)) topicNames.set(name, `Session ${String.fromCharCode(65 + (topicNames.size % 26))}${topicNames.size >= 26 ? topicNames.size : ""}`);
+  return topicNames.get(name)!;
+}
+
+/** ids are structural (session:/worker:/topic: prefixes, lane keys); keep their shape, replace the name part. */
+function scrubId(id: string): string {
+  const m = /^(topic|session|chain):(.+?)(\/|$)/.exec(id);
+  if (!m) return id;
+  const rest = id.slice(m[0].length - 1); // keep any trailing /gutter etc.
+  return `${m[1]}:${neutralTopic(m[2])}${rest}`;
+}
+
+/** Every run label becomes "run <n>" (stable per distinct original label). */
+const runLabels = new Map<string, string>();
+function neutralLabel(label: string): string {
+  if (!runLabels.has(label)) runLabels.set(label, `run ${runLabels.size + 1}`);
+  return runLabels.get(label)!;
+}
+
+/** Scrub one node: ids, labels, session lists and fall-through refs all become placeholders. */
+function scrub(node: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...node };
+  if (typeof node.id === "string") out.id = scrubId(node.id);
+  if (typeof node.lane === "string") out.lane = scrubId(node.lane);
+  if (typeof node.topic === "string") out.topic = neutralTopic(node.topic);
+  if (typeof node.label === "string") out.label = /^Session [A-Z]/.test(node.label) ? node.label : neutralLabel(node.label);
+  if (Array.isArray(node.sessions)) out.sessions = (node.sessions as string[]).map((s) => neutralTopic(String(s)));
+  if (typeof node.fallThroughOf === "string") out.fallThroughOf = scrubId(node.fallThroughOf);
+  return out;
+}
+
+/** Edges carry ids too — run them through the same id scrub. */
+function scrubEdge(e: Record<string, unknown>): Record<string, unknown> {
+  return { ...e, from: scrubId(String(e.from)), to: scrubId(String(e.to)) };
+}
+
+async function fetchWindow(win: string): Promise<unknown> {
+  const url = `${BASE}/cockpit/flow.json?window=${win}&open=all&closed=none`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) throw new Error(`GET ${url} → HTTP ${res.status}`);
+  return JSON.parse(await res.text());
+}
+
+for (const win of WINDOWS) {
+  const data = (await fetchWindow(win)) as { nodes?: Record<string, unknown>[]; edges?: unknown[] };
+  const scrubbed = { ...data, nodes: (data.nodes ?? []).map(scrub), edges: (data.edges ?? []).map(scrubEdge) };
+  const file = join(OUT_DIR, `${win}.json`);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(scrubbed));
+  console.log(`wrote ${file} (${(data.nodes ?? []).length} nodes)`);
+}
