@@ -771,6 +771,24 @@ describe("rendered SVG (flow page)", () => {
     expect(svg.innerHTML).toContain('class="band" data-id="topic:Alpha/band"');
   });
 
+  it("open lane: band starts at its top row and the first worker sits at band y + 8", () => {
+    const NOW = Date.parse("2026-11-30T00:50:00");
+    // two overlapping workers → 2 rows of runs in one lane
+    const g = buildFlowGraph([
+      mk("w1", { session: { id: "sA", name: "Alpha" }, started: "2026-11-30 00:08:49", updated: "2026-11-30 00:28:49" }),
+      mk("w2", { session: { id: "sA", name: "Alpha" }, started: "2026-11-30 00:10:49", updated: "2026-11-30 00:30:49" }),
+    ], NOW);
+    const lay = layoutFlow(g, { open: allLanes(g) });
+    const band = lay.nodes.find((n) => n.kind === "band" && n.lane === "topic:Alpha")!;
+    const gutter = lay.nodes.find((n) => n.id === "topic:Alpha/gutter")!;
+    expect(band.h).toBe(2 * 74);
+    expect(gutter.h).toBe(band.h);
+    const workers = lay.nodes.filter((n) => n.kind === "worker" && n.lane === "topic:Alpha").sort((a, b) => a.y - b.y);
+    expect(workers.length).toBeGreaterThanOrEqual(2);
+    expect(workers[0]!.y).toBe(band.y + 8);
+    expect(workers[0]!.row).toBe(band.row);
+  });
+
   it("every node <g> tag is closed and followed by its <rect> child", async () => {
     const NOW = Date.parse("2026-11-30T00:50:00");
     const g = buildFlowGraph([
