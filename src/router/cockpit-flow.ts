@@ -440,8 +440,10 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
   const adj = new Map<string, string[]>();
   for (const e of graph.edges) {
     if (e.kind === "parent") continue; // parent links stay visible when the topic is open
-    adj.set(e.from, [...(adj.get(e.from) ?? []), e.to]);
-    adj.set(e.to, [...(adj.get(e.to) ?? []), e.from]);
+    const a = adj.get(e.from);
+    if (a) a.push(e.to); else adj.set(e.from, [e.to]);
+    const b = adj.get(e.to);
+    if (b) b.push(e.from); else adj.set(e.to, [e.from]);
   }
   const groups: string[][] = [];
   const assigned = new Set<string>();
@@ -499,32 +501,49 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
     ticks.push({ ms, label: new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
   }
 
-  const topicIds = new Set<string>();
-  for (const n of graph.nodes) topicIds.add(topicOf(n, sessionTopics));
-  const lanes = [...topicIds].sort((a, b) => {
-    const sa = graph.nodes.filter((n) => topicOf(n, sessionTopics) === a).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
-    const sb = graph.nodes.filter((n) => topicOf(n, sessionTopics) === b).reduce((m, n) => Math.min(m, n.startedAt), Infinity);
+  // one pass per node: lane id, members per lane, min start per lane, has-active flag.
+  // (the old code recomputed topicOf — a regex — over every node inside the lane sort,
+  // autoOpenTopic and the per-lane filter: quadratic on a 6720-node graph)
+  const byId = new Map<string, FlowNode>();
+  for (const n of graph.nodes) byId.set(n.id, n);
+  const membersByLane = new Map<string, FlowNode[]>();
+  const minStartByLane = new Map<string, number>();
+  const laneHasActive = new Set<string>();
+  for (const n of graph.nodes) {
+    const laneId = topicOf(n, sessionTopics);
+    const arr = membersByLane.get(laneId);
+    if (arr) arr.push(n); else membersByLane.set(laneId, [n]);
+    const cur = minStartByLane.get(laneId);
+    if (cur === undefined || n.startedAt < cur) minStartByLane.set(laneId, n.startedAt);
+    if (isActive(n)) laneHasActive.add(laneId);
+  }
+
+  // lanes: same order as before — minimum start first, tie-break on id
+  const lanes = [...membersByLane.keys()].sort((a, b) => {
+    const sa = minStartByLane.get(a)!;
+    const sb = minStartByLane.get(b)!;
     return sa - sb || (a < b ? -1 : 1);
   });
 
   // direct children (parent edges) of each node — L2 badges for collapsed chains
   const children = new Map<string, string[]>();
-  for (const e of graph.edges) if (e.kind === "parent") children.set(e.from, [...(children.get(e.from) ?? []), e.to]);
+  for (const e of graph.edges) if (e.kind === "parent") {
+    const arr = children.get(e.from);
+    if (arr) arr.push(e.to); else children.set(e.from, [e.to]);
+  }
 
   // default-open: a topic or chain whose members include a running/queued run
   const autoOpenTopic = new Map<string, boolean>();
-  for (const laneId of lanes) {
-    autoOpenTopic.set(laneId, graph.nodes.some((n) => topicOf(n, sessionTopics) === laneId && isActive(n)));
-  }
+  for (const laneId of lanes) autoOpenTopic.set(laneId, laneHasActive.has(laneId));
   const autoOpenChain = new Map<string, boolean>();
   for (const g of groups) {
-    autoOpenChain.set(g[0]!, g.some((id) => isActive(graph.nodes.find((x) => x.id === id)!)));
+    autoOpenChain.set(g[0]!, g.some((id) => isActive(byId.get(id)!)));
   }
 
   const laid: FlowLayoutNode[] = [];
   let cursor = 0;
   for (const laneId of lanes) {
-    const members = graph.nodes.filter((n) => topicOf(n, sessionTopics) === laneId);
+    const members = membersByLane.get(laneId)!;
     const workers = members.filter((n) => n.kind === "worker");
     const sessions = members.filter((n) => n.kind === "session").sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
 
@@ -587,7 +606,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       if (!chainOpen && group && group.length > 1) {
         // collapsed chain: one node spanning first start → last end, final state
         for (const m of group) {
-          const ms = graph.nodes.find((x) => x.id === m)!;
+          const ms = byId.get(m)!;
           const sp = spanOf(ms);
           if (sp.start < start) start = sp.start;
           if (sp.end > end) end = sp.end;
@@ -599,7 +618,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       occupied[r] ??= [];
       occupied[r].push({ start, end });
       localRows = Math.max(localRows, r + 1);
-      const head = graph.nodes.find((x) => x.id === w.id)!;
+      const head = byId.get(w.id)!;
       // a collapsed chain keeps hidden members that match the query (so it can unfold to them)
       if (group && group.length > 1 && queryActive) {
         for (const m of group) if (!ids.includes(m)) ids.push(m);
@@ -608,7 +627,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       let finalNode = head, finalEnd = spanOf(head).end;
       if (!chainOpen && group && group.length > 1) {
         for (const m of group) {
-          const ms = graph.nodes.find((x) => x.id === m)!;
+          const ms = byId.get(m)!;
           const sp = spanOf(ms);
           if (sp.end >= finalEnd) { finalNode = ms; finalEnd = sp.end; }
         }
