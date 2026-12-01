@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildFlowGraph, buildFlowJson, flowWindowFloor, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, remapEdges, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
-import { axisInsetFor, edgePath, fitText, flowPageHtml, initialScrollFor, matchesQuery, zoomScroll } from "./cockpit-flow-page.js";
+import { axisInsetFor, edgePath, fitText, flowPageHtml, initialScrollFor, matchesQuery, renderFlowSvg, zoomScroll } from "./cockpit-flow-page.js";
 import type { WorkerStatus } from "../workers/status.js";
 
 /** Approximate width (px) of one character at the page's 11px system font. */
@@ -110,6 +110,29 @@ describe("buildFlowGraph", () => {
     const g = buildFlowGraph([mk("x", { parent: "ghost", resumedFrom: "ghost2", fallThroughOf: "ghost3" })], NOW);
     expect(g.nodes.filter((n) => n.kind === "worker")).toHaveLength(1);
     expect(g.edges).toEqual([]);
+  });
+
+  it("a window that excludes the parent yields one outside:<parentId> edge to the child", () => {
+    const stamp = (ms: number): string => {
+      const d = new Date(ms);
+      const p = (n: number): string => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    };
+    const now = new Date(2026, 11, 1, 15, 0, 0).getTime();
+    const midnight = new Date(2026, 11, 1, 0, 0, 0).getTime();
+    const sts = [
+      mk("old-parent", { started: stamp(midnight - 3_600_000), updated: stamp(midnight - 1_800_000) }), // fully before the window
+      mk("child", { started: stamp(midnight + 3_600_000), updated: stamp(midnight + 7_200_000), parent: "old-parent" }),
+    ];
+    const j = buildFlowJson(sts, [], now, "today", { open: "all" }) as { nodes: Record<string, unknown>[]; edges: { from: string; to: string; kind: string }[] };
+    const stubs = j.edges.filter((e) => e.from.startsWith("outside:"));
+    expect(stubs).toEqual([{ from: "outside:old-parent", to: expect.stringContaining("child"), kind: "parent" }]);
+    expect(j.nodes.some((n) => String(n.id).startsWith("outside:"))).toBe(false); // no stub node
+
+    // the page draws it as a dashed stub starting at the plot's left edge (x = PAD)
+    const svg = renderFlowSvg({ nodes: j.nodes, edges: j.edges, t0: 0, t1: now, pxPerMs: 0.01 });
+    expect(svg).toContain('<path d="M10 ');
+    expect(svg).toContain("from old-parent (outside this window)");
   });
 
   it("a session stub is created for a referenced session with no own status", () => {
@@ -598,6 +621,19 @@ describe("rendered SVG (flow page)", () => {
     const lay = layoutFlow(g, opts);
     return runPage(lay.nodes, g.edges, { t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, width: lay.width, height: lay.height, ticks: lay.ticks, gutter: lay.gutter });
   }
+
+  it("the page script draws an outside-window stub from the plot's left edge (x = PAD)", async () => {
+    // the origin is dropped by buildFlowGraph itself (its status is absent), so the
+    // child keeps its link as an `outside:` stub — exactly what a window excludes.
+    const g = buildFlowGraph([mk("child", { parent: "old-parent" })], NOW, [], { allStatuses: [mk("old-parent"), mk("child", { parent: "old-parent" })] });
+    expect(g.edges).toEqual([{ from: "outside:old-parent", to: "child", kind: "parent" }]);
+    const lay = layoutFlow(g, { open: allLanes(g) });
+    const remapped = remapEdges(lay.nodes, g.edges);
+    expect(remapped.filter((e) => e.from.startsWith("outside:"))).toHaveLength(1);
+    const { svg: live } = await runPage(lay.nodes, remapped, { t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, width: lay.width, height: lay.height, ticks: lay.ticks, gutter: lay.gutter });
+    expect(live.innerHTML).toContain('<path d="M10 ');
+    expect(live.innerHTML).toContain("from old-parent (outside this window)");
+  });
 
   it("draws no intersecting node rects and every node label inside its rect", async () => {
     const NOW = Date.parse("2026-11-30T00:50:00");

@@ -200,11 +200,20 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
   // edges first (under nodes). Only edges whose BOTH endpoints are in the rendered
   // node set draw — folded bars/chains have no internal edges and gutters never link.
   for (const e of edges) {
-    const a = byId[e.from], b = byId[e.to];
-    if (!a || !b) continue;
+    const b = byId[e.to];
+    if (!b) continue;
     if (hidden.has(e.kind)) continue;
     // session→worker parents are drawn as the lane trunk + tick above, not a curve
     if (e.kind === "parent" && e.from.startsWith("session:")) continue;
+    // an origin outside the window is drawn as a dashed stub from the plot's left
+    // edge into the target box — no trunk, no curve
+    if (e.from.startsWith("outside:")) {
+      const bx = Number(b.x ?? gutter), by = Number(b.y ?? 0) + NODE_H / 2;
+      out += `<path d="M${PAD} ${by} H${bx}" fill="none" style="${EDGE_STYLE[e.kind] ?? EDGE_STYLE.handoff}" stroke-dasharray="4 3"><title>from ${escXml(e.from.slice("outside:".length))} (outside this window)</title></path>`;
+      continue;
+    }
+    const a = byId[e.from];
+    if (!a) continue;
     out += `<path d="${edgePath(a, b, e.kind, NODE_H)}" fill="none" style="${EDGE_STYLE[e.kind] ?? EDGE_STYLE.handoff}"/>`;
   }
 
@@ -530,10 +539,18 @@ function render(data){
   // edges (under nodes); only between two VISIBLE nodes — folded bars and
   // chains have no internal edges, gutters never draw lines to hidden workers
   for(var i=0;i<s.edges.length;i++){
-    var e=s.edges[i],a=byId[e.from],b=byId[e.to];if(!a||!b)continue;
+    var e=s.edges[i],b=byId[e.to];if(!b)continue;
     if(hidden[e.kind])continue;
     // session→worker parents are drawn as the lane trunk + tick above, not a curve
     if(e.kind==="parent"&&e.from.indexOf("session:")===0)continue;
+    // an origin outside the window is drawn as a dashed stub from the plot's left
+    // edge into the target box — no trunk, no curve
+    if(e.from.indexOf("outside:")===0){
+      var bx=b.x||PAD,by=(b.y||0)+NODE_H/2;
+      out+='<path d="M'+PAD+' '+by+' H'+bx+'" fill="none" style="'+(EDGE_STYLE[e.kind]||EDGE_STYLE.handoff)+'" stroke-dasharray="4 3"><title>from '+esc(e.from.slice(8))+' (outside this window)</title></path>';
+      continue;
+    }
+    var a=byId[e.from];if(!a)continue;
     out+='<path d="'+edgePath(a,b,e.kind)+'" fill="none" style="'+(EDGE_STYLE[e.kind]||EDGE_STYLE.handoff)+'"/>';
   }
   // merge markers: a merged run lands on the axis at its end time
