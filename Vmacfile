@@ -2,6 +2,7 @@
 # Build once: vmac build . --project pai   (creates vmac-pai from vmac-base)
 # Run a round: vmac run pai flow-shot      (PNGs land in ~/.vmac/projects/pai/results/flow-<window>.png)
 
+FROM vmac-base
 POOL 1
 
 TASK flow-shot
