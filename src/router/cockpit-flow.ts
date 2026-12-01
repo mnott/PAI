@@ -742,12 +742,20 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       });
     }
 
-    // session-registry markers: start/end/order/idle ticks drawn even with no workers
+    // session-registry markers: start/end/order/idle ticks drawn even with no workers.
+    // A marker rides an empty row only when it collides with a worker's interval there;
+    // otherwise it shares that row (one row per lane, never a reserved phantom row).
     for (const s of sessions) {
       if (!s.markers?.length) continue;
       const label = laneId === "none" ? "No session" : laneId.slice("topic:".length);
-      let r = localRows; // markers ride the last row of the band, never collide with workers
       for (const m of s.markers) {
+        // find the first row without a worker interval at this marker's time;
+        // if every used row collides, append a fresh row after them
+        let r = 0;
+        while (occupied[r]?.some((o) => o.end + GAP_MS >= m.at && o.start - GAP_MS <= m.at)) r++;
+        occupied[r] ??= [];
+        occupied[r].push({ start: m.at, end: m.at });
+        localRows = Math.max(localRows, r + 1);
         placed.push({
           id: `${laneId}/mark:${m.kind}:${m.at}`, kind: "session", label: `${m.kind} · ${label}`, state: "live", startedAt: m.at,
           x: GUTTER + PAD + Math.max(0, m.at - t0) * pxPerMs, y: (cursor + r) * ROW_H + 40, w: MIN_W, lane: laneId, row: cursor + r,
@@ -757,9 +765,11 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
     }
 
     // the topic's band: a subtle background rect from the gutter across the full
-    // plot width over all its rows; the gutter box is exactly as tall as the band
-    const markersOwnRow = localRows > 0 && sessions.some((s) => s.markers?.length);
-    const bandRows = Math.max(1, localRows + (markersOwnRow ? 1 : 0));
+    // plot width over all its rows; the gutter box is exactly as tall as the band.
+    // Rows = rows actually used by placed boxes (markers share free rows now).
+    let usedRows = 0;
+    for (const p of placed) if (p.kind !== "band") usedRows = Math.max(usedRows, p.row - cursor + 1);
+    const bandRows = Math.max(1, usedRows);
     const label = laneId === "none" ? "No session" : laneId.slice("topic:".length);
     laid.push({
       id: `${laneId}/band`, kind: "band", label, state: "live", startedAt: sessions[0]?.startedAt ?? t0,
