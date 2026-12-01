@@ -42,7 +42,7 @@ import {
 } from "./usage.js";
 import { ledgerPath, workersLogDir } from "../workers/paths.js";
 import { appendLedger } from "../workers/ledger.js";
-import { releaseOrphanPause } from "../workers/preempt.js";
+import { releaseOrphanPause, resumePreempted } from "../workers/preempt.js";
 import { isFrozen } from "../workers/freeze.js";
 import { recordToolError } from "../workers/tool-errors.js";
 import { declaredToolNames, fixJsonReply, ToolCaseSse } from "./tool-case.js";
@@ -610,13 +610,25 @@ export function endRetryable(res: http.ServerResponse, message: string): void {
   }
 }
 
-/** ENGINE-SLOT-RELEASED ledger line: a scheduler slot freed because its client left or its upstream went quiet. */
-function ledgerSlotReleased(info: { reason: string; worker: string; engine: string; idleSec?: number }): void {
+/** ENGINE-SLOT-RELEASED: a ledger line, plus — for an idle or stale preemptor — the engine back to the runs it paused. */
+export function onSlotReleasedDefault(info: { reason: string; worker: string; engine: string; idleSec?: number }, logDir: string): void {
   try {
-    appendLedger(ledgerPath(workersLogDir(readWorkersCached())), "ENGINE-SLOT-RELEASED", info);
+    appendLedger(ledgerPath(logDir), "ENGINE-SLOT-RELEASED", info);
   } catch {
     /* the ledger is best effort */
   }
+  // an idle or stale preemptor gives the engine back: the runs it paused continue now
+  if (info.reason === "engine-idle" || info.reason === "stale") {
+    try {
+      resumePreempted(logDir, info.worker);
+    } catch {
+      /* best effort, like the ledger line */
+    }
+  }
+}
+
+function ledgerSlotReleased(info: { reason: string; worker: string; engine: string; idleSec?: number }): void {
+  onSlotReleasedDefault(info, workersLogDir(readWorkersCached()));
 }
 
 /** Log line plus a [model] tool-errors record, so `pai worker errors` keeps the data. */

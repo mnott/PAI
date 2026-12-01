@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { saveStatus, loadStatus, type WorkerStatus } from "./status.js";
 import { setWorkerPaused } from "./engine-control.js";
 import { FREEZE_CAUSE, releaseFreezePauses, releaseOrphanPause, abortStuckPreemptions, makeUrgent, resumeOrphaned, resumePreempted, resumeWorker, admitResumedWaiters, PREEMPT_ABORT_MS } from "./preempt.js";
+import { onSlotReleasedDefault } from "../router/router.js";
 import { capacityGate, liveQueue, queueDir, waitingForSlotText, writeTicket } from "./capacity.js";
 import { inheritUrgency } from "./run/gate.js";
 import { waitWhilePreempted } from "../hooks/ts/lib/worker-guard.js";
@@ -372,5 +373,23 @@ describe("pauses end with their cause (2026-11-19 idle engine)", () => {
     saveStatus(logDir, mk("U", live(), { now: true }));
     setWorkerPaused(logDir, "A", true, "preempt", "U");
     expect(releaseOrphanPause(logDir, "A", false)).toBe(false);
+  });
+});
+
+describe("an idle or stale slot release gives the engine back to the runs it paused", () => {
+  it("engine-idle (and stale) resumes the preemptor's paused victims; client-gone does not", () => {
+    const { logDir, mk, live } = setup();
+    saveStatus(logDir, mk("A", live()));
+    saveStatus(logDir, mk("C", live()));
+    saveStatus(logDir, mk("B", live(), { now: true }));
+    setWorkerPaused(logDir, "A", true, "preempt", "B");
+    setWorkerPaused(logDir, "C", true, "preempt", "B");
+    saveStatus(logDir, { ...loadStatus(logDir, "B")!, state: "done" });
+    onSlotReleasedDefault({ reason: "client-gone", worker: "B", engine: "e" }, logDir);
+    expect(loadStatus(logDir, "A")?.paused).toBe(true);
+    expect(loadStatus(logDir, "C")?.paused).toBe(true);
+    onSlotReleasedDefault({ reason: "engine-idle", worker: "B", engine: "e" }, logDir);
+    expect(loadStatus(logDir, "A")?.paused).toBeFalsy();
+    expect(loadStatus(logDir, "C")?.paused).toBeFalsy();
   });
 });
