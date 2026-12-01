@@ -378,6 +378,35 @@ describe("layoutFlow", () => {
     expect(workers[0]!.chainLen).toBe(3);
   });
 
+  it("open chain renders as one block: chainhead + 3 members, nothing interleaved", () => {
+    const g = buildFlowGraph([
+      mk("A", { started: "2026-11-29 10:00:00", updated: "2026-11-29 10:30:00" }),
+      mk("B", { resumedFrom: "A", started: "2026-11-29 10:30:00", updated: "2026-11-29 11:00:00" }),
+      mk("C", { resumedFrom: "B", started: "2026-11-29 11:00:00", updated: "2026-11-29 11:30:00" }),
+      mk("U1", { started: "2026-11-29 10:10:00", updated: "2026-11-29 10:50:00" }),
+      mk("U2", { started: "2026-11-29 10:20:00", updated: "2026-11-29 10:40:00" }),
+    ], NOW);
+    const lay = layoutFlow(g, { open: new Set(["chain:A"]) });
+    const head = lay.nodes.find((n) => n.kind === "chainhead")!;
+    expect(head).toBeTruthy();
+    expect(head.id).toBe("none/chain:A/head");
+    expect(head.row).toBeGreaterThanOrEqual(0);
+    const members = lay.nodes.filter((n) => ["none/chain:A", "none/chain:B", "none/chain:C"].includes(n.id));
+    expect(members).toHaveLength(3);
+    expect(members.map((m) => m.row).sort((a, b) => a - b)).toEqual([head.row + 1, head.row + 2, head.row + 3]);
+    const rows = new Set([head.row, head.row + 1, head.row + 2, head.row + 3]);
+    const chainMemberIds = new Set(["none/chain:A", "none/chain:B", "none/chain:C"]);
+    const unrelated = lay.nodes.filter((n) => n.kind === "worker" && !chainMemberIds.has(n.id));
+    expect(unrelated).toHaveLength(2);
+    for (const u of unrelated) expect(rows.has(u.row)).toBe(false);
+    // with the chain closed: one collapsed node, no chainhead
+    const folded = layoutFlow(g, { closed: new Set(["chain:A"]) });
+    expect(folded.nodes.some((n) => n.kind === "chainhead")).toBe(false);
+    const collapsed = folded.nodes.filter((n) => n.kind === "worker" && n.collapsed);
+    expect(collapsed).toHaveLength(1);
+    expect(collapsed[0]!.chainLen).toBe(3);
+  });
+
   it("a running lane stays open by default; an explicit closed list folds it anyway", () => {
     const g = buildFlowGraph([
       mk("live1", { state: "running", started: "2026-11-29 10:00:00", session: { id: "sA", name: "Alpha" } }),
