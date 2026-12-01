@@ -617,13 +617,18 @@ struct PopoverContent: View {
                 Text("L1 coordinates · L2 works").font(.system(size: 9)).foregroundStyle(.secondary)
                     .help("Level badges: L1 splits the work and checks results, L2 does the work. Chips: session, topic (dashed), model (↑ = cloud).")
             }
+            // Two rows so nothing truncates at the popover's width: fixed-size
+            // buttons keep their full labels, the endpoint line gets its own row.
             HStack(spacing: 8) {
                 Button("Settings…") { NSApp.activate(ignoringOtherApps: true); SettingsWindowController.shared.show() }
                 Button("Open PAI window") { openMainWindow() }
                 Button("Open cockpit") { NSWorkspace.shared.open(base.appendingPathComponent("cockpit")) }
-                Spacer()
+            }
+            .fixedSize()
+            HStack(spacing: 8) {
                 Text(endpoints.active.map { "via \($0.label) · \($0.url.host ?? "")" } ?? "no endpoint answers")
-                    .font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Spacer()
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }
             .controlSize(.small)
