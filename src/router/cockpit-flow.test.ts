@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { buildFlowGraph, buildFlowJson, flowWindowFloor, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, remapEdges, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
 import { axisInsetFor, edgePath, fitText, flowPageHtml, initialScrollFor, matchesQuery, renderFlowSvg, zoomScroll } from "./cockpit-flow-page.js";
@@ -1190,6 +1191,39 @@ describe("flow window (flow.json)", () => {
     expect(j.edges.length).toBeGreaterThan(0);
     expect(j.edges.some((e) => e.kind === "continuation")).toBe(true);
   });
+  /** The 24h fixture: a real flow.json snapshot from a VM render of main. */
+  const FIXTURE = JSON.parse(readFileSync(new URL("../../test/fixtures/flow/24h.json", import.meta.url), "utf8")) as { nodes: Record<string, unknown>[]; edges: { from: string; to: string; kind: string }[] };
+
+  it("lane bands hug their boxes: band bottom − lowest box bottom < ROW_H (fixture)", () => {
+    const ROW_H = 74;
+    const lanes = new Map<string, { bandBottom: number; lowestBox: number }>();
+    for (const n of FIXTURE.nodes) {
+      if (!n.lane) continue;
+      const lane = String(n.lane);
+      const cur = lanes.get(lane) ?? { bandBottom: 0, lowestBox: -Infinity };
+      if (n.kind === "band") cur.bandBottom = Number(n.y) + Number(n.h ?? 0);
+      else if (!String(n.id).endsWith("/gutter") && !String(n.id).endsWith("/bar")) {
+        cur.lowestBox = Math.max(cur.lowestBox, Number(n.y) + Number(n.h ?? 52));
+      }
+      lanes.set(lane, cur);
+    }
+    expect(lanes.size).toBeGreaterThan(0);
+    for (const [lane, v] of lanes) {
+      expect(v.bandBottom - v.lowestBox, `lane ${lane}`).toBeLessThan(ROW_H);
+    }
+  });
+
+  it("a chain head box shows its head run id alone on the first line", () => {
+    const svg = renderFlowSvg({ ...FIXTURE, t0: 0, t1: 1, pxPerMs: 1 });
+    // the rendered id line of a chain head must be the bare head run id,
+    // never "lane/chain:<id>/head" nor "<id>/head"
+    expect(svg).toContain(">20261130-182834-46810<");
+    // no visible text line may carry the "/head" suffix (data-id attributes keep it)
+    expect(svg.match(/>([^<]*\/head)</g)).toBe(null);
+    // no visible text line may carry the lane/chain prefix (data-id attributes keep it)
+    expect(svg.match(/>([^<]*chain:[^<]*)</g)).toBe(null);
+  });
+
   it("lays out only topics with runs in the window; running lane first", () => {
     vi.useFakeTimers();
     try {

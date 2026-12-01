@@ -249,7 +249,10 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
     } else if (kind === "session") {
       fullText = String(n.label ?? tail(id)) + "\n" + (n.sessions ? (n.sessions as string[]).join(", ") : tail(id));
     } else {
-      fullText = tail(id) + (n.label ? "\n" + n.label : "") + (n.provider || n.model ? "\n" + (n.provider ?? "") + " " + (n.model ?? "") : "") + (n.tier ? " · " + n.tier : "");
+      // a chain head box shows its head run id alone: strip the lane prefix, the
+      // "chain:" marker and the "/head" suffix — like any other worker's id line
+      const idLine = kind === "chainhead" ? (id.split("/chain:")[1]?.split("/head")[0] || id) : id;
+      fullText = tail(idLine) + (n.label ? "\n" + n.label : "") + (n.provider || n.model ? "\n" + (n.provider ?? "") + " " + (n.model ?? "") : "") + (n.tier ? " · " + n.tier : "");
     }
 
     // a gutter box shows the down-triangle only while its topic is actually unfolded (no folded bar in this lane)
@@ -320,7 +323,10 @@ function drawNode(n: Record<string, unknown>, foldedHere: boolean): string {
     // narrow bars get the compact form: state dot + short id tail ("…-81075");
     // wide bars keep the readable tail, full text always lives in the tooltip
     const compact = inner < 42;
-    const first = compact ? compactLabel(String(id), inner) : fitText(tail(id), inner);
+    // a chain head box shows its head run id alone: strip the lane prefix, the
+    // "chain:" marker and the "/head" suffix — like any other worker's id line
+    const idLine = kind === "chainhead" ? (id.split("/chain:")[1]?.split("/head")[0] || id) : id;
+    const first = compact ? compactLabel(idLine, inner) : fitText(tail(idLine), inner);
     out += (compact ? `<circle cx="${x + 13}" cy="${y + 12}" r="4" fill="${STATE_COLOR[String(n.state ?? "")] || "#8b93a7"}"/>` : "")
       + `<text x="${x + (compact ? 20 : 10)}" y="${y + 16}">${escXml(first)}</text>`
       + `<text x="${x + 10}" y="${y + 30}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
@@ -378,6 +384,9 @@ function edgePath(a,b,kind){
   var mx=(x1+x2)/2;return "M"+x1+" "+y1+" C"+mx+" "+y1+" "+mx+" "+y2+" "+x2+" "+y2;
 }
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
+// the requested window rides the query string (?window=24h) so a shot or a shared
+// link opens with the right tab highlighted and fetches matching data
+{var qp=new URLSearchParams(location.search).get("window");if(qp==="today"||qp==="24h"||qp==="7d")win=qp;}
 var zoomMul=1; // px-per-minute multiplier vs the server default; 1 = default scale
 // "open at now": the first render and every tab change jump to the current time;
 // later polls leave the user's scroll alone. A manual scroll also stops the jump.
@@ -671,7 +680,10 @@ function nodeMarkup(n,foldedTopics,t0,pxPerMs){
     }else{
       var compact=inner<42; // narrow bars: state dot + short id tail, full text in the tooltip
       if(compact)out+='<circle cx="'+(x+13)+'" cy="'+(y+12)+'" r="4" fill="'+(STATE_COLOR[n.state]||"#8b93a7")+'"/>';
-      out+='<text x="'+(x+(compact?20:10))+'" y="'+(y+16)+'">'+esc(compact?compactLabel(n.id,inner):fitText(tail(n.id),inner))+'</text>'
+      // a chain head box shows its head run id alone: strip the lane prefix, the
+      // "chain:" marker and the "/head" suffix — like any other worker's id line
+      var idLine=n.kind==="chainhead"?String(n.id).split("/chain:")[1]?.split("/head")[0]||n.id:n.id;
+      out+='<text x="'+(x+(compact?20:10))+'" y="'+(y+16)+'">'+esc(compact?compactLabel(idLine,inner):fitText(tail(idLine),inner))+'</text>'
         +'<text x="'+(x+10)+'" y="'+(y+30)+'">'+esc(fitText(n.label||"",inner))+'</text>'
         +'<text x="'+(x+10)+'" y="'+(y+44)+'" fill="#c9d2e0">'+esc(fitText((n.provider||"")+" "+(n.model||"")+(n.tier?" · "+n.tier:""),inner))+'</text>';
     }
@@ -847,7 +859,7 @@ wrap.addEventListener("touchend",function(){pinchStart=null;},{passive:true});
 
 wrap.addEventListener("scroll",function(){userScrolled=true;syncAxis();if(gutterInner)gutterInner.style.transform="translateY("+(-wrap.scrollTop)+"px)";},{passive:true});
 
-setTab("today");
+setTab(win);
 buildLegend();
 load();
 setInterval(load,3000);

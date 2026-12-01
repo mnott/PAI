@@ -42,6 +42,12 @@ function openHash(open: string): string {
   return `#open=${encodeURIComponent(open)}&closed=none`;
 }
 
+// the page's boot reads `win` from the query string, so the requested window also
+// highlights its tab and fetches with it — otherwise a 24h shot shows "Today" active
+function query(window: string): string {
+  return `?window=${encodeURIComponent(window)}`;
+}
+
 // serve the fixture + page from a local server so fetch("/cockpit/flow.json?...") works as-is
 const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
 const html = flowPageHtml();
@@ -71,7 +77,7 @@ async function main(): Promise<void> {
 
   // load the page itself from the server (same origin, so fetch("/cockpit/flow.json") works);
   // run the helper asynchronously so the event loop keeps serving while it waits for the page.
-  const url = `http://127.0.0.1:${port}/${openHash(openArg)}`;
+  const url = `http://127.0.0.1:${port}/${query(window)}${openHash(openArg)}`;
   const code = await new Promise<number>((resolve, reject) => {
     const child = spawn(helper, [url, outPath, String(width), String(height)], { stdio: "inherit" });
     child.on("error", reject);
