@@ -669,8 +669,8 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       }
       placed.push({
         ...head, match: queryActive && matching.has(w.id), id: `${laneId}/chain:${w.id}`, state: finalNode.state, startedAt: start,
-        x: GUTTER + PAD + Math.max(0, start - t0) * pxPerMs, y: (cursor + 1 + r) * ROW_H + 40, w: Math.max(MIN_W, (end - Math.max(start, t0)) * pxPerMs),
-        lane: laneId, row: cursor + 1 + r, spanEnd: end, topic: laneId.slice("topic:".length),
+        x: GUTTER + PAD + Math.max(0, start - t0) * pxPerMs, y: (cursor + r) * ROW_H + 40, w: Math.max(MIN_W, (end - Math.max(start, t0)) * pxPerMs),
+        lane: laneId, row: cursor + r, spanEnd: end, topic: laneId.slice("topic:".length),
         collapsed: !chainOpen && !!group && group.length > 1, chainLen: !chainOpen ? group?.length : undefined, memberIds: ids,
         l2Count: children.get(w.id)?.filter((c) => !group?.includes(c)).length || undefined,
       });
@@ -684,7 +684,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       for (const m of s.markers) {
         placed.push({
           id: `${laneId}/mark:${m.kind}:${m.at}`, kind: "session", label: `${m.kind} · ${label}`, state: "live", startedAt: m.at,
-          x: GUTTER + PAD + Math.max(0, m.at - t0) * pxPerMs, y: (cursor + 1 + r) * ROW_H + 40, w: MIN_W, lane: laneId, row: cursor + 1 + r,
+          x: GUTTER + PAD + Math.max(0, m.at - t0) * pxPerMs, y: (cursor + r) * ROW_H + 40, w: MIN_W, lane: laneId, row: cursor + r,
           spanEnd: m.at, topic: label, markerKind: m.kind,
         });
       }
@@ -692,7 +692,8 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
 
     // the topic's band: a subtle background rect from the gutter across the full
     // plot width over all its rows; the gutter box is exactly as tall as the band
-    const bandRows = 1 + localRows;
+    const markersOwnRow = localRows > 0 && sessions.some((s) => s.markers?.length);
+    const bandRows = Math.max(1, localRows + (markersOwnRow ? 1 : 0));
     const label = laneId === "none" ? "No session" : laneId.slice("topic:".length);
     laid.push({
       id: `${laneId}/band`, kind: "band", label, state: "live", startedAt: sessions[0]?.startedAt ?? t0,
