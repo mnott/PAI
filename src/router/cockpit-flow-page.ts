@@ -82,6 +82,26 @@ function nodeH(n: Record<string, unknown>): number {
   return Number(n.h ?? NODE_H);
 }
 
+/**
+ * SVG path for one edge between two laid nodes. A parent link (a worker that
+ * started children) or a backward link (child starts before the parent ends, so
+ * x2 < x1) draws an ELBOW: a vertical drop from the parent's bottom/top edge at
+ * the child's start x plus a 6 px stub into the child — never a curve running
+ * backward across other boxes. A successor that starts after its predecessor
+ * ends keeps the smooth bezier curve.
+ */
+export function edgePath(a: { x?: number; w?: number; y?: number }, b: { x?: number; w?: number; y?: number }, kind: string, nodeH: number): string {
+  const x1 = Number(a.x ?? GUTTER) + Number(a.w ?? MIN_W), y1 = Number(a.y ?? 0) + nodeH / 2;
+  const x2 = Number(b.x ?? GUTTER), y2 = Number(b.y ?? 0) + nodeH / 2;
+  if (kind === "parent" || x2 < x1 - 4) {
+    // elbow: drop from the parent's edge (bottom when the child is below, top when above)
+    const startY = Number(b.y ?? 0) > Number(a.y ?? 0) ? Number(a.y ?? 0) + nodeH : Number(a.y ?? 0);
+    return `M${x2} ${startY} V${y2} H${x2 + 6}`;
+  }
+  const mx = (x1 + x2) / 2;
+  return `M${x1} ${y1} C${mx} ${y1} ${mx} ${y2} ${x2} ${y2}`;
+}
+
 /** Escape for XML/SVG markup. */
 export function escXml(s: string): string {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
@@ -184,10 +204,7 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
     if (hidden.has(e.kind)) continue;
     // session→worker parents are drawn as the lane trunk + tick above, not a curve
     if (e.kind === "parent" && e.from.startsWith("session:")) continue;
-    const x1 = Number(a.x ?? gutter) + Number(a.w ?? MIN_W), y1 = Number(a.y ?? 0) + NODE_H / 2;
-    const x2 = Number(b.x ?? gutter), y2 = Number(b.y ?? 0) + NODE_H / 2;
-    const mx = (x1 + x2) / 2;
-    out += `<path d="M${x1} ${y1} C${mx} ${y1} ${mx} ${y2} ${x2} ${y2}" fill="none" style="${EDGE_STYLE[e.kind] ?? EDGE_STYLE.handoff}"/>`;
+    out += `<path d="${edgePath(a, b, e.kind, NODE_H)}" fill="none" style="${EDGE_STYLE[e.kind] ?? EDGE_STYLE.handoff}"/>`;
   }
 
   // merge markers: a merged run lands on the axis at its end time
@@ -337,6 +354,13 @@ function matchesQuery(n,q){var needle=String(q||"").trim().toLowerCase();if(!nee
 /** Horizontal scroll putting content x nowX at ~85% of the viewport, clamped to [0, max]. */
 function initialScrollFor(nowX,cw,sw){var t=nowX-0.85*cw;return Math.max(0,Math.min(t,sw-cw));}
 function nodeH(n){return n.h||NODE_H;}
+/** Edge path: parent or backward links draw an elbow (vertical drop from the
+ * parent's edge + 6px stub into the child); successors keep the bezier curve. */
+function edgePath(a,b,kind){
+  var x1=(a.x||GUTTER)+(a.w||MIN_W),y1=(a.y||0)+NODE_H/2,x2=b.x||GUTTER,y2=(b.y||0)+NODE_H/2;
+  if(kind==="parent"||x2<x1-4){var startY=(b.y>a.y)?(a.y+NODE_H):(a.y||0);return "M"+x2+" "+startY+" V"+y2+" H"+(x2+6);}
+  var mx=(x1+x2)/2;return "M"+x1+" "+y1+" C"+mx+" "+y1+" "+mx+" "+y2+" "+x2+" "+y2;
+}
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
 var zoomMul=1; // px-per-minute multiplier vs the server default; 1 = default scale
 // "open at now": the first render and every tab change jump to the current time;
@@ -503,9 +527,7 @@ function render(data){
     if(hidden[e.kind])continue;
     // session→worker parents are drawn as the lane trunk + tick above, not a curve
     if(e.kind==="parent"&&e.from.indexOf("session:")===0)continue;
-    var x1=(a.x||PAD)+(a.w||MIN_W),y1=(a.y||0)+NODE_H/2,x2=b.x||PAD,y2=(b.y||0)+NODE_H/2;
-    var mx=(x1+x2)/2;
-    out+='<path d="M'+x1+' '+y1+' C'+mx+' '+y1+' '+mx+' '+y2+' '+x2+' '+y2+'" fill="none" style="'+(EDGE_STYLE[e.kind]||EDGE_STYLE.handoff)+'"/>';
+    out+='<path d="'+edgePath(a,b,e.kind)+'" fill="none" style="'+(EDGE_STYLE[e.kind]||EDGE_STYLE.handoff)+'"/>';
   }
   // merge markers: a merged run lands on the axis at its end time
   for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(!n.merged||n.kind==="band")continue;
