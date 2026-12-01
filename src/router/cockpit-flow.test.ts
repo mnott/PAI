@@ -449,6 +449,20 @@ describe("layoutFlow", () => {
     expect(folded.nodes.find((n) => n.id === "topic:Alpha/bar")?.collapsed).toBe(true);
   });
 
+  it("an outside:<id> fallthrough edge to a node lays out without throwing and the node is not in any chain", () => {
+    const g: FlowGraph = {
+      nodes: [{ id: "w1", kind: "worker", label: "w1", state: "done", startedAt: at("10:00") }],
+      edges: [{ from: "outside:old-origin", to: "w1", kind: "fallthrough" }],
+    };
+    let lay: ReturnType<typeof layoutFlow> | undefined;
+    expect(() => { lay = layoutFlow(g, { allOpen: true }); }).not.toThrow();
+    const w1 = lay!.nodes.find((n) => n.id.endsWith(":w1"))!;
+    expect(w1).toBeTruthy();
+    // not part of a collapsed chain: no chainhead, no chainLen
+    expect(lay!.nodes.some((n) => n.kind === "chainhead")).toBe(false);
+    expect(w1.chainLen).toBeUndefined();
+  });
+
   it("remapEdges: two workers in an unfolded chain → 1 continuation edge between rendered ids; folded chain → 0 internal edges", () => {
     const g = buildFlowGraph([mk("A"), mk("B", { resumedFrom: "A" })], NOW);
     expect(g.edges.some((e) => e.kind === "continuation" && e.from === "A" && e.to === "B")).toBe(true);
