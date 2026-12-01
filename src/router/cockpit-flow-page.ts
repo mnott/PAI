@@ -55,6 +55,28 @@ export function zoomScroll(sl: number, px: number, g: number, r: number): number
   return Math.max(0, (sl + a) * r - a);
 }
 
+/** Horizontal scroll that puts content x `nowX` at ~85% of the viewport, clamped to [0, max]. */
+export function initialScrollFor(nowX: number, clientWidth: number, scrollWidth: number): number {
+  const target = nowX - 0.85 * clientWidth;
+  return Math.max(0, Math.min(target, scrollWidth - clientWidth));
+}
+
+/**
+ * Search predicate: a node matches when the lowercased query is a substring of
+ * its label, id, model or topic (lane). An empty/whitespace query matches everything.
+ */
+export function matchesQuery(node: Record<string, unknown>, q: string): boolean {
+  const needle = String(q ?? "").trim().toLowerCase();
+  if (!needle) return true;
+  const fields = [node.label, node.id, node.model, node.lane];
+  return fields.some((f) => String(f ?? "").toLowerCase().includes(needle));
+}
+
+/** Left margin that lines the axis strip up with the plot: gutter column + border + wrap's left padding. */
+export function axisInsetFor(gutterWidth: number, wrapPaddingLeft: number): number {
+  return gutterWidth + 1 + wrapPaddingLeft;
+}
+
 /** Rect height of a laid node: bands carry their own `h`, everything else is NODE_H. */
 function nodeH(n: Record<string, unknown>): number {
   return Number(n.h ?? NODE_H);
@@ -309,12 +331,50 @@ var STATE_COLOR={"running":"#6b95f5","queued":"#8b93a7","done":"#46c47a","failed
 var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6"};
 var hidden={}; // edge kinds toggled off from the legend
 var GUTTER=210,PAD=10,MIN_W=48,NODE_H=52,SESS_X=4,CHAR_W=6.2,HOUR=3600000;
+/** Search predicate: lowercased query is a substring of label, id, model or topic (lane); "" matches all. */
+function matchesQuery(n,q){var needle=String(q||"").trim().toLowerCase();if(!needle)return true;
+  return [n.label,n.id,n.model,n.lane].some(function(f){return String(f==null?"":f).toLowerCase().indexOf(needle)>=0;});}
+/** Horizontal scroll putting content x nowX at ~85% of the viewport, clamped to [0, max]. */
+function initialScrollFor(nowX,cw,sw){var t=nowX-0.85*cw;return Math.max(0,Math.min(t,sw-cw));}
 function nodeH(n){return n.h||NODE_H;}
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
 var zoomMul=1; // px-per-minute multiplier vs the server default; 1 = default scale
+// "open at now": the first render and every tab change jump to the current time;
+// later polls leave the user's scroll alone. A manual scroll also stops the jump.
+var jumped=false,userScrolled=false,pendingTab=false;
+var query="",matchIdx=-1,matches=[]; // client-side search over the last JSON (survives polls)
 var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),gutterSvg=document.getElementById("gutterSvg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
 var axisInner=document.getElementById("axisInner"),axisStrip=document.getElementById("axisStrip");
 var gutterInner=document.getElementById("gutterInner");
+var searchEl=document.getElementById("search"),searchCount=document.getElementById("searchCount");
+
+/** Client-side search over the last JSON: dim non-matching worker/bar nodes, accent-match. */
+function applySearch(){
+  var gs=svg.querySelectorAll("g.node");
+  var hit=0;
+  for(var i=0;i<gs.length;i++){
+    var g=gs[i],id=g.getAttribute("data-id")||"";
+    if(id.slice(-7)==="/gutter"){g.classList.remove("search-dim","search-hit");continue;} // fixed gutter boxes always stay normal
+    var n=null,data=lastJson;if(data){for(var j=0;j<data.nodes.length;j++)if(data.nodes[j].id===id){n=data.nodes[j];break;}}
+    var m=n?matchesQuery(n,query):true;
+    if(m){g.classList.remove("search-dim");g.classList.add("search-hit");hit++;}
+    else{g.classList.remove("search-hit");g.classList.add("search-dim");}
+  }
+  matches=[];
+  if(lastJson&&query){for(var j=0;j<lastJson.nodes.length;j++){var nn=lastJson.nodes[j];if(nn.kind==="band")continue;if(matchesQuery(nn,query))matches.push(nn);}}
+  matchIdx=-1;
+  searchCount.textContent=query?(hit+" match"+(hit===1?"":"es")):"";
+}
+
+/** Enter: scroll to the next match (horizontal + vertical) and cycle through them. */
+function gotoNextMatch(){
+  if(!matches.length)return;
+  matchIdx=(matchIdx+1)%matches.length;
+  var m=matches[matchIdx];
+  wrap.scrollLeft=Math.max(0,(m.x||PAD)-wrap.clientWidth/2);
+  wrap.scrollTop=Math.max(0,(m.y||0)-wrap.clientHeight/2);
+  syncAxis();
+}
 
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];});}
 function tail(id){var p=id.split(":");return p.length>1?p[p.length-1]:id;}
@@ -324,12 +384,14 @@ function fitText(text,w){var cap=Math.max(1,Math.floor(w/CHAR_W));if(text.length
 /** Compact label for narrow bars: "…" + short id tail, truncated to fit w. */
 function compactLabel(id,w){var s=String(id),label="…"+s.slice(-6);var cap=Math.max(1,Math.floor(w/CHAR_W));if(label.length>cap)label=label.slice(label.length-cap);return label;}
 
-/** Fold state lives in the URL hash as explicit lists: #open=a,b&closed=c,d — survives reload. */
-function readFold(){var h=location.hash.replace(/^#/,"");var o=[],c=[];
-  for(var p of h.split("&")){var kv=p.split("=");if(kv[0]==="open")o=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];else if(kv[0]==="closed")c=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];}
-  return {open:o,closed:c};}
+/** Fold state lives in the URL hash as explicit lists: #open=a,b&closed=c,d — survives reload.
+ * The search query rides along as &q= so both survive reload and polls. */
+function readFold(){var h=location.hash.replace(/^#/,"");var o=[],c=[],q="";
+  for(var p of h.split("&")){var kv=p.split("=");if(kv[0]==="open")o=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];else if(kv[0]==="closed")c=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];else if(kv[0]==="q")q=decodeURIComponent(kv[1]||"");}
+  return {open:o,closed:c,query:q};}
 function rm(a,x){var i=a.indexOf(x);if(i>=0)a.splice(i,1);}
 function writeFold(open,closed){var q="#open="+encodeURIComponent(open.join(","))+(open.length?"":"none")+"&closed="+encodeURIComponent(closed.join(","))+(closed.length?"":"none");
+  if(query)q+="&q="+encodeURIComponent(query);
   history.replaceState(null,"",location.pathname+location.search+q);}
 
 function buildLegend(){
@@ -345,8 +407,10 @@ function buildLegend(){
   });
 }
 
-/** Map ms → x on the axis; the axis spans [t0,t1] right of the label gutter. */
-function axisX(ms,t0,pxPerMs){return GUTTER+PAD+Math.max(0,ms-t0)*pxPerMs;}
+/** Map ms → x inside #wrap: the topic column is fixed outside the plot, so the
+ * axis origin inside #wrap is just PAD; server layout x values carry the gutter,
+ * which is subtracted once when rendering. */
+function axisX(ms,t0,pxPerMs){return PAD+Math.max(0,ms-t0)*pxPerMs;}
 
 /** Hour ticks by default; finer steps when zoomed in, never closer than MIN_TICK_GAP px. */
 function axisTicks(t0,t1,pxPerMs){
@@ -366,7 +430,7 @@ function axisTicks(t0,t1,pxPerMs){
 function renderAxis(data){
   var t0=data.t0||0,t1=data.t1||t0+HOUR,pxPerMs=(data.pxPerMs||0)*zoomMul;
   var ticks=axisTicks(t0,t1,pxPerMs),out="";
-  var lastX=-Infinity,W=GUTTER+PAD+(t1-t0)*pxPerMs+40;
+  var lastX=-Infinity,W=PAD+(t1-t0)*pxPerMs+40;
   for(var i=0;i<ticks.length;i++){
     if(ticks[i].x-lastX<60)continue;lastX=ticks[i].x;
     out+='<text x="'+ticks[i].x+'" y="20">'+esc(ticks[i].label)+'</text>';
@@ -382,16 +446,16 @@ function syncAxis(){axisInner.style.transform="translateX("+(-wrap.scrollLeft)+"
 function scaled(data){
   var m=zoomMul,nodes=[];
   for(var i=0;i<data.nodes.length;i++){var n=data.nodes[i];
-    if(n.kind==="band"){nodes.push(Object.assign({},n,{x:SESS_X,w:(data.width||GUTTER)-SESS_X}));continue;} // bands always span the full plot width
-    nodes.push(Object.assign({},n,{x:(n.x-GUTTER)*m+GUTTER,w:Math.max(MIN_W,(n.w||MIN_W)*m)}));}
-  var W=data.width||GUTTER;for(var i=0;i<nodes.length;i++)W=Math.max(W,nodes[i].x+(nodes[i].w||MIN_W)+40);
+    if(n.kind==="band"){nodes.push(Object.assign({},n,{x:PAD,w:(data.width||GUTTER)-GUTTER}));continue;} // bands span the plot width inside #wrap
+    nodes.push(Object.assign({},n,{x:(n.x-GUTTER)*m+PAD,w:Math.max(MIN_W,(n.w||MIN_W)*m)}));}
+  var W=(data.width||GUTTER)-GUTTER;for(var i=0;i<nodes.length;i++)W=Math.max(W,nodes[i].x+(nodes[i].w||MIN_W)+40);
   return {nodes:nodes,edges:data.edges,t0:data.t0,t1:data.t1,pxPerMs:(data.pxPerMs||0)*m,gutter:GUTTER,width:W,height:data.height};
 }
 
 function render(data){
   var s=scaled(data);
   var W=0,H=0;
-  for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(n.kind==="band")continue;W=Math.max(W,(n.x||GUTTER)+(n.w||MIN_W)+40);H=Math.max(H,(n.y||0)+nodeH(n)+70);}
+  for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(n.kind==="band")continue;W=Math.max(W,(n.x||PAD)+(n.w||MIN_W)+40);H=Math.max(H,(n.y||0)+nodeH(n)+70);}
   if(s.width!==undefined)W=Math.max(W,s.width);if(s.height!==undefined)H=Math.max(H,s.height);
   var fw=Math.max(W,600),fh=Math.max(H,120);
   svg.setAttribute("width",fw);svg.setAttribute("height",fh);
@@ -403,7 +467,7 @@ function render(data){
   // topic bands: subtle background from the gutter across the full plot width over
   // all the topic's rows, drawn under everything; topic name at its top-left corner
   for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(n.kind!=="band")continue;
-    var bx=n.x||SESS_X,by=n.y||0,bw=n.w||(GUTTER-SESS_X),bh=nodeH(n);
+    var bx=n.x||PAD,by=n.y||0,bw=n.w||((data.width||GUTTER)-GUTTER),bh=nodeH(n);
     out+='<g class="band" data-id="'+esc(n.id)+'">'
       +'<rect x="'+bx+'" y="'+by+'" width="'+bw+'" height="'+bh+'" rx="10" fill="#243156" opacity="0.35"/></g>';}
   // session→worker parents render as ONE horizontal trunk per lane plus a tick
@@ -415,11 +479,11 @@ function render(data){
       if(e.kind==="parent"&&e.from.indexOf("session:")===0&&byId[e.to]&&byId[e.to].lane===lanes[li])rooted.push(e);}
     if(!rooted.length)continue;
     var gn=byId[lanes[li]+"/gutter"];var ty=(gn?gn.y:0)+NODE_H/2,spanEnd=-Infinity;
-    for(var i=0;i<rooted.length;i++){var t=byId[rooted[i].to];var tx=t.x||GUTTER,tw=t.w||MIN_W;if(tx+tw>spanEnd)spanEnd=tx+tw;}
+    for(var i=0;i<rooted.length;i++){var t=byId[rooted[i].to];var tx=t.x||PAD,tw=t.w||MIN_W;if(tx+tw>spanEnd)spanEnd=tx+tw;}
     var gx=(gn?gn.x:4)+(gn?gn.w:GUTTER-4);
     out+='<line x1="'+gx+'" y1="'+ty+'" x2="'+spanEnd+'" y2="'+ty+'" stroke="#6b95f5" stroke-width="1.6"/>';
     for(var i=0;i<rooted.length;i++){var t=byId[rooted[i].to];
-      out+='<line x1="'+(t.x||GUTTER)+'" y1="'+ty+'" x2="'+(t.x||GUTTER)+'" y2="'+((t.y||0)+NODE_H/2)+'" stroke="#6b95f5" stroke-width="1.6"/>';}
+      out+='<line x1="'+(t.x||PAD)+'" y1="'+ty+'" x2="'+(t.x||PAD)+'" y2="'+((t.y||0)+NODE_H/2)+'" stroke="#6b95f5" stroke-width="1.6"/>';}
   }
   // edges (under nodes); only between two VISIBLE nodes — folded bars and
   // chains have no internal edges, gutters never draw lines to hidden workers
@@ -428,7 +492,7 @@ function render(data){
     if(hidden[e.kind])continue;
     // session→worker parents are drawn as the lane trunk + tick above, not a curve
     if(e.kind==="parent"&&e.from.indexOf("session:")===0)continue;
-    var x1=(a.x||GUTTER)+(a.w||MIN_W),y1=(a.y||0)+NODE_H/2,x2=b.x||GUTTER,y2=(b.y||0)+NODE_H/2;
+    var x1=(a.x||PAD)+(a.w||MIN_W),y1=(a.y||0)+NODE_H/2,x2=b.x||PAD,y2=(b.y||0)+NODE_H/2;
     var mx=(x1+x2)/2;
     out+='<path d="M'+x1+' '+y1+' C'+mx+' '+y1+' '+mx+' '+y2+' '+x2+' '+y2+'" fill="none" style="'+(EDGE_STYLE[e.kind]||EDGE_STYLE.handoff)+'"/>';
   }
@@ -463,7 +527,7 @@ function nodeMarkup(n,foldedTopics){
     var cls=n.kind==="session"?("node sess"+(collapsed?" bar":"")):"node worker";
     var extra=(n.cloud?" cloud":"")+(n.merged?" merged":"");
     var fill=collapsed?"#31405e":(n.kind==="session"?"#243156":(STATE_COLOR[n.state]||"#8b93a7"));
-    var x=n.x||GUTTER,y=n.y||0,w=n.w||MIN_W;
+    var x=n.x||PAD,y=n.y||0,w=n.w||MIN_W;
     var inner=Math.max(8,w-12); // text starts 10 px in, keeps ≥2 px of right margin
     var foldId=collapsed?n.id:(n.kind==="session"?n.id:"");
     // a gutter box shows ▾ only while its topic is actually unfolded (no folded bar in this lane)
@@ -564,9 +628,25 @@ function load(){
     lastJsonRaw=txt;var data=JSON.parse(txt);lastJson=data;
     // right after midnight "today" is nearly empty: show the last 24 h instead
     if(win==="today"&&todayIsThin(data,Date.now())){win="24h";lastJsonRaw=null;setTab("24h");return load();}
-    scrollX=wrap.scrollLeft;scrollY=wrap.scrollTop;
-    render(data);wireFold();
-    wrap.scrollLeft=scrollX;wrap.scrollTop=scrollY;syncAxis();
+    var prevScroll=wrap.scrollLeft;
+    scrollX=prevScroll;scrollY=wrap.scrollTop;
+    render(data);wireFold();applySearch();
+    // "open at now": jump to the current time on the first render and after a tab
+    // change (Today/24h/7d); later polls keep the user's scroll. A manual scroll
+    // since the last render means the user is driving — never fight them.
+    var wantJump=!jumped||pendingTab;
+    pendingTab=false;
+    if(wantJump&&!userScrolled&&wrap.scrollLeft===prevScroll){
+      jumped=true;
+      var cw=wrap.clientWidth,sw=wrap.scrollWidth;
+      if(isFinite(cw)&&isFinite(sw)){
+        wrap.scrollLeft=initialScrollFor(axisX(Date.now(),data.t0||0,(data.pxPerMs||0)*zoomMul),cw,sw);
+      }
+    } else {
+      jumped=true;
+      wrap.scrollLeft=scrollX;wrap.scrollTop=scrollY;
+    }
+    syncAxis();
     stamp.textContent="live · "+new Date().toLocaleTimeString()+" · "+data.nodes.length+" nodes, "+data.edges.length+" edges";
   }).catch(function(e){stamp.textContent="fetch failed: "+e.message;});
 }
@@ -575,10 +655,20 @@ function setTab(w){var bs=document.querySelectorAll("#tabs button");for(var i=0;
 
 document.getElementById("tabs").addEventListener("click",function(e){
   var b=e.target.closest?e.target.closest("button"):null;if(!b)return;
-  win=b.getAttribute("data-w");lastJsonRaw=null;
+  win=b.getAttribute("data-w");lastJsonRaw=null;pendingTab=true;
   setTab(win);
   load();
 });
+
+// search: typed live over the last JSON; Enter cycles matches, Escape clears.
+searchEl.addEventListener("input",function(){query=searchEl.value||"";applySearch();writeFold(readFold().open,readFold().closed);});
+searchEl.addEventListener("keydown",function(e){
+  if(e.key==="Enter"){e.preventDefault();gotoNextMatch();}
+  else if(e.key==="Escape"){e.preventDefault();query="";searchEl.value="";applySearch();writeFold(readFold().open,readFold().closed);}
+});
+// restore the query from the hash on boot so a reload keeps the search
+var boot=readFold();
+if(boot.query){query=boot.query;searchEl.value=boot.query;}
 // Expand all / Collapse all are explicit states, not toggles: the server maps
 // the value "all" to every lane and chain open (or closed), regardless of defaults.
 document.getElementById("expandAll").addEventListener("click",function(){writeFold(["all"],[]);lastJsonRaw=null;load();});
@@ -586,7 +676,7 @@ document.getElementById("collapseAll").addEventListener("click",function(){write
 
 /** Zoom the TIME axis: multiply px-per-minute around the pointer, re-render (labels stay crisp). */
 function zoomScroll(sl,px,g,r){var a=Math.max(0,px-g);return Math.max(0,(sl+a)*r-a);}
-function setZoom(m,px){var old=zoomMul;zoomMul=Math.min(16,Math.max(0.25,m));if(!lastJson)return;var r=zoomMul/old;var p=(px==null)?wrap.clientWidth/2:px;var sl=zoomScroll(wrap.scrollLeft,p,GUTTER,r);render(lastJson);wrap.scrollLeft=sl;if(typeof syncAxis==="function")syncAxis();}
+function setZoom(m,px){var old=zoomMul;zoomMul=Math.min(16,Math.max(0.25,m));if(!lastJson)return;var r=zoomMul/old;var p=(px==null)?wrap.clientWidth/2:px;var sl=zoomScroll(wrap.scrollLeft,p,PAD,r);render(lastJson);wrap.scrollLeft=sl;if(typeof syncAxis==="function")syncAxis();}
 document.getElementById("zoomIn").addEventListener("click",function(){setZoom(zoomMul*1.5);});
 document.getElementById("zoomOut").addEventListener("click",function(){setZoom(zoomMul/1.5);});
 document.getElementById("resetZoom").addEventListener("click",function(){setZoom(1);});
@@ -612,7 +702,7 @@ wrap.addEventListener("touchstart",function(e){if(e.touches.length===2){pinchSta
 wrap.addEventListener("touchmove",function(e){if(pinchStart&&e.touches.length===2){var d=touchDist(e.touches);if(d>0)setZoom(pinchMul*(d/pinchStart));}},{passive:true});
 wrap.addEventListener("touchend",function(){pinchStart=null;},{passive:true});
 
-wrap.addEventListener("scroll",function(){syncAxis();if(gutterInner)gutterInner.style.transform="translateY("+(-wrap.scrollTop)+"px)";},{passive:true});
+wrap.addEventListener("scroll",function(){userScrolled=true;syncAxis();if(gutterInner)gutterInner.style.transform="translateY("+(-wrap.scrollTop)+"px)";},{passive:true});
 
 setTab("today");
 buildLegend();
@@ -640,10 +730,18 @@ h1{font-size:15px;margin:0;font-weight:600}
 #legend .sw{display:inline-block;width:22px;height:3px;margin-right:4px;vertical-align:middle}
 #legend .box{display:inline-block;width:14px;height:10px;margin-right:4px;border-radius:3px;vertical-align:middle}
 #legend button{background:none;border:none;color:inherit;font:inherit;cursor:pointer;padding:0}
-/* the axis lives in a fixed strip above the scrolling plot, synced to scrollLeft */
-#axisStrip{flex:0 0 auto;position:relative;height:28px;overflow:hidden;border-bottom:1px solid var(--line);background:var(--bg)}
+#search{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:3px 10px;font:inherit;min-width:140px;outline:none}
+#search:focus{border-color:var(--acc)}
+#search::placeholder{color:var(--dim)}
+#searchCount{color:var(--dim);font-size:11px;min-width:44px}
+/* the axis lives in a fixed strip above the scrolling plot, synced to scrollLeft;
+   it sits in the same column as #wrap: the fixed gutter column + its 1px border
+   plus the wrap's 14px left padding, so tick T lands exactly above axisX(T) */
+#axisStrip{flex:0 0 auto;position:relative;height:28px;overflow:hidden;border-bottom:1px solid var(--line);background:var(--bg);margin-left:225px}
 #axisInner{position:absolute;top:0;left:0;white-space:nowrap}
 #axisInner svg text{font-size:11px;fill:var(--dim)}
+.search-dim{opacity:0.25}
+.search-hit rect{stroke:var(--acc);stroke-width:2.4}
 /* one scrolling container filling the rest of the window, so its horizontal
    scrollbar sits at the very bottom of the viewport */
 /* fixed topic gutter column: OUTSIDE #wrap, so it never scrolls horizontally;
@@ -670,6 +768,7 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
 <button class="toolbtn" id="expandAll">Expand all</button>
 <button class="toolbtn" id="collapseAll">Collapse all</button>
 <div id="zoom"><button class="toolbtn" id="zoomOut">−</button><button class="toolbtn" id="resetZoom">Reset zoom</button><button class="toolbtn" id="zoomIn">+</button></div>
+<input id="search" type="search" placeholder="Search runs" autocomplete="off"><span id="searchCount"></span>
 <span id="stamp">loading…</span></header>
 <div id="legend"></div>
 </div>
