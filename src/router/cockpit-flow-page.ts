@@ -19,6 +19,7 @@ const EDGE_STYLE: Record<string, string> = {
   fallthrough: "stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4",
   handoff: "stroke:#e8873a;stroke-width:1.6",
   escalation: "stroke:#e8873a;stroke-width:1.6;stroke-dasharray:6 3",
+  sametask: "stroke:#8b93a7;stroke-width:1;stroke-dasharray:2 3",
 };
 
 /** Approximate width (px) of one character at the page's 11px system font. */
@@ -367,7 +368,7 @@ export function wrapSvg(inner: string, w: number, h: number): string {
 /** Page script: runs in the browser only. No DOM/window access at module load. */
 const PAGE_SCRIPT = String.raw`(function(){
 var STATE_COLOR={"running":"#6b95f5","queued":"#8b93a7","done":"#46c47a","failed":"#ef6b6b","lost":"#ef6b6b","killed":"#ef6b6b","review":"#e8a43a","asking":"#e8a43a","deepfrozen":"#9a6bd8","live":"#6b95f5"};
-var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6","escalation":"stroke:#e8873a;stroke-width:1.6;stroke-dasharray:6 3"};
+var EDGE_STYLE={"parent":"stroke:#6b95f5;stroke-width:1.6","continuation":"stroke:#e4e8f1;stroke-width:1.4;stroke-dasharray:6 4","fallthrough":"stroke:#8b93a7;stroke-width:1.2;stroke-dasharray:2 4","handoff":"stroke:#e8873a;stroke-width:1.6","escalation":"stroke:#e8873a;stroke-width:1.6;stroke-dasharray:6 3","sametask":"stroke:#8b93a7;stroke-width:1;stroke-dasharray:2 3"};
 var hidden={}; // edge kinds toggled off from the legend
 var GUTTER=210,PAD=10,MIN_W=48,NODE_H=52,SESS_X=4,CHAR_W=6.2,HOUR=3600000;
 /** Search predicate: lowercased query is a substring of label, id, model or topic (lane); "" matches all. */
@@ -434,8 +435,14 @@ function applyFocus(){
   if(!focusId||!lastJson||!lastById||!lastById[focusId]){
     for(var i=0;i<gs.length;i++)gs[i].classList.remove("dim");
     for(var i=0;i<ps.length;i++){ps[i].classList.remove("dim");ps[i].classList.remove("hot");}
+    var gutterGs0=gutterSvg?gutterSvg.querySelectorAll("g[data-id]"):[];
+    for(var i=0;i<gutterGs0.length;i++)gutterGs0[i].classList.remove("focus");
     if(panel)panel.style.display="none";return;}
   var set=trailOf(focusId,lastJson);
+  var gutterGs=gutterSvg?gutterSvg.querySelectorAll("g[data-id]"):[];
+  var laneId=(lastById[focusId]&&lastById[focusId].lane)||"";
+  for(var i=0;i<gutterGs.length;i++){var gid=gutterGs[i].getAttribute("data-id")||"";
+    gutterGs[i].classList.toggle("focus",gid===laneId+"/gutter");}
   for(var i=0;i<gs.length;i++){var id=gs[i].getAttribute("data-id")||"";
     if(id.slice(-5)==="/band"||id.slice(-7)==="/gutter")continue;
     if(set[id])gs[i].classList.remove("dim");else gs[i].classList.add("dim");}
@@ -446,6 +453,20 @@ function applyFocus(){
   var items=[];for(var k in set){var n=lastById[k];if(n&&n.kind!=="band"&&k.slice(-7)!=="/gutter")items.push(n);}
   items.sort(function(a,b){return (a.startedAt||0)-(b.startedAt||0);});
   var h='<div class="fp-head">Trail ('+items.length+') <button id="fpClose">×</button></div>';
+  if(items.length){
+    var earliest=items[0];
+    var sessEdge=null;
+    for(var i=0;i<lastJson.edges.length;i++){var e=lastJson.edges[i];
+      if(e.from.indexOf("session:")===0&&e.to===earliest.id){sessEdge=e;break;}}
+    if(sessEdge){
+      var laneName=String(earliest.lane||"").replace(/^topic:/,"");
+      var t=earliest.startedAt?new Date(earliest.startedAt):null;
+      if(t&&!isNaN(t.getTime())){
+        var hh=t.getHours(),mm=t.getMinutes();
+        h+='<div class="fp-dim">started by '+esc(laneName)+' at '+(hh<10?"0"+hh:hh)+':'+(mm<10?"0"+mm:mm)+'</div>';
+      }
+    }
+  }
   for(var i=0;i<items.length;i++){var n=items[i];var dur=n.spanEnd&&n.startedAt?Math.round((n.spanEnd-n.startedAt)/60000)+" min":"";
     h+='<div class="fp-item'+(n.id===focusId?" fp-me":"")+'" data-goto="'+esc(n.id)+'"><b>'+esc(String(n.id).split("/").pop().replace("chain:",""))+'</b> '+esc(n.state||"")+' · '+esc(dur)+'<br>'+esc(n.label||"")+'<br><span class="fp-dim">'+esc((n.provider||"")+" "+(n.model||""))+'</span></div>';}
   panel.innerHTML=h;panel.style.display="block";
@@ -487,7 +508,8 @@ function writeFold(open,closed){var q="#open="+encodeURIComponent(open.join(",")
 
 function buildLegend(){
   var el=document.getElementById("legend"),h="";
-  for(var k in EDGE_STYLE){h+='<button class="lg-toggle" data-kind="'+k+'"><i class="sw" style="border-top:3px '+(EDGE_STYLE[k].indexOf("dasharray")>=0?"dashed":"solid")+' '+/stroke:(#[0-9a-f]+)/.exec(EDGE_STYLE[k])[1]+'"></i>'+k+'</button>';}
+  var kindNames={sametask:"same task"};
+  for(var k in EDGE_STYLE){h+='<button class="lg-toggle" data-kind="'+k+'"><i class="sw" style="border-top:3px '+(EDGE_STYLE[k].indexOf("dasharray")>=0?"dashed":"solid")+' '+/stroke:(#[0-9a-f]+)/.exec(EDGE_STYLE[k])[1]+'"></i>'+(kindNames[k]||k)+'</button>';}
   for(var s in STATE_COLOR){if(s==="live")continue;h+='<span><i class="box" style="background:'+STATE_COLOR[s]+'"></i>'+s+'</span>';}
   h+='<span><i class="box" style="background:#181c26;border:1px dashed #e8873a"></i>cloud handoff</span><span><i class="box" style="background:#181c26;border:2.4px solid #46c47a"></i>merged</span>';
   h+='<span><i class="box" style="background:#0d1117;opacity:.55"></i>▨ waiting for an engine slot</span>';
@@ -651,13 +673,13 @@ function nodeMarkup(n,foldedTopics,t0,pxPerMs){
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);fullText=(n.label||"")+"\n"+parts.join(" · ")+(n.merged?"\nmerged":"");}
     else if(n.kind==="session"){fullText=(n.label||shortId(tail(n.id)))+"\n"+(n.sessions?n.sessions.map(shortId).join(" "):tail(n.id))+(n.merged?"\nmerged":"");}
     else{fullText=tail(n.id)+(n.label?"\n"+n.label:"")+(n.provider||n.model?"\n"+(n.provider||"")+" "+(n.model||""):"")+(n.tier?" · "+n.tier:"")+(n.merged?"\nmerged":"");title2=n.cloud?" ☁":"";}
-    var hit=foldId?' style="cursor:pointer"':'';
     // SVG triangle disclosure glyph at the left edge of every foldable item (text glyphs render as bullets in WKWebView)
     var chevPath=foldId?((n.kind==="chainhead"||!foldedHere)?'<path d="M '+(x+7)+' '+(y+10)+' l8 0 l-4 6 z" fill="#c8d0e0"/>':'<path d="M '+(x+8)+' '+(y+9)+' l6 4 l-6 4 z" fill="#c8d0e0"/>'):"";
+    var chev=foldId?'<g class="chev" data-fold="'+esc(foldId)+'" style="cursor:pointer"><rect x="'+(x+3)+'" y="'+(y+5)+'" width="16" height="16" fill="transparent"/>'+chevPath+'</g>':"";
     // the full text goes in data-tip, consumed by the custom #tip div; a native <title>
     // would stack a second browser tooltip on top of it
-    out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+(foldId?' data-fold="'+esc(foldId)+'"':"")+openAttr+' data-tip="'+esc(fullText)+'">'
-      +'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+nodeH(n)+'" rx="8" fill="'+fill+'"'+hit
+    out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+((foldId&&String(n.id).slice(-7)==="/gutter")?' data-fold="'+esc(foldId)+'"':"")+openAttr+' data-tip="'+esc(fullText)+'">'
+      +'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+nodeH(n)+'" rx="8" fill="'+fill+'"'
       +(n.cloud?' stroke-dasharray="5 3" stroke="#e8873a"':"")+(n.merged?' stroke="#46c47a" stroke-width="2.4"':"")+'/>';
     // waiting-for-an-engine-slot spans: a lighter shade + hatch under the labels
     if(n.waits&&n.waits.length){
@@ -671,15 +693,15 @@ function nodeMarkup(n,foldedTopics,t0,pxPerMs){
       }
     }
     if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);
-      out+=chevPath+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||"",inner))+'</text>'
+      out+=chev+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||"",inner))+'</text>'
         +'<text x="'+(x+20)+'" y="'+(y+30)+'" fill="#c9d2e0">'+esc(fitText(parts.join(" · "),inner))+'</text>';
     }else if(collapsed){
-      out+=chevPath+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||"",inner))+'</text>';
+      out+=chev+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||"",inner))+'</text>';
       var badge=n.chainLen?"x"+n.chainLen:(n.l2Count?"+"+n.l2Count+" L2":"");
       if(badge)out+='<text x="'+(x+w-30)+'" y="'+(y+16)+'" fill="#c9d2e0" font-size="10">'+esc(badge)+'</text>';
     }else if(n.kind==="session"){
       var subs=n.sessions?n.sessions.map(shortId).join(" "):tail(n.id);
-      out+=chevPath+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||shortId(tail(n.id)),inner))+'</text>'
+      out+=chev+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||shortId(tail(n.id)),inner))+'</text>'
         +'<text x="'+(x+20)+'" y="'+(y+30)+'" fill="#8b93a7">'+esc(fitText(subs,inner))+'</text>';
     }else{
       var compact=inner<42; // narrow bars: state dot + short id tail, full text in the tooltip
@@ -734,8 +756,8 @@ function wireFold(){
 }
 
 svg.addEventListener("click",function(e){
+  if(e.target.closest&&e.target.closest("[data-fold]"))return;  // folds fold, they do not focus
   var g=e.target.closest?e.target.closest("g[data-id]"):null;
-  if(g&&g.getAttribute("data-fold"))return;            // bars/chain heads fold, they do not focus
   if(!g){if(focusId)setFocus(null);return;}            // empty plot clears
   var id=g.getAttribute("data-id")||"";if(id.slice(-5)==="/band"){if(focusId)setFocus(null);return;}
   setFocus(id===focusId?null:id);
@@ -909,6 +931,7 @@ path.hot,line.hot{stroke-width:3.2px!important;opacity:1}
 .fp-item:hover{background:rgba(255,255,255,.06)}
 .fp-me{outline:1px solid var(--acc)}
 .fp-dim{color:var(--dim)}
+#gutterSvg g.focus rect{stroke:var(--acc);stroke-width:2px}
 /* one scrolling container filling the rest of the window, so its horizontal
    scrollbar sits at the very bottom of the viewport */
 /* fixed topic gutter column: OUTSIDE #wrap, so it never scrolls horizontally;
