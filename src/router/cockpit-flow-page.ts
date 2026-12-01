@@ -607,20 +607,33 @@ function nodeMarkup(n,foldedTopics){
 /** Click a gutter box or a collapsed bar/chain to toggle its fold state.
  * One delegated listener on the svg: WKWebView re-creates nodes on every
  * innerHTML swap, so per-node listeners are lost and clicks go dead. */
+function onFoldClick(e){
+  var g=e.target.closest?e.target.closest("[data-fold]"):null;if(!g)return;
+  var id=g.getAttribute("data-fold");if(!id)return;
+  id=id.replace(/\/(bar|gutter)$/,"");
+  // decide fold state from what is rendered, not from the hash guess:
+  // a lane is folded iff its summary bar (<id>/bar) is collapsed; a chain is folded
+  // iff its chain node is collapsed
+  var folded=false;
+  if(lastJson&&lastJson.nodes){
+    if(id.indexOf("chain:")===0){
+      var head=id.slice("chain:".length);
+      for(var i=0;i<lastJson.nodes.length;i++){var n=lastJson.nodes[i];
+        if(n.collapsed&&String(n.id).slice(-("/chain:"+head).length)==="/chain:"+head){folded=true;break;}}
+    }else{
+      for(var i=0;i<lastJson.nodes.length;i++){var n=lastJson.nodes[i];
+        if(n.collapsed&&String(n.id)===id+"/bar"){folded=true;break;}}
+    }
+  }
+  var isOpen=!folded;
+  var f=readFold();
+  if(isOpen){rm(f.open,id);f.closed.push(id);}
+  else{rm(f.closed,id);f.open.push(id);}
+  writeFold(f.open,f.closed);lastJsonRaw=null;load();
+}
 function wireFold(){
-  if(svg._foldWired)return;
-  svg._foldWired=true;
-  svg.addEventListener("click",function(e){
-    var g=e.target.closest?e.target.closest("[data-fold]"):null;if(!g)return;
-    var id=g.getAttribute("data-fold");if(!id)return;
-    id=id.replace(/\/(bar|gutter)$/,"");
-    var f=readFold();
-    var allO=f.open.indexOf("all")>=0, allC=f.closed.indexOf("all")>=0;
-    var isOpen = f.closed.indexOf(id)>=0 ? false : f.open.indexOf(id)>=0 ? true : allC ? false : allO ? true : !!g.getAttribute("data-open");
-    if(isOpen){rm(f.open,id);f.closed.push(id);}
-    else{rm(f.closed,id);f.open.push(id);}
-    writeFold(f.open,f.closed);lastJsonRaw=null;load();
-  });
+  if(svg&&!svg._foldWired){svg._foldWired=true;svg.addEventListener("click",onFoldClick);}
+  if(gutterSvg&&!gutterSvg._foldWired){gutterSvg._foldWired=true;gutterSvg.addEventListener("click",onFoldClick);}
 }
 
 function wireTips(){
