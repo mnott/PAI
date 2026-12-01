@@ -17,6 +17,7 @@ import { readDeepfreeze } from "../workers/deepfreeze.js";
 import { createHash } from "node:crypto";
 import { cockpitHtml } from "./cockpit-page.js";
 import { buildFlowJson, emptyFilterState, type FlowSessionEntry } from "./cockpit-flow.js";
+import { routerWaitSpans } from "../workers/active-time.js";
 import { flowPageHtml } from "./cockpit-flow-page.js";
 import { resolveFromModule } from "../module-paths.js";
 import { expandHome, loadConfig, paiConfigFilePath, readMainConfigRaw } from "../daemon/config.js";
@@ -1832,7 +1833,7 @@ export function handleCockpit(
         const raw = url.searchParams.get(key) ?? "";
         for (const v of raw.split(",").filter(Boolean)) set.add(v);
       }
-      send(200, "application/json", JSON.stringify(buildFlowJson(statuses, registry, now, win, { open: url.searchParams.get("open") ?? "", closed: url.searchParams.get("closed") ?? "", filters })));
+      send(200, "application/json", JSON.stringify(buildFlowJson(statuses, registry, now, win, { open: url.searchParams.get("open") ?? "", closed: url.searchParams.get("closed") ?? "", filters, waitsOf: (id) => routerWaitSpans(logDir, id) })));
     } catch (e) {
       send(500, "application/json", JSON.stringify({ error: (e as Error).message }));
     }

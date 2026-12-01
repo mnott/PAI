@@ -37,6 +37,8 @@ export interface FlowNode {
   merged?: boolean;
   /** The launching session's id (raw, no `session:` prefix), for lane grouping. */
   sessionId?: string;
+  /** Spans [queuedAt, dispatchedAt] of this run's requests that waited over 1 s for an engine slot. */
+  waits?: Array<[number, number]>;
 }
 
 export interface FlowEdge {
@@ -87,7 +89,7 @@ export interface FlowSessionEntry {
  */
 export function buildFlowGraph(
   statuses: WorkerStatus[], now: number, sessions: FlowSessionEntry[] = [],
-  opts: { allStatuses?: WorkerStatus[] } = {},
+  opts: { allStatuses?: WorkerStatus[]; waitsOf?: (id: string) => Array<[number, number]> } = {},
 ): FlowGraph {
   const nodes = new Map<string, FlowNode>();
   // origins whose status exists but lies outside the window (so it is not a node)
@@ -135,6 +137,7 @@ export function buildFlowGraph(
       ...(sess?.id ? { local: true, sessionId: sess.id } : {}),
       ...(s.handoffNote || s.handoffMin ? { cloud: true } : {}),
       ...(s.merged ? { merged: true } : {}),
+      ...((() => { const ws = opts.waitsOf?.(s.id) ?? []; return ws.length ? { waits: ws } : {}; })()),
     };
     nodes.set(s.id, node);
 
@@ -434,6 +437,15 @@ function spanOf(n: FlowNode): { start: number; end: number } {
   return { start, end: Math.max(n.endedAt ?? start + LIVE_SPAN_MS, start + LIVE_SPAN_MS) };
 }
 
+/** A laid node keeps only the wait spans overlapping [t0, t1]; fully outside spans are dropped. */
+function clipWaits(waits: Array<[number, number]> | undefined, t0: number, t1: number): Array<[number, number]> | undefined {
+  if (!waits?.length) return undefined;
+  const out = waits
+    .map(([a, b]): [number, number] => [Math.max(a, t0), Math.min(b, t1)])
+    .filter(([a, b]) => b > a);
+  return out.length ? out : undefined;
+}
+
 /** A run is "active" while it is not in a terminal state — these stay unfolded by default. */
 const ACTIVE_STATES = new Set(["running", "queued", "asking"]);
 function isActive(n: FlowNode): boolean {
@@ -681,6 +693,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
             x: xOf(sp.start), y: (cursor + r0 + 1 + k) * ROW_H + 40, w: wOf(sp.start, sp.end), lane: laneId, row: cursor + r0 + 1 + k,
             spanEnd: sp.end, topic, collapsed: false, memberIds: [m.id],
             l2Count: children.get(m.id)?.filter((c) => !group.includes(c)).length || undefined,
+            waits: clipWaits(m.waits, t0, t1),
           });
         });
         continue;
@@ -725,6 +738,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
         lane: laneId, row: cursor + r, spanEnd: end, topic: laneId.slice("topic:".length),
         collapsed: !chainOpen && !!group && group.length > 1, chainLen: !chainOpen ? group?.length : undefined, memberIds: ids,
         l2Count: children.get(w.id)?.filter((c) => !group?.includes(c)).length || undefined,
+        waits: clipWaits(head.waits, t0, t1),
       });
     }
 
@@ -838,12 +852,12 @@ export function filterStatusesToWindow(statuses: WorkerStatus[], floor: number):
 /** Everything /cockpit/flow.json serves: window → graph → layout → remapped edges. */
 export function buildFlowJson(
   statuses: WorkerStatus[], registry: FlowSessionEntry[], now: number, win: string | null | undefined,
-  opts: { open?: string; closed?: string; filters?: FlowFilterState } = {},
+  opts: { open?: string; closed?: string; filters?: FlowFilterState; waitsOf?: (id: string) => Array<[number, number]> } = {},
 ): Record<string, unknown> {
   const floor = flowWindowFloor(win, now);
   const kept = filterStatusesToWindow(statuses, floor);
   const reg = registry.filter((e) => (e.startedAt ?? 0) >= floor || (e.endedAt ?? 0) >= floor || e.state === "live" || e.state === "idle");
-  const graph = buildFlowGraph(kept, now, reg, { allStatuses: statuses });
+  const graph = buildFlowGraph(kept, now, reg, { allStatuses: statuses, waitsOf: opts.waitsOf });
   const openRaw = opts.open ?? "", closedRaw = opts.closed ?? "";
   const lay = layoutFlow(graph, {
     allOpen: openRaw === "all", allClosed: closedRaw === "all",

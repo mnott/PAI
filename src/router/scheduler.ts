@@ -164,6 +164,8 @@ export interface WorkerAcct {
   /** controls as of the last snapshot */
   priority?: Priority;
   paused?: boolean;
+  /** spans [queuedAt, dispatchedAt] of this worker's requests that waited over 1 s for an engine slot; adjacent spans merged, last 200 kept */
+  waits?: Array<[number, number]>;
 }
 
 /** What the router knows of an interactive request (x-pai-interactive, x-pai-failover). */
@@ -508,6 +510,13 @@ export class RequestScheduler {
       const a = this.acct(w.worker, w.session, engineName);
       a.requests++;
       a.waitMsTotal += waitedMs;
+      if (waitedMs > 1000) {
+        const ws = (a.waits ??= []);
+        const last = ws[ws.length - 1];
+        if (last && w.at - last[1] < 2000) last[1] = start; // merge back-to-back waits
+        else ws.push([w.at, start]);
+        if (ws.length > 200) ws.splice(0, ws.length - 200);
+      }
       a.lastWaitMs = waitedMs;
       a.activeSince = start;
       const sa = w.interactive ? this.sessions.get(w.session) : undefined;
