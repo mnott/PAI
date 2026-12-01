@@ -384,7 +384,6 @@ var zoomMul=1; // px-per-minute multiplier vs the server default; 1 = default sc
 var jumped=false,userScrolled=false,pendingTab=false;
 var query="",matchIdx=-1,matches=[]; // client-side search over the last JSON (survives polls)
 var lastById=null; // id → laid node from the current render (scaled), for O(1) lookups
-var focusId=null; // run id whose trail is highlighted (click a run to focus it)
 var wrap=document.getElementById("wrap"),svg=document.getElementById("svg"),gutterSvg=document.getElementById("gutterSvg"),tip=document.getElementById("tip"),stamp=document.getElementById("stamp");
 var axisInner=document.getElementById("axisInner"),axisStrip=document.getElementById("axisStrip");
 var gutterInner=document.getElementById("gutterInner");
@@ -408,40 +407,6 @@ function applySearch(){
   searchCount.textContent=query?(hit+" match"+(hit===1?"":"es")):"";
 }
 
-/** Ancestors (incoming edges, upward) and descendants (outgoing, downward) of id; sessions end the walk. */
-function trailOf(id,data){
-  var inE={},outE={};
-  for(var i=0;i<data.edges.length;i++){var e=data.edges[i];
-    (inE[e.to]=inE[e.to]||[]).push(e.from);(outE[e.from]=outE[e.from]||[]).push(e.to);}
-  var seen={};seen[id]=true;
-  function walk(start,adj){var q=[start];while(q.length){var x=q.shift();var ns=adj[x]||[];
-    for(var j=0;j<ns.length;j++){var y=ns[j];if(seen[y])continue;seen[y]=true;
-      if(y.indexOf("session:")===0||y.indexOf("outside:")===0)continue;q.push(y);}}}
-  walk(id,inE);walk(id,outE);return seen;
-}
-function applyFocus(){
-  var panel=document.getElementById("focusPanel");
-  var gs=svg.querySelectorAll("g[data-id]"),ps=svg.querySelectorAll("[data-to]");
-  if(!focusId||!lastJson||!lastById||!lastById[focusId]){
-    for(var i=0;i<gs.length;i++)gs[i].classList.remove("dim");
-    for(var i=0;i<ps.length;i++){ps[i].classList.remove("dim");ps[i].classList.remove("hot");}
-    if(panel)panel.style.display="none";return;}
-  var set=trailOf(focusId,lastJson);
-  for(var i=0;i<gs.length;i++){var id=gs[i].getAttribute("data-id")||"";
-    if(id.slice(-5)==="/band"||id.slice(-7)==="/gutter")continue;
-    if(set[id])gs[i].classList.remove("dim");else gs[i].classList.add("dim");}
-  for(var i=0;i<ps.length;i++){var f=ps[i].getAttribute("data-from"),t=ps[i].getAttribute("data-to");
-    var on=set[t]&&(!f||set[f]);
-    if(on){ps[i].classList.add("hot");ps[i].classList.remove("dim");}else{ps[i].classList.add("dim");ps[i].classList.remove("hot");}}
-  var items=[];for(var k in set){var n=lastById[k];if(n&&n.kind!=="band"&&k.slice(-7)!=="/gutter")items.push(n);}
-  items.sort(function(a,b){return (a.startedAt||0)-(b.startedAt||0);});
-  var h='<div class="fp-head">Trail ('+items.length+') <button id="fpClose">×</button></div>';
-  for(var i=0;i<items.length;i++){var n=items[i];var dur=n.spanEnd&&n.startedAt?Math.round((n.spanEnd-n.startedAt)/60000)+" min":"";
-    h+='<div class="fp-item'+(n.id===focusId?" fp-me":"")+'" data-goto="'+esc(n.id)+'"><b>'+esc(String(n.id).split("/").pop().replace("chain:",""))+'</b> '+esc(n.state||"")+' · '+esc(dur)+'<br>'+esc(n.label||"")+'<br><span class="fp-dim">'+esc((n.provider||"")+" "+(n.model||""))+'</span></div>';}
-  panel.innerHTML=h;panel.style.display="block";
-}
-function setFocus(id){focusId=id;var f=readFold();writeFold(f.open,f.closed);applyFocus();}
-
 /** Enter: scroll to the next match (horizontal + vertical) and cycle through them. */
 function gotoNextMatch(){
   if(!matches.length)return;
@@ -462,13 +427,12 @@ function compactLabel(id,w){var s=String(id),label="…"+s.slice(-6);var cap=Mat
 
 /** Fold state lives in the URL hash as explicit lists: #open=a,b&closed=c,d — survives reload.
  * The search query rides along as &q= so both survive reload and polls. */
-function readFold(){var h=location.hash.replace(/^#/,"");var o=[],c=[],q="",fo="";
-  for(var p of h.split("&")){var kv=p.split("=");if(kv[0]==="open")o=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];else if(kv[0]==="closed")c=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];else if(kv[0]==="q")q=decodeURIComponent(kv[1]||"");else if(kv[0]==="focus")fo=decodeURIComponent(kv[1]||"");}
-  return {open:o,closed:c,query:q,focus:fo};}
+function readFold(){var h=location.hash.replace(/^#/,"");var o=[],c=[],q="";
+  for(var p of h.split("&")){var kv=p.split("=");if(kv[0]==="open")o=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];else if(kv[0]==="closed")c=(kv[1]&&kv[1]!=="none")?decodeURIComponent(kv[1]).split(",").filter(Boolean):[];else if(kv[0]==="q")q=decodeURIComponent(kv[1]||"");}
+  return {open:o,closed:c,query:q};}
 function rm(a,x){var i=a.indexOf(x);if(i>=0)a.splice(i,1);}
 function writeFold(open,closed){var q="#open="+encodeURIComponent(open.join(","))+(open.length?"":"none")+"&closed="+encodeURIComponent(closed.join(","))+(closed.length?"":"none");
   if(query)q+="&q="+encodeURIComponent(query);
-  if(focusId)q+="&focus="+encodeURIComponent(focusId);
   history.replaceState(null,"",location.pathname+location.search+q);}
 
 function buildLegend(){
@@ -570,7 +534,7 @@ function render(data){
     var gx=PAD; // the trunk starts at the plot's left edge (the gutter column is outside #wrap)
     out+='<line x1="'+gx+'" y1="'+ty+'" x2="'+spanEnd+'" y2="'+ty+'" stroke="#6b95f5" stroke-width="1.6"/>';
     for(var i=0;i<rooted.length;i++){var t=byId[rooted[i].to];
-      out+='<line data-to="'+esc(rooted[i].to)+'" x1="'+(t.x||PAD)+'" y1="'+ty+'" x2="'+(t.x||PAD)+'" y2="'+((t.y||0)+NODE_H/2)+'" stroke="#6b95f5" stroke-width="1.6"/>';}
+      out+='<line x1="'+(t.x||PAD)+'" y1="'+ty+'" x2="'+(t.x||PAD)+'" y2="'+((t.y||0)+NODE_H/2)+'" stroke="#6b95f5" stroke-width="1.6"/>';}
   }
   // edges (under nodes); only between two VISIBLE nodes — folded bars and
   // chains have no internal edges, gutters never draw lines to hidden workers
@@ -583,11 +547,11 @@ function render(data){
     // edge into the target box — no trunk, no curve
     if(e.from.indexOf("outside:")===0){
       var bx=b.x||PAD,by=(b.y||0)+NODE_H/2;
-      out+='<path data-from="'+esc(e.from)+'" data-to="'+esc(e.to)+'" d="M'+PAD+' '+by+' H'+bx+'" fill="none" style="'+(EDGE_STYLE[e.kind]||EDGE_STYLE.handoff)+'" stroke-dasharray="4 3"><title>from '+esc(e.from.slice(8))+' (outside this window)</title></path>';
+      out+='<path d="M'+PAD+' '+by+' H'+bx+'" fill="none" style="'+(EDGE_STYLE[e.kind]||EDGE_STYLE.handoff)+'" stroke-dasharray="4 3"><title>from '+esc(e.from.slice(8))+' (outside this window)</title></path>';
       continue;
     }
     var a=byId[e.from];if(!a)continue;
-    out+='<path data-from="'+esc(e.from)+'" data-to="'+esc(e.to)+'" d="'+edgePath(a,b,e.kind)+'" fill="none" style="'+(EDGE_STYLE[e.kind]||EDGE_STYLE.handoff)+'"/>';
+    out+='<path d="'+edgePath(a,b,e.kind)+'" fill="none" style="'+(EDGE_STYLE[e.kind]||EDGE_STYLE.handoff)+'"/>';
   }
   // merge markers: a merged run lands on the axis at its end time
   for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(!n.merged||n.kind==="band")continue;
@@ -611,7 +575,6 @@ function render(data){
   if(gutterSvg){gutterSvg.setAttribute("width",GUTTER);gutterSvg.setAttribute("height",H);gutterSvg.setAttribute("viewBox","0 0 "+GUTTER+" "+H);gutterSvg.innerHTML=gutterOut;}
   wireTips();
   renderAxis(data);
-  applyFocus();
 }
 
 /** Full markup for one laid node (rect, chevron, labels, tooltip attrs). */
@@ -704,21 +667,6 @@ function wireFold(){
   if(gutterSvg&&!gutterSvg._foldWired){gutterSvg._foldWired=true;gutterSvg.addEventListener("click",onFoldClick);}
 }
 
-svg.addEventListener("click",function(e){
-  var g=e.target.closest?e.target.closest("g[data-id]"):null;
-  if(g&&g.getAttribute("data-fold"))return;            // bars/chain heads fold, they do not focus
-  if(!g){if(focusId)setFocus(null);return;}            // empty plot clears
-  var id=g.getAttribute("data-id")||"";if(id.slice(-5)==="/band"){if(focusId)setFocus(null);return;}
-  setFocus(id===focusId?null:id);
-});
-document.addEventListener("keydown",function(e){if(e.key==="Escape"&&focusId&&document.activeElement!==searchEl)setFocus(null);});
-document.getElementById("focusPanel").addEventListener("click",function(e){
-  if(e.target.id==="fpClose"){setFocus(null);return;}
-  var it=e.target.closest?e.target.closest("[data-goto]"):null;if(!it)return;
-  var n=lastById[it.getAttribute("data-goto")];if(!n)return;
-  wrap.scrollLeft=Math.max(0,(n.x||0)-wrap.clientWidth/3);wrap.scrollTop=Math.max(0,(n.y||0)-wrap.clientHeight/3);syncAxis();
-});
-
 function wireTips(){
   var gs=svg.querySelectorAll("g.node");
   for(var i=0;i<gs.length;i++){
@@ -797,7 +745,6 @@ searchEl.addEventListener("keydown",function(e){
 // restore the query from the hash on boot so a reload keeps the search
 var boot=readFold();
 if(boot.query){query=boot.query;searchEl.value=boot.query;}
-focusId=boot.focus||null;
 // Expand all / Collapse all are explicit states, not toggles: the server maps
 // the value "all" to every lane and chain open (or closed), regardless of defaults.
 document.getElementById("expandAll").addEventListener("click",function(){writeFold(["all"],[]);lastJsonRaw=null;load();});
@@ -871,14 +818,6 @@ h1{font-size:15px;margin:0;font-weight:600}
 #axisInner svg text{font-size:11px;fill:var(--dim)}
 .search-dim{opacity:0.25}
 .search-hit rect{stroke:var(--acc);stroke-width:2.4}
-.dim{opacity:.18}
-path.hot,line.hot{stroke-width:3.2px!important;opacity:1}
-#focusPanel{position:fixed;right:12px;top:110px;bottom:24px;width:300px;overflow:auto;z-index:8;display:none;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;font-size:12px;color:var(--fg)}
-.fp-head{font-weight:600;margin-bottom:6px;display:flex;justify-content:space-between}
-.fp-item{padding:6px;border-radius:6px;cursor:pointer;margin-bottom:4px}
-.fp-item:hover{background:rgba(255,255,255,.06)}
-.fp-me{outline:1px solid var(--acc)}
-.fp-dim{color:var(--dim)}
 /* one scrolling container filling the rest of the window, so its horizontal
    scrollbar sits at the very bottom of the viewport */
 /* fixed topic gutter column: OUTSIDE #wrap, so it never scrolls horizontally;
@@ -915,7 +854,6 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
 <div id="wrap"><svg id="svg" xmlns="http://www.w3.org/2000/svg"></svg></div>
 </div>
 <div id="tip"></div>
-<div id="focusPanel"></div>
 <script>
 ${PAGE_SCRIPT}
 </script>
