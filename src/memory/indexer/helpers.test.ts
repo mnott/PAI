@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { homedir, userInfo } from "node:os";
+import { homedir, userInfo, tmpdir } from "node:os";
 import { isPathTooBroadForContentScan } from "./helpers.js";
 
 // tmpdir() is under a blocked root, so use a folder one level below the real home (tests redirect HOME to a temp dir).
