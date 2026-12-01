@@ -410,7 +410,7 @@ function isActive(n: FlowNode): boolean {
  * continuation chain / L2 children collapse into one node unless unfolded.
  * Rows are re-packed on every toggle so nothing overlaps. No dependencies.
  */
-export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Set<string>; closed?: Set<string>; allOpen?: boolean; allClosed?: boolean; filters?: FlowFilterState } = {}): FlowLayout {
+export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Set<string>; closed?: Set<string>; allOpen?: boolean; allClosed?: boolean; filters?: FlowFilterState; t0?: number; t1?: number } = {}): FlowLayout {
   const pxPerMs = opts.pxPerMs ?? DEFAULT_PX_PER_MS;
   // explicit open/closed lists win over the running default
   const allOpen = opts.allOpen === true;
@@ -488,6 +488,9 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
   }
   if (!Number.isFinite(t0)) t0 = 0;
   if (!Number.isFinite(t1) || t1 <= t0) t1 = t0 + HOUR_MS;
+  // an explicit window pins the axis: nodes overlapping it are laid out, the rest was already dropped
+  if (opts.t0 !== undefined) t0 = opts.t0;
+  if (opts.t1 !== undefined) t1 = Math.max(opts.t1, t0 + HOUR_MS);
 
   // axis ticks: hour marks by default; finer steps (15/30 min) when zoomed in,
   // but never closer than MIN_TICK_GAP px apart, so labels never overlap.
@@ -571,7 +574,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       });
       laid.push({
         id: `${laneId}/bar`, kind: "session", label, state: "live", startedAt: sMin === Infinity ? t0 : sMin,
-        x: GUTTER + PAD, y: cursor * ROW_H + 40, w: Math.max(MIN_W, (sMax - sMin) * pxPerMs), lane: laneId, row: cursor,
+        x: GUTTER + PAD + (sMin === Infinity ? 0 : Math.max(0, sMin - t0) * pxPerMs), y: cursor * ROW_H + 40, w: Math.max(MIN_W, (sMax - Math.max(sMin, t0)) * pxPerMs), lane: laneId, row: cursor,
         spanEnd: sMax === -Infinity ? t0 : sMax, collapsed: true, count: workers.length, counts, memberIds: workers.map((w) => w.id), topic: label,
         hasMatchInside: queryActive && workers.some((w) => matching.has(w.id)),
       });
@@ -634,7 +637,7 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       }
       placed.push({
         ...head, match: queryActive && matching.has(w.id), id: `${laneId}/chain:${w.id}`, state: finalNode.state, startedAt: start,
-        x: GUTTER + PAD + Math.max(0, start - t0) * pxPerMs, y: (cursor + 1 + r) * ROW_H + 40, w: Math.max(MIN_W, (end - start) * pxPerMs),
+        x: GUTTER + PAD + Math.max(0, start - t0) * pxPerMs, y: (cursor + 1 + r) * ROW_H + 40, w: Math.max(MIN_W, (end - Math.max(start, t0)) * pxPerMs),
         lane: laneId, row: cursor + 1 + r, spanEnd: end, topic: laneId.slice("topic:".length),
         collapsed: !chainOpen && !!group && group.length > 1, chainLen: !chainOpen ? group?.length : undefined, memberIds: ids,
         l2Count: children.get(w.id)?.filter((c) => !group?.includes(c)).length || undefined,
@@ -675,6 +678,8 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
 
   let width = GUTTER;
   for (const n of laid) if (n.kind !== "band") width = Math.max(width, n.x + n.w + 40);
+  // a pinned window spans its whole axis, so "now" at t1 always lies inside the plot
+  if (opts.t1 !== undefined) width = Math.max(width, GUTTER + PAD + (t1 - t0) * pxPerMs + 40);
   // bands span the full plot width, from the gutter edge to the right margin
   for (const n of laid) if (n.kind === "band") n.w = width - SESS_X;
   return { nodes: laid, width, height: cursor * ROW_H + 60, t0, t1, pxPerMs, gutter: GUTTER, ticks };
@@ -718,4 +723,45 @@ export function remapEdges(nodes: FlowLayoutNode[], edges: FlowEdge[]): FlowEdge
     out.push({ from, to, kind: e.kind });
   }
   return out;
+}
+
+/** Window floor (epoch ms) for "today" (local midnight), "24h" and "7d". */
+export function flowWindowFloor(win: string | null | undefined, now: number): number {
+  if (win === "7d") return now - 7 * 86_400_000;
+  if (win === "24h") return now - 86_400_000;
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/**
+ * Keep the runs overlapping [floor, now]: started inside the window, or ended
+ * after its start (terminal: `updated`; live: `updated` is the last heartbeat,
+ * so a run still reporting inside the window stays, a long-dead "running" row does not).
+ */
+export function filterStatusesToWindow(statuses: WorkerStatus[], floor: number): WorkerStatus[] {
+  return statuses.filter((s) => {
+    const started = parseMs(s.started);
+    if (started >= floor) return true;
+    const last = parseMs(s.updated);
+    return (started > 0 || last > 0) && last >= floor;
+  });
+}
+
+/** Everything /cockpit/flow.json serves: window → graph → layout → remapped edges. */
+export function buildFlowJson(
+  statuses: WorkerStatus[], registry: FlowSessionEntry[], now: number, win: string | null | undefined,
+  opts: { open?: string; closed?: string; filters?: FlowFilterState } = {},
+): Record<string, unknown> {
+  const floor = flowWindowFloor(win, now);
+  const kept = filterStatusesToWindow(statuses, floor);
+  const reg = registry.filter((e) => (e.startedAt ?? 0) >= floor || (e.endedAt ?? 0) >= floor || e.state === "live" || e.state === "idle");
+  const graph = buildFlowGraph(kept, now, reg);
+  const openRaw = opts.open ?? "", closedRaw = opts.closed ?? "";
+  const lay = layoutFlow(graph, {
+    allOpen: openRaw === "all", allClosed: closedRaw === "all",
+    open: new Set(openRaw.split(",").filter(Boolean)), closed: new Set(closedRaw.split(",").filter(Boolean)),
+    filters: opts.filters, t0: floor, t1: now,
+  });
+  return { nodes: lay.nodes, edges: remapEdges(lay.nodes, graph.edges), t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, gutter: lay.gutter, ticks: lay.ticks, width: lay.width, height: lay.height, generatedAt: now };
 }

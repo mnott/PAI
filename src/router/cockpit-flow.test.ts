@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildFlowGraph, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, remapEdges, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
+import { buildFlowGraph, buildFlowJson, flowWindowFloor, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, remapEdges, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
 import { axisInsetFor, fitText, flowPageHtml, initialScrollFor, matchesQuery, zoomScroll } from "./cockpit-flow-page.js";
 import type { WorkerStatus } from "../workers/status.js";
 
@@ -672,9 +672,10 @@ describe("rendered SVG (flow page)", () => {
     ];
     const edges = [{ from: "session:sA", to: "w1", kind: "parent" }];
     const { svg } = await runPage(nodes, edges, { width: 2657, height: 1318 });
-    expect(Number(svg.attrs.width)).toBe(2657);
+    // the topic column is outside #wrap, so the plot canvas is the layout width minus the gutter
+    expect(Number(svg.attrs.width)).toBe(2657 - 210);
     expect(Number(svg.attrs.height)).toBe(1318);
-    expect(svg.attrs.viewBox).toBe("0 0 2657 1318");
+    expect(svg.attrs.viewBox).toBe("0 0 2447 1318");
     // a layout with no width/height falls back to node extents + padding
     const { svg: fallback } = await runPage(nodes, edges);
     expect(Number(fallback.attrs.width)).toBeGreaterThan(300);
@@ -875,14 +876,41 @@ describe("rendered SVG (flow page)", () => {
     expect(html).toContain("if(boot.query){query=boot.query;searchEl.value=boot.query;}");
   });
 
+  it("a node at time T has its rect x equal to the axis tick x for T (minus the axis inset)", async () => {
+    const hour = 3_600_000;
+    const t0 = Math.floor(Date.now() / hour) * hour - 4 * hour;
+    const T = t0 + 2 * hour;
+    const g: FlowGraph = { nodes: [{ id: "w-t", kind: "worker", label: "at T", state: "done", startedAt: T, endedAt: T + hour }], edges: [] };
+    const lay = layoutFlow(g, { t0, t1: t0 + 6 * hour, open: new Set(["none"]) });
+    const { svg, axisInner } = await runPage(lay.nodes, [], { t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, width: lay.width, height: lay.height, ticks: lay.ticks, gutter: lay.gutter });
+    const rectX = parseRects(svg.innerHTML).find((r) => r.w >= 48 && r.h === 52)!.x;
+    const tickXs = [...axisInner.innerHTML.matchAll(/<text x="([\d.-]+)"/g)].map((m) => +m[1]!);
+    const expectedX = 10 + (T - t0) * lay.pxPerMs;
+    expect(rectX).toBeCloseTo(expectedX, 3);
+    // the strip sits at gutter + wrap padding, #wrap's svg at the same window x, so tick x == rect x
+    expect(tickXs.some((x) => Math.abs(x - rectX) < 0.01)).toBe(true);
+    expect(axisInsetFor(210, 14)).toBe(210 + 14);
+  });
+
+  it("initial scroll puts x(now) at ~85% of the viewport, never at the scroll end when now is inside the window", async () => {
+    const now = Date.now();
+    const st = [mk("w-n", { started: new Date(now - 3_600_000).toISOString().slice(0, 19).replace("T", " "), updated: new Date(now).toISOString().slice(0, 19).replace("T", " "), state: "running" })];
+    const json = buildFlowJson(st, [], now, "24h") as { nodes: unknown[]; t0: number; t1: number; pxPerMs: number; width: number; height: number; ticks: unknown[]; gutter: number };
+    const { wrap } = await runPage(json.nodes, [], { t0: json.t0, t1: json.t1, pxPerMs: json.pxPerMs, width: json.width, height: json.height, ticks: json.ticks, gutter: json.gutter });
+    const nowX = 10 + (now - json.t0) * json.pxPerMs;
+    const sw = json.width + 40;
+    expect(wrap.scrollLeft).toBeCloseTo(nowX - 0.85 * 800, 0);
+    expect(wrap.scrollLeft).toBeLessThan(sw - 800);
+  });
+
   it("the axis strip starts at the same window x as the plot content", async () => {
     const html = flowPageHtml();
-    // fixed gutter column: 210px + its 1px right border, then #wrap's 14px left padding
-    expect(html).toContain("#gutterStrip{flex:0 0 auto;width:210px;overflow:hidden;background:var(--bg);border-right:1px solid var(--line)}");
+    // fixed gutter column: 210px border-box (border inside), then #wrap's 14px left padding; never shrinks
+    expect(html).toContain("#gutterStrip{flex:0 0 210px;width:210px;min-width:210px;max-width:210px;overflow:hidden;background:var(--bg);border-right:1px solid var(--line)}");
     expect(html).toMatch(/#wrap\{[^}]*padding:10px 14px/);
     // so tick T lands exactly above axisX(T): the strip is inset by gutter + border + padding
-    expect(axisInsetFor(210, 14)).toBe(225);
-    expect(html).toContain("margin-left:225px");
+    expect(axisInsetFor(210, 14)).toBe(224);
+    expect(html).toContain("margin-left:224px");
   });
 });
 
@@ -908,8 +936,59 @@ describe("pure page helpers", () => {
     expect(matchesQuery(node, "   ")).toBe(true);
   });
 
-  it("axisInsetFor is gutter + border + wrap padding", () => {
-    expect(axisInsetFor(210, 14)).toBe(225);
-    expect(axisInsetFor(0, 0)).toBe(1);
+  it("axisInsetFor is gutter (border-box) + wrap padding", () => {
+    expect(axisInsetFor(210, 14)).toBe(224);
+    expect(axisInsetFor(0, 0)).toBe(0);
+  });
+});
+
+describe("flow window (flow.json)", () => {
+  const stamp = (ms: number): string => {
+    const d = new Date(ms);
+    const p = (n: number): string => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+
+  it("today keeps only runs overlapping [local midnight, now]; t0 is local midnight", () => {
+    vi.useFakeTimers();
+    try {
+      const now = new Date(2026, 11, 1, 15, 0, 0).getTime();
+      vi.setSystemTime(now);
+      const midnight = new Date(2026, 11, 1, 0, 0, 0).getTime();
+      const day = 86_400_000;
+      const sts = [
+        mk("old-1", { started: stamp(now - 3 * day), updated: stamp(now - 3 * day + 600_000) }),
+        mk("old-stale-running", { state: "running", started: stamp(now - 3 * day), updated: stamp(now - 3 * day + 600_000) }),
+        mk("spans", { state: "running", started: stamp(midnight - 3_600_000), updated: stamp(now - 60_000) }),
+        mk("ended-after", { started: stamp(midnight - 7_200_000), updated: stamp(midnight + 600_000) }),
+        mk("today-1", { started: stamp(midnight + 3_600_000), updated: stamp(midnight + 7_200_000) }),
+      ];
+      const j = buildFlowJson(sts, [], Date.now(), "today") as { nodes: { id: string; kind: string; x: number }[]; t0: number; t1: number };
+      expect(j.t0).toBe(midnight);
+      expect(j.t1).toBe(now);
+      const ids = j.nodes.map((n) => n.id).join(" ");
+      expect(ids).toContain("spans");
+      expect(ids).toContain("ended-after");
+      expect(ids).toContain("today-1");
+      expect(ids).not.toContain("old-1");
+      expect(ids).not.toContain("old-stale-running");
+      expect(flowWindowFloor("24h", now)).toBe(now - day);
+      expect(flowWindowFloor("7d", now)).toBe(now - 7 * day);
+      // a run that began before the window is clamped to the plot's left edge (x = gutter + PAD)
+      const spans = j.nodes.find((n) => n.id.endsWith("chain:spans"))!;
+      expect(spans.x).toBe(210 + 10);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("emits continuation edges when both ends are in the window", () => {
+    const now = new Date(2026, 11, 1, 15, 0, 0).getTime();
+    const midnight = new Date(2026, 11, 1, 0, 0, 0).getTime();
+    const sts = [
+      mk("a", { started: stamp(midnight + 3_600_000), updated: stamp(midnight + 7_200_000) }),
+      mk("b", { started: stamp(midnight + 7_300_000), updated: stamp(midnight + 9_000_000), resumedFrom: "a" }),
+    ];
+    const j = buildFlowJson(sts, [], now, "today", { open: "all" }) as { edges: { kind: string }[] };
+    expect(j.edges.length).toBeGreaterThan(0);
+    expect(j.edges.some((e) => e.kind === "continuation")).toBe(true);
   });
 });
