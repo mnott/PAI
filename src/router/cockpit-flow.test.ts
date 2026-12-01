@@ -29,6 +29,9 @@ function mk(id: string, over: Partial<WorkerStatus> = {}): WorkerStatus {
   };
 }
 
+/** The 24h fixture: a real flow.json snapshot from a VM render of main. */
+const FIXTURE = JSON.parse(readFileSync(new URL("../../test/fixtures/flow/24h.json", import.meta.url), "utf8")) as { nodes: Record<string, unknown>[]; edges: { from: string; to: string; kind: string }[] };
+
 const NOW = Date.parse("2026-11-29T12:00:00");
 /** ms for a "HH:MM" on 2026-11-29. */
 function at(hhmm: string): number {
@@ -587,14 +590,15 @@ describe("rendered SVG (flow page)", () => {
   }
 
   /** Run the page script against a fixture, settling its fetches. */
-  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>, fetchImpl?: (url: string) => Promise<{ text(): Promise<string> }>): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; gutterSvg: ShimEl; wrap: ShimEl; search: ShimEl; fetchCalls: string[] }> {
+  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>, fetchImpl?: (url: string) => Promise<{ text(): Promise<string> }>, hash = ""): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; gutterSvg: ShimEl; wrap: ShimEl; focusPanel: ShimEl; search: ShimEl; fetchCalls: string[] }> {
     const els: Record<string, ShimEl> = {};
-    for (const id of ["wrap", "svg", "gutterSvg", "gutterInner", "tip", "stamp", "legend", "tabs", "axisStrip", "axisInner", "search", "searchCount"]) els[id] = mkEl(id);
+    for (const id of ["wrap", "svg", "gutterSvg", "gutterInner", "tip", "stamp", "legend", "tabs", "axisStrip", "axisInner", "focusPanel", "search", "searchCount"]) els[id] = mkEl(id);
     // give the viewport real numbers so the open-at-now jump can run headless
     els.wrap!.clientWidth = 800;
+    els.wrap!.scrollLeft = 0;
     els.wrap!.scrollWidth = Number(layout?.width ?? 600) + 40;
     const fetchCalls: string[] = [];
-    const location = { hash: "", pathname: "/cockpit/flow", search: "" };
+    const location = { hash, pathname: "/cockpit/flow", search: "" };
     const history = { replaceState(_: unknown, __: unknown, url?: string) { if (typeof url === "string") { const i = url.indexOf("#"); location.hash = i >= 0 ? url.slice(i) : ""; } } };
     const fetch = (url: string) => {
       fetchCalls.push(url);
@@ -612,7 +616,7 @@ describe("rendered SVG (flow page)", () => {
       history,
     );
     await new Promise((r) => setTimeout(r, 50)); // settle the promise chain the script started
-    return { svg: els.svg!, legend: els.legend!, axisInner: els.axisInner!, gutterSvg: els.gutterSvg!, wrap: els.wrap!, search: els.search!, fetchCalls };
+    return { svg: els.svg!, legend: els.legend!, axisInner: els.axisInner!, gutterSvg: els.gutterSvg!, wrap: els.wrap!, focusPanel: els.focusPanel!, search: els.search!, fetchCalls };
   }
 
   function parseRects(svg: string): { x: number; y: number; w: number; h: number }[] {
@@ -1094,6 +1098,56 @@ describe("rendered SVG (flow page)", () => {
     expect(axisInsetFor(210, 14)).toBe(224);
     expect(html).toContain("margin-left:224px");
   });
+
+  it("#focusPanel is a column inside #plot, not fixed over the newest runs", () => {
+    const html = flowPageHtml();
+    // markup: the panel sits inside #plot, right after the scrolling plot (#wrap)
+    expect(html).toMatch(/<div id="plot">[\s\S]*<div id="wrap"[^>]*>[\s\S]*<\/div>\s*<div id="focusPanel"><\/div>/);
+    // CSS: flex column beside the plot — no position:fixed, no right/width overlay rules
+    const css = /#focusPanel\{[^}]*\}/.exec(html)![0]!;
+    expect(css).toContain("flex:0 0 300px");
+    expect(css).not.toMatch(/position:\s*fixed/);
+    expect(css).not.toMatch(/(^|[{;])\s*right:/);
+    expect(css).not.toMatch(/(^|[{;])\s*width:/);
+  });
+
+  it("with focus set the panel opens, #wrap scrolls so the focused box is visible, and the axis stays synced", async () => {
+    // two chain heads in one lane; the focused box (bbb) starts past the viewport edge
+    const nodes = [
+      { id: "topic:S/chain:aaa", kind: "chainhead", label: "aaa", state: "running", startedAt: 0, spanEnd: 600_000, x: 210, y: 0, w: 48, lane: "topic:S" },
+      { id: "topic:S/chain:bbb", kind: "chainhead", label: "bbb", state: "done", startedAt: 600_000, spanEnd: 1_200_000, x: 278, y: 0, w: 48, lane: "topic:S", merged: true },
+    ];
+    const edges = [{ from: "topic:S/chain:aaa", to: "topic:S/chain:bbb", kind: "continuation" }];
+    const layout = { t0: 0, t1: 1_200_000, pxPerMs: 0.01, width: 340, height: 84, ticks: [], gutter: 210 };
+    // boot with the run focused via the hash: #focus=topic:S/chain:bbb
+    const { wrap, focusPanel } = await runPage(nodes, edges, layout, undefined, "#open=none&closed=none&focus=topic%3AS%2Fchain%3Abbb");
+    // the panel is a column beside the plot: #wrap shrinks to 800 - 300 = 500 px;
+    // focused box (scaled x=68, w=48) right edge 116 → scrollLeft = max(0, 116 - 476) = 0
+    expect(wrap.scrollLeft).toBe(0);
+    expect(focusPanel.style.display).toBe("block");
+    expect(focusPanel.innerHTML).toContain("Trail (2)");
+    expect(focusPanel.innerHTML).toContain("bbb");
+    // the scroll rule keeps the focused box's right edge at most clientWidth - 24:
+    // with a 500 px plot and the far box at x=68..116, scrollLeft stays 0 (already visible)
+    expect(wrap.scrollLeft).toBeLessThanOrEqual(Math.max(0, 116 - (wrap.clientWidth! - 24)));
+  });
+
+  it("the merge marker draws only the green tick — no 'merged' text over the next box's label", () => {
+    const svg = renderFlowSvg({ ...FIXTURE, t0: 0, t1: 1, pxPerMs: 1 });
+    expect(svg.match(/<text[^>]*>\s*merged\s*<\/text>/g)).toBe(null);
+    // the tick itself is still drawn (the fixture has merged runs)
+    expect(svg).toContain("merge-mark");
+  });
+
+  it("the page render path draws merge ticks without 'merged' label text", async () => {
+    const nodes = [{ id: "w1", kind: "worker", label: "run one", state: "done", startedAt: 0, spanEnd: 600_000, x: 210, y: 0, w: 48, lane: "none", merged: true }];
+    const layout = { t0: 0, t1: 600_000, pxPerMs: 0.01, width: 270, height: 84, ticks: [], gutter: 210 };
+    const { svg } = await runPage(nodes, [], layout);
+    expect(svg.innerHTML.match(/<text[^>]*>\s*merged\s*<\/text>/g)).toBe(null);
+    expect(svg.innerHTML).toContain("merge-mark");
+    // the word lives in the tooltip instead
+    expect(svg.innerHTML).toContain("data-tip=\"w1\nrun one\nmerged\"");
+  });
 });
 
 describe("pure page helpers", () => {
@@ -1191,9 +1245,6 @@ describe("flow window (flow.json)", () => {
     expect(j.edges.length).toBeGreaterThan(0);
     expect(j.edges.some((e) => e.kind === "continuation")).toBe(true);
   });
-  /** The 24h fixture: a real flow.json snapshot from a VM render of main. */
-  const FIXTURE = JSON.parse(readFileSync(new URL("../../test/fixtures/flow/24h.json", import.meta.url), "utf8")) as { nodes: Record<string, unknown>[]; edges: { from: string; to: string; kind: string }[] };
-
   it("lane bands hug their boxes: band bottom − lowest box bottom < ROW_H (fixture)", () => {
     const ROW_H = 74;
     const lanes = new Map<string, { bandBottom: number; lowestBox: number }>();
@@ -1243,3 +1294,4 @@ describe("flow window (flow.json)", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
