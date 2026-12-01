@@ -276,12 +276,18 @@ function drawNode(n: Record<string, unknown>, foldedHere: boolean): string {
 
   // a gutter box shows the down-triangle only while its topic is actually unfolded (no folded bar in this lane)
   // SVG triangle disclosure glyph (text glyphs ▸/▾ render as bullets in WKWebView)
-  const chevPath = collapsed || kind === "session"
-    ? (foldedHere
-        ? `<path d="M ${x + 8} ${y + 9} l6 4 l-6 4 z" fill="#c8d0e0"/>`
-        : `<path d="M ${x + 7} ${y + 10} l8 0 l-4 6 z" fill="#c8d2e0"/>`)
+  const isChainHead = kind === "chainhead";
+  const headParts = isChainHead ? id.split("/chain:")[1]?.split("/head") : undefined;
+  const headId = headParts ? headParts[0] : "";
+  const foldKey = isChainHead ? `chain:${headId}` : (collapsed || kind === "session" ? id : "");
+  // SVG triangle disclosure glyph (text glyphs ▸/▾ render as bullets in WKWebView):
+  // an open chainhead shows the down-triangle like an unfolded gutter box
+  const chevPath = foldKey
+    ? (isChainHead || !foldedHere
+        ? `<path d="M ${x + 7} ${y + 10} l8 0 l-4 6 z" fill="#c8d2e0"/>`
+        : `<path d="M ${x + 8} ${y + 9} l6 4 l-6 4 z" fill="#c8d0e0"/>`)
     : "";
-  let out = `<g class="${cls}${extra}" data-id="${escXml(id)}" data-fold="${collapsed || kind === "session" ? escXml(id) : ""}"><title>${escXml(fullText)}</title>`
+  let out = `<g class="${cls}${extra}" data-id="${escXml(id)}" data-fold="${foldKey ? escXml(foldKey) : ""}"><title>${escXml(fullText)}</title>`
     + `<rect x="${x}" y="${y}" width="${w}" height="${nodeH(n)}" rx="8" fill="${fill}"`
     + (n.cloud ? ' stroke-dasharray="5 3" stroke="#e8873a"' : "") + (n.merged ? ' stroke="#46c47a" stroke-width="2.4"' : "") + "/>";
 
@@ -563,6 +569,8 @@ function nodeMarkup(n,foldedTopics){
     var x=n.x||PAD,y=n.y||0,w=n.w||MIN_W;
     var inner=Math.max(8,w-12); // text starts 10 px in, keeps ≥2 px of right margin
     var foldId=collapsed?n.id:(n.kind==="session"?n.id:"");
+    // an open chainhead toggles under the canonical chain key chain:<head>
+    if(n.kind==="chainhead"){var hp=String(n.id).split("/chain:")[1];foldId=hp?"chain:"+hp.split("/head")[0]:"";}
     // a gutter box shows ▾ only while its topic is actually unfolded (no folded bar in this lane)
     var foldedHere=collapsed||String(n.id).slice(-4)==="/bar"||foldedTopics[String(n.lane||"")];
     // a collapsed chain toggles under its canonical key chain:<head> — the same key
@@ -575,7 +583,7 @@ function nodeMarkup(n,foldedTopics){
     else{fullText=tail(n.id)+(n.label?"\n"+n.label:"")+(n.provider||n.model?"\n"+(n.provider||"")+" "+(n.model||""):"")+(n.tier?" · "+n.tier:"");title2=n.cloud?" ☁":"";}
     var hit=foldId?' style="cursor:pointer"':'';
     // SVG triangle disclosure glyph at the left edge of every foldable item (text glyphs render as bullets in WKWebView)
-    var chevPath=foldId?(foldedHere?'<path d="M '+(x+8)+' '+(y+9)+' l6 4 l-6 4 z" fill="#c8d0e0"/>':'<path d="M '+(x+7)+' '+(y+10)+' l8 0 l-4 6 z" fill="#c8d0e0"/>'):"";
+    var chevPath=foldId?((n.kind==="chainhead"||!foldedHere)?'<path d="M '+(x+7)+' '+(y+10)+' l8 0 l-4 6 z" fill="#c8d0e0"/>':'<path d="M '+(x+8)+' '+(y+9)+' l6 4 l-6 4 z" fill="#c8d0e0"/>'):"";
     // the full text goes in data-tip, consumed by the custom #tip div; a native <title>
     // would stack a second browser tooltip on top of it
     out+='<g class="'+cls+extra+'" data-id="'+esc(n.id)+'"'+(foldId?' data-fold="'+esc(foldId)+'"':"")+openAttr+' data-tip="'+esc(fullText)+'">'
@@ -611,6 +619,8 @@ function onFoldClick(e){
   var g=e.target.closest?e.target.closest("[data-fold]"):null;if(!g)return;
   var id=g.getAttribute("data-fold");if(!id)return;
   id=id.replace(/\/(bar|gutter)$/,"");
+  // an open chainhead toggles under its chain key
+  if(id.slice(-5)==="/head")id="chain:"+id.slice(0,-5).split("/chain:").pop();
   // decide fold state from what is rendered, not from the hash guess:
   // a lane is folded iff its summary bar (<id>/bar) is collapsed; a chain is folded
   // iff its chain node is collapsed
@@ -620,6 +630,9 @@ function onFoldClick(e){
       var head=id.slice("chain:".length);
       for(var i=0;i<lastJson.nodes.length;i++){var n=lastJson.nodes[i];
         if(n.collapsed&&String(n.id).slice(-("/chain:"+head).length)==="/chain:"+head){folded=true;break;}}
+      // an open chainhead is never folded; only a collapsed chain bar counts
+      if(!folded){for(var i=0;i<lastJson.nodes.length;i++){var n=lastJson.nodes[i];
+        if(n.kind==="chainhead"&&String(n.id).indexOf("/chain:"+head+"/head")>=0){folded=false;break;}}}
     }else{
       for(var i=0;i<lastJson.nodes.length;i++){var n=lastJson.nodes[i];
         if(n.collapsed&&String(n.id)===id+"/bar"){folded=true;break;}}

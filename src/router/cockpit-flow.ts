@@ -7,7 +7,7 @@
 
 import type { WorkerStatus } from "../workers/status.js";
 
-export type FlowNodeKind = "session" | "worker" | "band";
+export type FlowNodeKind = "session" | "worker" | "band" | "chainhead";
 export type FlowEdgeKind = "parent" | "continuation" | "fallthrough" | "handoff" | "merge";
 
 export interface FlowNode {
@@ -633,6 +633,42 @@ export function layoutFlow(graph: FlowGraph, opts: { pxPerMs?: number; open?: Se
       // A search match inside a chain also opens it (searchOpen carries member ids).
       const chainId = group && group.length > 1 ? `chain:${group[0]}` : "";
       const chainOpen = !group || group.length === 1 || isOpen(chainId, autoOpenChain.get(group[0]!) === true) || searchOpen.has(w.id);
+      if (chainOpen && group && group.length > 1) {
+        // an open chain is one block: a header row, then one row per member, nothing interleaved
+        if (w.id !== group[0]) continue; // members are placed together with the head
+        const members = group.map((m) => byId.get(m)).filter((m): m is FlowNode => !!m)
+          .sort((a, b) => a.startedAt - b.startedAt || (a.id < b.id ? -1 : 1));
+        let bs = Infinity, be = -Infinity, last = members[0]!;
+        for (const m of members) {
+          const sp = spanOf(m);
+          if (sp.start < bs) bs = sp.start;
+          if (sp.end >= be) { be = sp.end; last = m; }
+        }
+        const need = members.length + 1;
+        const rowFree = (row: number) => !occupied[row]?.some((o) => o.end + GAP_MS >= bs && o.start - GAP_MS <= be);
+        let r0 = 0;
+        while (!Array.from({ length: need }, (_, k) => rowFree(r0 + k)).every(Boolean)) r0++;
+        for (let k = 0; k < need; k++) (occupied[r0 + k] ??= []).push({ start: bs, end: be });
+        localRows = Math.max(localRows, r0 + need);
+        const xOf = (s: number) => GUTTER + PAD + Math.max(0, s - t0) * pxPerMs;
+        const wOf = (s: number, e: number) => Math.max(MIN_W, (e - Math.max(s, t0)) * pxPerMs);
+        const topic = laneId.slice("topic:".length);
+        placed.push({
+          ...members[0]!, id: `${laneId}/chain:${group[0]}/head`, kind: "chainhead", state: last.state, startedAt: bs,
+          x: xOf(bs), y: (cursor + r0) * ROW_H + 40, w: wOf(bs, be), lane: laneId, row: cursor + r0, spanEnd: be, topic,
+          collapsed: false, chainLen: group.length, memberIds: group.slice(),
+        });
+        members.forEach((m, k) => {
+          const sp = spanOf(m);
+          placed.push({
+            ...m, match: queryActive && matching.has(m.id), id: `${laneId}/chain:${m.id}`, startedAt: sp.start,
+            x: xOf(sp.start), y: (cursor + r0 + 1 + k) * ROW_H + 40, w: wOf(sp.start, sp.end), lane: laneId, row: cursor + r0 + 1 + k,
+            spanEnd: sp.end, topic, collapsed: false, memberIds: [m.id],
+            l2Count: children.get(m.id)?.filter((c) => !group.includes(c)).length || undefined,
+          });
+        });
+        continue;
+      }
       if (!chainOpen) {
         // folded: only the head renders as one aggregated node; other members are hidden
         if (w.id !== group[0]) continue;
