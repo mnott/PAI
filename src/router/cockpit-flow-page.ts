@@ -221,7 +221,7 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
   for (const n of nodes) {
     if (!n.merged || String(n.kind ?? "") === "band") continue;
     const mx = axisX(Number(n.endedAt ?? n.startedAt ?? t0)), my = Number(n.y ?? 0) + nodeH(n) / 2;
-    out += `<line class="merge-mark" x1="${mx}" y1="${my - 9}" x2="${mx}" y2="${my + 9}"/><text x="${mx + 4}" y="${my + 4}" fill="#46c47a" font-size="10">merged</text>`;
+    out += `<line class="merge-mark" x1="${mx}" y1="${my - 9}" x2="${mx}" y2="${my + 9}"/>`;
   }
 
   // plot nodes: workers, folded bars, session boxes. The topic gutter boxes live in a
@@ -247,9 +247,12 @@ export function renderFlowSvg(data: FlowRenderGraph, opts: { hiddenKinds?: Set<s
       const parts = Object.entries(n.counts as Record<string, number>).map(([k, v]) => `${v} ${k}`);
       fullText = String(n.label ?? "") + "\n" + parts.join(" · ");
     } else if (kind === "session") {
-      fullText = String(n.label ?? tail(id)) + "\n" + (n.sessions ? (n.sessions as string[]).join(", ") : tail(id));
+      fullText = String(n.label ?? tail(id)) + "\n" + (n.sessions ? (n.sessions as string[]).join(", ") : tail(id)) + (n.merged ? "\nmerged" : "");
     } else {
-      fullText = tail(id) + (n.label ? "\n" + n.label : "") + (n.provider || n.model ? "\n" + (n.provider ?? "") + " " + (n.model ?? "") : "") + (n.tier ? " · " + n.tier : "");
+      // a chain head box shows its head run id alone: strip the lane prefix, the
+      // "chain:" marker and the "/head" suffix — like any other worker's id line
+      const idLine = kind === "chainhead" ? (id.split("/chain:")[1]?.split("/head")[0] || id) : id;
+      fullText = tail(idLine) + (n.label ? "\n" + n.label : "") + (n.provider || n.model ? "\n" + (n.provider ?? "") + " " + (n.model ?? "") : "") + (n.tier ? " · " + n.tier : "");
     }
 
     // a gutter box shows the down-triangle only while its topic is actually unfolded (no folded bar in this lane)
@@ -277,11 +280,11 @@ function drawNode(n: Record<string, unknown>, foldedHere: boolean): string {
   let fullText = "";
   if (collapsed && n.counts) {
     const parts = Object.entries(n.counts as Record<string, number>).map(([k, v]) => `${v} ${k}`).join(" · ");
-    fullText = String(n.label ?? "") + "\n" + parts;
+    fullText = String(n.label ?? "") + "\n" + parts + (n.merged ? "\nmerged" : "");
   } else if (kind === "session") {
-    fullText = String(n.label ?? tail(id)) + "\n" + (n.sessions ? (n.sessions as string[]).join(", ") : tail(id));
+    fullText = String(n.label ?? tail(id)) + "\n" + (n.sessions ? (n.sessions as string[]).join(", ") : tail(id)) + (n.merged ? "\nmerged" : "");
   } else {
-    fullText = tail(id) + (n.label ? "\n" + n.label : "") + (n.provider || n.model ? "\n" + (n.provider ?? "") + " " + (n.model ?? "") : "") + (n.tier ? " · " + n.tier : "");
+    fullText = tail(id) + (n.label ? "\n" + n.label : "") + (n.provider || n.model ? "\n" + (n.provider ?? "") + " " + (n.model ?? "") : "") + (n.tier ? " · " + n.tier : "") + (n.merged ? "\nmerged" : "");
   }
 
   // a gutter box shows the down-triangle only while its topic is actually unfolded (no folded bar in this lane)
@@ -320,7 +323,10 @@ function drawNode(n: Record<string, unknown>, foldedHere: boolean): string {
     // narrow bars get the compact form: state dot + short id tail ("…-81075");
     // wide bars keep the readable tail, full text always lives in the tooltip
     const compact = inner < 42;
-    const first = compact ? compactLabel(String(id), inner) : fitText(tail(id), inner);
+    // a chain head box shows its head run id alone: strip the lane prefix, the
+    // "chain:" marker and the "/head" suffix — like any other worker's id line
+    const idLine = kind === "chainhead" ? (id.split("/chain:")[1]?.split("/head")[0] || id) : id;
+    const first = compact ? compactLabel(idLine, inner) : fitText(tail(idLine), inner);
     out += (compact ? `<circle cx="${x + 13}" cy="${y + 12}" r="4" fill="${STATE_COLOR[String(n.state ?? "")] || "#8b93a7"}"/>` : "")
       + `<text x="${x + (compact ? 20 : 10)}" y="${y + 16}">${escXml(first)}</text>`
       + `<text x="${x + 10}" y="${y + 30}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
@@ -378,6 +384,9 @@ function edgePath(a,b,kind){
   var mx=(x1+x2)/2;return "M"+x1+" "+y1+" C"+mx+" "+y1+" "+mx+" "+y2+" "+x2+" "+y2;
 }
 var win="today",lastJson=null,lastJsonRaw=null,scrollX=0,scrollY=0;
+// the requested window rides the query string (?window=24h) so a shot or a shared
+// link opens with the right tab highlighted and fetches matching data
+{var qp=new URLSearchParams(location.search).get("window");if(qp==="today"||qp==="24h"||qp==="7d")win=qp;}
 var zoomMul=1; // px-per-minute multiplier vs the server default; 1 = default scale
 // "open at now": the first render and every tab change jump to the current time;
 // later polls leave the user's scroll alone. A manual scroll also stops the jump.
@@ -440,6 +449,10 @@ function applyFocus(){
   for(var i=0;i<items.length;i++){var n=items[i];var dur=n.spanEnd&&n.startedAt?Math.round((n.spanEnd-n.startedAt)/60000)+" min":"";
     h+='<div class="fp-item'+(n.id===focusId?" fp-me":"")+'" data-goto="'+esc(n.id)+'"><b>'+esc(String(n.id).split("/").pop().replace("chain:",""))+'</b> '+esc(n.state||"")+' · '+esc(dur)+'<br>'+esc(n.label||"")+'<br><span class="fp-dim">'+esc((n.provider||"")+" "+(n.model||""))+'</span></div>';}
   panel.innerHTML=h;panel.style.display="block";
+  // the panel is a column beside the plot: after layout, scroll so the focused box
+  // is fully visible (its right edge at most clientWidth - 24) and keep the axis synced
+  var fn=lastById[focusId];
+  if(fn){var r=(fn.x||0)+(fn.w||0);wrap.scrollLeft=Math.max(0,r-(wrap.clientWidth-24));syncAxis();}
 }
 function setFocus(id){focusId=id;var f=readFold();writeFold(f.open,f.closed);applyFocus();}
 
@@ -594,7 +607,7 @@ function render(data){
   // merge markers: a merged run lands on the axis at its end time
   for(var i=0;i<s.nodes.length;i++){var n=s.nodes[i];if(!n.merged||n.kind==="band")continue;
     var mx2=axisX(n.endedAt||n.startedAt,s.t0,s.pxPerMs),my=(n.y||0)+nodeH(n)/2;
-    out+='<line class="merge-mark" x1="'+mx2+'" y1="'+(my-9)+'" x2="'+mx2+'" y2="'+(my+9)+'"/><text x="'+(mx2+4)+'" y="'+(my+4)+'" fill="#46c47a" font-size="10">merged</text>';
+    out+='<line class="merge-mark" x1="'+mx2+'" y1="'+(my-9)+'" x2="'+mx2+'" y2="'+(my+9)+'"/>';
   }
   // nodes: topic gutter boxes in the fixed left column, workers/bars on the axis;
   // every label is clipped to its rect and the full text goes in a <title> tooltip
@@ -635,9 +648,9 @@ function nodeMarkup(n,foldedTopics,t0,pxPerMs){
     if(collapsed&&n.chainLen){var p=String(n.id).split(":");if(p.length>1)foldId="chain:"+p[p.length-1];}
     var openAttr=(foldId&&!collapsed&&n.id.slice(-7)==="/gutter"&&!foldedTopics[String(n.id).slice(0,-7)])?' data-open="1"':"";
     var fullText,title2;
-    if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);fullText=(n.label||"")+"\n"+parts.join(" · ");}
-    else if(n.kind==="session"){fullText=(n.label||shortId(tail(n.id)))+"\n"+(n.sessions?n.sessions.map(shortId).join(" "):tail(n.id));}
-    else{fullText=tail(n.id)+(n.label?"\n"+n.label:"")+(n.provider||n.model?"\n"+(n.provider||"")+" "+(n.model||""):"")+(n.tier?" · "+n.tier:"");title2=n.cloud?" ☁":"";}
+    if(collapsed&&n.counts){var parts=[];for(var k in n.counts)parts.push(n.counts[k]+" "+k);fullText=(n.label||"")+"\n"+parts.join(" · ")+(n.merged?"\nmerged":"");}
+    else if(n.kind==="session"){fullText=(n.label||shortId(tail(n.id)))+"\n"+(n.sessions?n.sessions.map(shortId).join(" "):tail(n.id))+(n.merged?"\nmerged":"");}
+    else{fullText=tail(n.id)+(n.label?"\n"+n.label:"")+(n.provider||n.model?"\n"+(n.provider||"")+" "+(n.model||""):"")+(n.tier?" · "+n.tier:"")+(n.merged?"\nmerged":"");title2=n.cloud?" ☁":"";}
     var hit=foldId?' style="cursor:pointer"':'';
     // SVG triangle disclosure glyph at the left edge of every foldable item (text glyphs render as bullets in WKWebView)
     var chevPath=foldId?((n.kind==="chainhead"||!foldedHere)?'<path d="M '+(x+7)+' '+(y+10)+' l8 0 l-4 6 z" fill="#c8d0e0"/>':'<path d="M '+(x+8)+' '+(y+9)+' l6 4 l-6 4 z" fill="#c8d0e0"/>'):"";
@@ -671,7 +684,10 @@ function nodeMarkup(n,foldedTopics,t0,pxPerMs){
     }else{
       var compact=inner<42; // narrow bars: state dot + short id tail, full text in the tooltip
       if(compact)out+='<circle cx="'+(x+13)+'" cy="'+(y+12)+'" r="4" fill="'+(STATE_COLOR[n.state]||"#8b93a7")+'"/>';
-      out+='<text x="'+(x+(compact?20:10))+'" y="'+(y+16)+'">'+esc(compact?compactLabel(n.id,inner):fitText(tail(n.id),inner))+'</text>'
+      // a chain head box shows its head run id alone: strip the lane prefix, the
+      // "chain:" marker and the "/head" suffix — like any other worker's id line
+      var idLine=n.kind==="chainhead"?String(n.id).split("/chain:")[1]?.split("/head")[0]||n.id:n.id;
+      out+='<text x="'+(x+(compact?20:10))+'" y="'+(y+16)+'">'+esc(compact?compactLabel(idLine,inner):fitText(tail(idLine),inner))+'</text>'
         +'<text x="'+(x+10)+'" y="'+(y+30)+'">'+esc(fitText(n.label||"",inner))+'</text>'
         +'<text x="'+(x+10)+'" y="'+(y+44)+'" fill="#c9d2e0">'+esc(fitText((n.provider||"")+" "+(n.model||"")+(n.tier?" · "+n.tier:""),inner))+'</text>';
     }
@@ -847,7 +863,7 @@ wrap.addEventListener("touchend",function(){pinchStart=null;},{passive:true});
 
 wrap.addEventListener("scroll",function(){userScrolled=true;syncAxis();if(gutterInner)gutterInner.style.transform="translateY("+(-wrap.scrollTop)+"px)";},{passive:true});
 
-setTab("today");
+setTab(win);
 buildLegend();
 load();
 setInterval(load,3000);
@@ -887,7 +903,7 @@ h1{font-size:15px;margin:0;font-weight:600}
 .search-hit rect{stroke:var(--acc);stroke-width:2.4}
 .dim{opacity:.18}
 path.hot,line.hot{stroke-width:3.2px!important;opacity:1}
-#focusPanel{position:fixed;right:12px;top:110px;bottom:24px;width:300px;overflow:auto;z-index:8;display:none;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;font-size:12px;color:var(--fg)}
+#focusPanel{flex:0 0 300px;min-width:300px;overflow:auto;display:none;background:var(--card);border-left:1px solid var(--line);border-radius:10px;padding:8px;font-size:12px;color:var(--fg)}
 .fp-head{font-weight:600;margin-bottom:6px;display:flex;justify-content:space-between}
 .fp-item{padding:6px;border-radius:6px;cursor:pointer;margin-bottom:4px}
 .fp-item:hover{background:rgba(255,255,255,.06)}
@@ -928,9 +944,9 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
 <div id="plot">
 <div id="gutterStrip"><div id="gutterInner"><svg id="gutterSvg" xmlns="http://www.w3.org/2000/svg"></svg></div></div>
 <div id="wrap"><svg id="svg" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="wh" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,255,255,.18)" stroke-width="2"/></pattern></defs></svg></div>
+<div id="focusPanel"></div>
 </div>
 <div id="tip"></div>
-<div id="focusPanel"></div>
 <script>
 ${PAGE_SCRIPT}
 </script>
