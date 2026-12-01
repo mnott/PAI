@@ -77,6 +77,16 @@ describe("buildFlowGraph", () => {
     expect(g.edges.find((e) => e.kind === "fallthrough")).toEqual({ from: "loc", to: "cloud", kind: "fallthrough" });
   });
 
+  it("escalatedTo yields one escalation edge", () => {
+    const g = buildFlowGraph([mk("a", { escalatedTo: "b" }), mk("b")], NOW);
+    expect(g.edges.filter((e) => e.kind === "escalation")).toEqual([{ from: "a", to: "b", kind: "escalation" }]);
+  });
+
+  it("fallThroughTo yields a fallthrough edge, deduped against the fallThroughOf pair", () => {
+    const g = buildFlowGraph([mk("a", { fallThroughTo: "b" }), mk("b", { fallThroughOf: "a" })], NOW);
+    expect(g.edges.filter((e) => e.kind === "fallthrough")).toEqual([{ from: "a", to: "b", kind: "fallthrough" }]);
+  });
+
   it("handoff marks the node cloud and links to the continuation named in the note", () => {
     const g = buildFlowGraph([mk("l", { state: "review", handoffMin: 45, handoffNote: "handed off to anthropic as c9 at 45 min" }), mk("c9")], NOW);
     expect(g.nodes.find((n) => n.id === "l")).toMatchObject({ cloud: true });
@@ -436,7 +446,7 @@ describe("layoutFlow", () => {
     expect(remapEdges(folded.nodes, g.edges).filter((e) => e.kind === "continuation")).toHaveLength(0);
   });
 
-  it("remapEdges drops session→worker parent edges (the page draws trunk + ticks), keeps worker→worker parents", () => {
+  it("remapEdges keeps session→worker parent edges (the page draws trunk + ticks), keeps worker→worker parents", () => {
     const g = buildFlowGraph([
       mk("w1", { session: { id: "sA", name: "Alpha" } }),
       mk("w2", { session: { id: "sA", name: "Alpha" }, parent: "w1" }),
@@ -446,12 +456,23 @@ describe("layoutFlow", () => {
     const mapped = remapEdges(lay.nodes, g.edges);
     // no parent edge ever points at a gutter box — that was the spaghetti regression
     expect(mapped.filter((e) => e.kind === "parent" && e.from.endsWith("/gutter"))).toHaveLength(0);
-    expect(mapped.filter((e) => e.kind === "parent" && e.from.startsWith("session:"))).toHaveLength(0);
+    // session→worker parent edges survive, mapped onto rendered target ids
+    const st = mapped.filter((e) => e.kind === "parent" && e.from.startsWith("session:"));
+    expect(st).toHaveLength(2);
+    expect(st.map((e) => e.to).sort()).toEqual(["topic:Alpha/chain:w1", "topic:Alpha/chain:w3"]);
+    for (const e of st) expect(e.from).toBe("session:sA");
     // worker→worker parent survives, mapped onto rendered ids
-    const ww = mapped.filter((e) => e.kind === "parent");
+    const ww = mapped.filter((e) => e.kind === "parent" && !e.from.startsWith("session:"));
     expect(ww).toHaveLength(1);
     expect(ww[0]!.from).toBe("topic:Alpha/chain:w1");
     expect(ww[0]!.to).toBe("topic:Alpha/chain:w2");
+  });
+
+  it("remapEdges: a session-started run yields a remapped edge from session:<sid>", () => {
+    const g = buildFlowGraph([mk("w1", { session: { id: "sA", name: "Alpha" } })], NOW);
+    const lay = layoutFlow(g, { open: allLanes(g) });
+    const mapped = remapEdges(lay.nodes, g.edges);
+    expect(mapped).toEqual([{ from: "session:sA", to: "topic:Alpha/chain:w1", kind: "parent" }]);
   });
 
   /** A synthetic graph of ~7000 workers across ~300 topics, with parent chains. */
