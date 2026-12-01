@@ -1051,6 +1051,28 @@ describe("rendered SVG (flow page)", () => {
     expect(axisInsetFor(210, 14)).toBe(210 + 14);
   });
 
+  it("a node with waits draws exactly one waitshade rect at the axis x of the span", async () => {
+    const t0 = Math.floor(Date.now() / 3_600_000) * 3_600_000 - 4 * 3_600_000;
+    const g: FlowGraph = {
+      nodes: [{
+        id: "w-wait", kind: "worker", label: "waits", state: "done",
+        startedAt: t0 + 30_000, endedAt: t0 + 130_000,
+        waits: [[t0 + 60_000, t0 + 120_000]],
+      }],
+      edges: [],
+    };
+    const lay = layoutFlow(g, { t0, t1: t0 + 6 * 3_600_000, open: new Set(["none"]) });
+    const { svg } = await runPage(lay.nodes, [], { t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, width: lay.width, height: lay.height, ticks: lay.ticks, gutter: lay.gutter });
+    const rects = [...svg.innerHTML.matchAll(/<rect class="waitshade" x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)"/g)];
+    expect(rects).toHaveLength(1);
+    const x = +rects[0]![1]!;
+    const w = +rects[0]![3]!;
+    const expectedX = 10 + (t0 + 60_000 - lay.t0) * lay.pxPerMs;
+    const expectedW = (120_000 - 60_000) * lay.pxPerMs;
+    expect(x).toBeCloseTo(expectedX, 2);
+    expect(w).toBeCloseTo(expectedW, 2);
+  });
+
   it("initial scroll puts x(now) at ~85% of the viewport, never at the scroll end when now is inside the window", async () => {
     const now = Date.now();
     const st = [mk("w-n", { started: new Date(now - 3_600_000).toISOString().slice(0, 19).replace("T", " "), updated: new Date(now).toISOString().slice(0, 19).replace("T", " "), state: "running" })];
