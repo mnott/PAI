@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildFlowGraph, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, remapEdges, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
 import { fitText, flowPageHtml, zoomScroll } from "./cockpit-flow-page.js";
 import type { WorkerStatus } from "../workers/status.js";
@@ -604,10 +604,16 @@ describe("rendered SVG (flow page)", () => {
     const nodes = [
       { id: "w-old", kind: "worker", label: "yesterday run", state: "done", startedAt: justAfterMidnight - 5 * 3_600_000, endedAt: justAfterMidnight - 4 * 3_600_000 },
     ];
-    const { fetchCalls } = await runPage(nodes, []);
-    // first request is today; the thin-data fallback re-requests the 24 h window
-    expect(fetchCalls[0]).toContain("window=today");
-    expect(fetchCalls.some((u) => u.includes("window=24h"))).toBe(true);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(justAfterMidnight);
+    try {
+      const { fetchCalls } = await runPage(nodes, []);
+      // first request is today; the thin-data fallback re-requests the 24 h window
+      expect(fetchCalls[0]).toContain("window=today");
+      expect(fetchCalls.some((u) => u.includes("window=24h"))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps 'today' when there are ≥ 2 hours of data today", async () => {
@@ -615,9 +621,15 @@ describe("rendered SVG (flow page)", () => {
     const nodes = [
       { id: "w-a", kind: "worker", label: "morning run", state: "done", startedAt: now - 3 * 3_600_000, endedAt: now - 2 * 3_600_000 },
     ];
-    const { fetchCalls } = await runPage(nodes, []);
-    expect(fetchCalls[0]).toContain("window=today");
-    expect(fetchCalls.some((u) => u.includes("window=24h"))).toBe(false);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    try {
+      const { fetchCalls } = await runPage(nodes, []);
+      expect(fetchCalls[0]).toContain("window=today");
+      expect(fetchCalls.some((u) => u.includes("window=24h"))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("session→worker parent edges render as one trunk + ticks per lane, not a curve per worker", async () => {
