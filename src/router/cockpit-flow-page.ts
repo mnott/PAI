@@ -72,9 +72,9 @@ export function matchesQuery(node: Record<string, unknown>, q: string): boolean 
   return fields.some((f) => String(f ?? "").toLowerCase().includes(needle));
 }
 
-/** Left margin that lines the axis strip up with the plot: gutter column + border + wrap's left padding. */
+/** Left margin that lines the axis strip up with the plot: gutter column (border-box, border included) + wrap's left padding. */
 export function axisInsetFor(gutterWidth: number, wrapPaddingLeft: number): number {
-  return gutterWidth + 1 + wrapPaddingLeft;
+  return gutterWidth + wrapPaddingLeft;
 }
 
 /** Rect height of a laid node: bands carry their own `h`, everything else is NODE_H. */
@@ -445,11 +445,18 @@ function syncAxis(){axisInner.style.transform="translateX("+(-wrap.scrollLeft)+"
 
 /** Apply the zoom multiplier to the server layout: scale x/w and re-derive width. */
 function scaled(data){
-  var m=zoomMul,nodes=[];
+  // one coordinate system inside #wrap: x(T) = PAD + (T - t0) * pxPerMs * zoom.
+  // The server layout x already carries GUTTER + PAD, so subtract both once and re-add PAD.
+  var m=zoomMul,nodes=[],W=Math.max(PAD+((data.t1||0)-(data.t0||0))*(data.pxPerMs||0)*m+40,((data.width||GUTTER)-GUTTER)*m);
   for(var i=0;i<data.nodes.length;i++){var n=data.nodes[i];
-    if(n.kind==="band"){nodes.push(Object.assign({},n,{x:PAD,w:(data.width||GUTTER)-GUTTER}));continue;} // bands span the plot width inside #wrap
-    nodes.push(Object.assign({},n,{x:(n.x-GUTTER)*m+PAD,w:Math.max(MIN_W,(n.w||MIN_W)*m)}));}
-  var W=data.width||GUTTER;for(var i=0;i<nodes.length;i++){var n2=nodes[i];if(n2.kind==="band")continue;W=Math.max(W,n2.x+(n2.w||MIN_W)+40+GUTTER);}
+    if(n.kind==="band")continue;
+    if(String(n.id).slice(-7)==="/gutter"){nodes.push(n);continue;} // fixed column: own coordinates, never zoomed
+    var x=(n.x-GUTTER-PAD)*m+PAD,w=Math.max(MIN_W,(n.w||MIN_W)*m);
+    nodes.push(Object.assign({},n,{x:x,w:w}));
+    if(x+w+40>W)W=x+w+40;}
+  for(var j=0;j<data.nodes.length;j++){var b=data.nodes[j];
+    if(b.kind==="band")nodes.push(Object.assign({},b,{x:0,w:W})); // bands span the plot width inside #wrap
+  }
   return {nodes:nodes,edges:data.edges,t0:data.t0,t1:data.t1,pxPerMs:(data.pxPerMs||0)*m,gutter:GUTTER,width:W,height:data.height};
 }
 
@@ -739,8 +746,8 @@ h1{font-size:15px;margin:0;font-weight:600}
 #searchCount{color:var(--dim);font-size:11px;min-width:44px}
 /* the axis lives in a fixed strip above the scrolling plot, synced to scrollLeft;
    it sits in the same column as #wrap: the fixed gutter column + its 1px border
-   plus the wrap's 14px left padding, so tick T lands exactly above axisX(T) */
-#axisStrip{flex:0 0 auto;position:relative;height:28px;overflow:hidden;border-bottom:1px solid var(--line);background:var(--bg);margin-left:225px}
+   (border-box, so the 1px border is inside the 210) plus the wrap's 14px left padding, so tick T lands exactly above axisX(T) */
+#axisStrip{flex:0 0 auto;position:relative;height:28px;overflow:hidden;border-bottom:1px solid var(--line);background:var(--bg);margin-left:224px}
 #axisInner{position:absolute;top:0;left:0;white-space:nowrap}
 #axisInner svg text{font-size:11px;fill:var(--dim)}
 .search-dim{opacity:0.25}
@@ -750,7 +757,7 @@ h1{font-size:15px;margin:0;font-weight:600}
 /* fixed topic gutter column: OUTSIDE #wrap, so it never scrolls horizontally;
    its inner svg is translated by -scrollTop to follow the plot vertically */
 #plot{flex:1 1 auto;min-height:0;display:flex}
-#gutterStrip{flex:0 0 auto;width:210px;overflow:hidden;background:var(--bg);border-right:1px solid var(--line)}
+#gutterStrip{flex:0 0 210px;width:210px;min-width:210px;max-width:210px;overflow:hidden;background:var(--bg);border-right:1px solid var(--line)}
 #gutterInner{position:relative;top:0;left:0}
 #wrap{flex:1 1 auto;min-width:0;min-height:0;overflow:auto;padding:10px 14px 20px;position:relative}
 svg text{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif}
