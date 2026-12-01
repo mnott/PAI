@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildFlowGraph, decodeViewHash, emptyFilterState, encodeViewHash, layoutFlow, remapEdges, sessionLabel, type FlowGraph } from "./cockpit-flow.js";
-import { fitText, flowPageHtml, zoomScroll } from "./cockpit-flow-page.js";
+import { axisInsetFor, fitText, flowPageHtml, initialScrollFor, matchesQuery, zoomScroll } from "./cockpit-flow-page.js";
 import type { WorkerStatus } from "../workers/status.js";
 
 /** Approximate width (px) of one character at the page's 11px system font. */
@@ -481,10 +481,10 @@ describe("rendered SVG (flow page)", () => {
     return m[1]!;
   }
 
-  interface ShimEl { id: string; innerHTML: string; attrs: Record<string, string>; style: Record<string, string>; addEventListener(): void; setAttribute(k: string, v: string): void; querySelectorAll(sel: string): unknown[]; scrollTop?: number; }
+  interface ShimEl { id: string; innerHTML: string; attrs: Record<string, string>; style: Record<string, string>; value?: string; addEventListener(): void; setAttribute(k: string, v: string): void; querySelectorAll(sel: string): unknown[]; scrollTop?: number; scrollLeft?: number; clientWidth?: number; scrollWidth?: number; }
   function mkEl(id: string): ShimEl {
     return {
-      id, innerHTML: "", attrs: {}, style: {},
+      id, innerHTML: "", attrs: {}, style: {}, value: "",
       addEventListener() {},
       setAttribute(k: string, v: string) { this.attrs[k] = v; },
       querySelectorAll(sel: string) {
@@ -497,9 +497,12 @@ describe("rendered SVG (flow page)", () => {
   }
 
   /** Run the page script against a fixture, settling its fetches. */
-  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; gutterSvg: ShimEl; wrap: ShimEl; fetchCalls: string[] }> {
+  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; gutterSvg: ShimEl; wrap: ShimEl; search: ShimEl; fetchCalls: string[] }> {
     const els: Record<string, ShimEl> = {};
-    for (const id of ["wrap", "svg", "gutterSvg", "gutterInner", "tip", "stamp", "legend", "tabs", "axisStrip", "axisInner"]) els[id] = mkEl(id);
+    for (const id of ["wrap", "svg", "gutterSvg", "gutterInner", "tip", "stamp", "legend", "tabs", "axisStrip", "axisInner", "search", "searchCount"]) els[id] = mkEl(id);
+    // give the viewport real numbers so the open-at-now jump can run headless
+    els.wrap!.clientWidth = 800;
+    els.wrap!.scrollWidth = Number(layout?.width ?? 600) + 40;
     const fetchCalls: string[] = [];
     const fn = new Function("document", "fetch", "setInterval", "window", "location", "history", pageScript());
     fn(
@@ -514,7 +517,7 @@ describe("rendered SVG (flow page)", () => {
       { replaceState() {} },
     );
     await new Promise((r) => setTimeout(r, 50)); // settle the promise chain the script started
-    return { svg: els.svg!, legend: els.legend!, axisInner: els.axisInner!, gutterSvg: els.gutterSvg!, wrap: els.wrap!, fetchCalls };
+    return { svg: els.svg!, legend: els.legend!, axisInner: els.axisInner!, gutterSvg: els.gutterSvg!, wrap: els.wrap!, search: els.search!, fetchCalls };
   }
 
   function parseRects(svg: string): { x: number; y: number; w: number; h: number }[] {
@@ -551,9 +554,9 @@ describe("rendered SVG (flow page)", () => {
     const markup = svg.innerHTML;
     expect(markup).toContain("<rect");
 
-    // no two node rects intersect (gutter boxes intentionally span their whole band)
+    // no two node rects intersect (the topic band is decorative background spanning the plot)
     const rectsAll = parseRects(markup);
-    const rects = rectsAll.filter((r) => !(r.x === 4 && r.w >= 200));
+    const rects = rectsAll.filter((r) => !(r.x === 10 && r.w >= 200));
     expect(rects.length).toBeGreaterThanOrEqual(2);
     for (let i = 0; i < rects.length; i++) {
       for (let j = i + 1; j < rects.length; j++) {
@@ -617,7 +620,7 @@ describe("rendered SVG (flow page)", () => {
   });
 
   it("keeps 'today' when there are ≥ 2 hours of data today", async () => {
-    const now = Date.parse("2026-11-30T05:00:00");
+    const now = Date.now();
     const nodes = [
       { id: "w-a", kind: "worker", label: "morning run", state: "done", startedAt: now - 3 * 3_600_000, endedAt: now - 2 * 3_600_000 },
     ];
@@ -827,5 +830,86 @@ describe("rendered SVG (flow page)", () => {
     expect(html).toContain('data-kind="continuation"');
     expect(html).toContain('data-kind="fallthrough"');
     expect(html).toContain('data-kind="handoff"');
+  });
+
+  it("opens at now: the first render scrolls so now sits at ~85% of the viewport", async () => {
+    const now = Date.now();
+    const nodes = [
+      { id: "w-a", kind: "worker", label: "morning run", state: "done", startedAt: now - 3 * 3_600_000, endedAt: now - 2 * 3_600_000 },
+      { id: "w-b", kind: "worker", label: "recent run", state: "running", startedAt: now - 10 * 60_000 },
+    ];
+    const layout = { t0: now - 3 * 3_600_000, t1: now + 3_600_000, pxPerMs: 0.0001, width: 2000, height: 100 };
+    const { wrap } = await runPage(nodes, [], layout);
+    // the page's axis origin inside #wrap is PAD (the topic column is fixed outside),
+    // so content x of "now" is PAD + elapsed * pxPerMs at the default scale
+    const nowX = 10 + Math.max(0, now - layout.t0) * layout.pxPerMs;
+    expect(wrap.scrollLeft).toBeCloseTo(initialScrollFor(nowX, 800, 2000 + 40), 3);
+    // a jump to the current time actually happened: scrollLeft is past 0
+    expect(wrap.scrollLeft).toBeGreaterThan(0);
+  });
+
+  it("later polls keep the user's scroll; only the first render and tab changes jump", async () => {
+    const html = flowPageHtml();
+    // the jump is gated on "never jumped yet" or a pending tab change,
+    // and a manual scroll disables it for good
+    expect(html).toContain("var jumped=false,userScrolled=false,pendingTab=false;");
+    expect(html).toContain("var wantJump=!jumped||pendingTab;");
+    expect(html).toContain("if(wantJump&&!userScrolled&&wrap.scrollLeft===prevScroll)");
+    expect(html).toContain('wrap.addEventListener("scroll",function(){userScrolled=true;');
+    expect(html).toContain("pendingTab=true;");
+  });
+
+  it("search: input in the header, dim/hit styling, Enter cycles, Escape clears, query rides in the hash", async () => {
+    const html = flowPageHtml();
+    expect(html).toContain('<input id="search" type="search" placeholder="Search runs" autocomplete="off">');
+    expect(html).toContain("<span id=\"searchCount\"></span>");
+    expect(html).toContain(".search-dim{opacity:0.25}");
+    expect(html).toContain(".search-hit rect{stroke:var(--acc)");
+    // typed live over the last JSON; Enter → next match (cycles), Escape → clear
+    expect(html).toContain('searchEl.addEventListener("input"');
+    expect(html).toContain('if(e.key==="Enter"){e.preventDefault();gotoNextMatch();}');
+    expect(html).toContain('else if(e.key==="Escape"){e.preventDefault();query="";');
+    // the query survives reload: it rides in the URL hash next to the fold state
+    expect(html).toContain('&q="+encodeURIComponent(query)');
+    expect(html).toContain('if(kv[0]==="q")');
+    expect(html).toContain("if(boot.query){query=boot.query;searchEl.value=boot.query;}");
+  });
+
+  it("the axis strip starts at the same window x as the plot content", async () => {
+    const html = flowPageHtml();
+    // fixed gutter column: 210px + its 1px right border, then #wrap's 14px left padding
+    expect(html).toContain("#gutterStrip{flex:0 0 auto;width:210px;overflow:hidden;background:var(--bg);border-right:1px solid var(--line)}");
+    expect(html).toMatch(/#wrap\{[^}]*padding:10px 14px/);
+    // so tick T lands exactly above axisX(T): the strip is inset by gutter + border + padding
+    expect(axisInsetFor(210, 14)).toBe(225);
+    expect(html).toContain("margin-left:225px");
+  });
+});
+
+describe("pure page helpers", () => {
+  it("initialScrollFor puts now at ~85% of the viewport, clamped to [0, max]", () => {
+    // middle of a wide document: target = 1240 - 0.85*1000 = 390
+    expect(initialScrollFor(1240, 1000, 3000)).toBe(390);
+    // near the start: clamps up to 0
+    expect(initialScrollFor(100, 1000, 3000)).toBe(0);
+    // near the end: clamps down to the max scroll offset
+    expect(initialScrollFor(2950, 1000, 3000)).toBe(2000);
+  });
+
+  it("matchesQuery searches label, id, model and topic (lane), case-insensitive; empty matches all", () => {
+    const node = { id: "20261201-042559-2928", label: "Flow page round 8", model: "Opus 5.5", lane: "session:sA" };
+    expect(matchesQuery(node, "flow")).toBe(true);
+    expect(matchesQuery(node, "FLOW PAGE")).toBe(true);
+    expect(matchesQuery(node, "20261201")).toBe(true); // id
+    expect(matchesQuery(node, "opus")).toBe(true); // model
+    expect(matchesQuery(node, "sa")).toBe(true); // lane (topic)
+    expect(matchesQuery(node, "nope")).toBe(false);
+    expect(matchesQuery(node, "")).toBe(true);
+    expect(matchesQuery(node, "   ")).toBe(true);
+  });
+
+  it("axisInsetFor is gutter + border + wrap padding", () => {
+    expect(axisInsetFor(210, 14)).toBe(225);
+    expect(axisInsetFor(0, 0)).toBe(1);
   });
 });
