@@ -645,7 +645,7 @@ describe("rendered SVG (flow page)", () => {
     const remapped = remapEdges(lay.nodes, g.edges);
     expect(remapped.filter((e) => e.from.startsWith("outside:"))).toHaveLength(1);
     const { svg: live } = await runPage(lay.nodes, remapped, { t0: lay.t0, t1: lay.t1, pxPerMs: lay.pxPerMs, width: lay.width, height: lay.height, ticks: lay.ticks, gutter: lay.gutter });
-    expect(live.innerHTML).toContain('<path d="M10 ');
+    expect(live.innerHTML).toContain('d="M10 ');
     expect(live.innerHTML).toContain("from old-parent (outside this window)");
   });
 
@@ -758,7 +758,7 @@ describe("rendered SVG (flow page)", () => {
     const { svg } = await runPage(nodes, edges);
     const markup = svg.innerHTML;
     // no blue parent curves at all: session parents are trunk + ticks (worker→worker below is a curve)
-    expect(markup.match(/<path d="M[^"]*" fill="none" style="stroke:#6b95f5/g)).toHaveLength(1);
+    expect(markup.match(/<path [^>]*d="M[^"]*" fill="none" style="stroke:#6b95f5/g)).toHaveLength(1);
     // exactly one horizontal trunk line and two vertical tick lines in blue
     const blue = [...markup.matchAll(/<line [^>]*stroke="#6b95f5"/g)];
     expect(blue.length).toBe(3);
@@ -766,7 +766,7 @@ describe("rendered SVG (flow page)", () => {
     expect(horiz.length).toBe(1);
     // the worker→worker parent edge still renders as a curve
     // the worker→worker parent edge renders as a blue curve (not trunk/tick)
-    expect(markup.match(/<path d="M[^"]*" fill="none" style="stroke:#6b95f5/g)).toHaveLength(1);
+    expect(markup.match(/<path [^>]*d="M[^"]*" fill="none" style="stroke:#6b95f5/g)).toHaveLength(1);
   });
 
   it("the root <svg> carries width/height/viewBox equal to the layout size (no browser-default clipping)", async () => {
