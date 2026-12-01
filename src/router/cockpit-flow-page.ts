@@ -433,6 +433,7 @@ function applyFocus(){
   for(var i=0;i<ps.length;i++){var f=ps[i].getAttribute("data-from"),t=ps[i].getAttribute("data-to");
     var on=set[t]&&(!f||set[f]);
     if(on){ps[i].classList.add("hot");ps[i].classList.remove("dim");}else{ps[i].classList.add("dim");ps[i].classList.remove("hot");}}
+  if(!panel)return;
   var items=[];for(var k in set){var n=lastById[k];if(n&&n.kind!=="band"&&k.slice(-7)!=="/gutter")items.push(n);}
   items.sort(function(a,b){return (a.startedAt||0)-(b.startedAt||0);});
   var h='<div class="fp-head">Trail ('+items.length+') <button id="fpClose">×</button></div>';
@@ -711,8 +712,9 @@ svg.addEventListener("click",function(e){
   var id=g.getAttribute("data-id")||"";if(id.slice(-5)==="/band"){if(focusId)setFocus(null);return;}
   setFocus(id===focusId?null:id);
 });
-document.addEventListener("keydown",function(e){if(e.key==="Escape"&&focusId&&document.activeElement!==searchEl)setFocus(null);});
-document.getElementById("focusPanel").addEventListener("click",function(e){
+if(document.addEventListener)document.addEventListener("keydown",function(e){if(e.key==="Escape"&&focusId&&document.activeElement!==searchEl)setFocus(null);});
+var fp=document.getElementById("focusPanel");
+if(fp&&fp.addEventListener)fp.addEventListener("click",function(e){
   if(e.target.id==="fpClose"){setFocus(null);return;}
   var it=e.target.closest?e.target.closest("[data-goto]"):null;if(!it)return;
   var n=lastById[it.getAttribute("data-goto")];if(!n)return;
