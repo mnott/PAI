@@ -19,12 +19,13 @@ function neutralTopic(name: string): string {
   return topicNames.get(name)!;
 }
 
-/** ids are structural (session:/worker:/topic: prefixes, lane keys); keep their shape, replace the name part. */
+/** ids are structural (session:/worker:/topic: prefixes, lane keys); replace the name part. */
 function scrubId(id: string): string {
   const m = /^(topic|session|chain):(.+?)(\/|$)/.exec(id);
   if (!m) return id;
-  const rest = id.slice(m[0].length - 1); // keep any trailing /gutter etc.
-  return `${m[1]}:${neutralTopic(m[2])}${rest}`;
+  const name = neutralTopic(m[2]);
+  if (m[3] === "/") return `${m[1]}:${name}${id.slice(m[0].length - 1)}`;
+  return `${m[1]}:${name}`;
 }
 
 /** Every run label becomes "run <n>" (stable per distinct original label). */
@@ -39,8 +40,24 @@ function scrub(node: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...node };
   if (typeof node.id === "string") out.id = scrubId(node.id);
   if (typeof node.lane === "string") out.lane = scrubId(node.lane);
-  if (typeof node.topic === "string") out.topic = neutralTopic(node.topic);
-  if (typeof node.label === "string") out.label = /^Session [A-Z]/.test(node.label) ? node.label : neutralLabel(node.label);
+  const rawTopic = typeof node.topic === "string" ? node.topic : undefined;
+  if (rawTopic !== undefined) out.topic = rawTopic === "No session" ? rawTopic : neutralTopic(rawTopic);
+  if (typeof node.label === "string") {
+    if (node.kind !== "worker") {
+      // lane-ish node: label is the topic name (or "No session"), possibly with a "kind · " prefix
+      if (node.label === "No session" || rawTopic === "No session") {
+        out.label = "No session";
+      } else if (rawTopic && node.label === rawTopic) {
+        out.label = neutralTopic(rawTopic);
+      } else if (rawTopic && node.label.endsWith(rawTopic)) {
+        out.label = node.label.slice(0, node.label.length - rawTopic.length) + neutralTopic(rawTopic);
+      } else {
+        out.label = neutralLabel(node.label);
+      }
+    } else {
+      out.label = neutralLabel(node.label);
+    }
+  }
   if (Array.isArray(node.sessions)) out.sessions = (node.sessions as string[]).map((s) => neutralTopic(String(s)));
   if (typeof node.fallThroughOf === "string") out.fallThroughOf = scrubId(node.fallThroughOf);
   return out;

@@ -24,9 +24,8 @@ let config = WKWebViewConfiguration()
 let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: config)
 webView.setValue(false, forKey: "drawsBackground") // transparent bg; the page paints its own dark theme
 
-var loaded = false
-var failed = false
 var done = false
+var capturing = false
 
 class NavDelegate: NSObject, WKNavigationDelegate {
     var loaded = false
@@ -70,12 +69,22 @@ webView.load(URLRequest(url: url))
 let start = Date()
 let loadDeadline = start.addingTimeInterval(30)
 let settleAfter = 2.5
+var captureDeadline = Date()
 
-while !done && !failed {
+while !done && !delegate.failed {
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-    if loaded && Date() >= start.addingTimeInterval(settleAfter) {
+    if capturing {
+        if Date() > captureDeadline {
+            FileHandle.standardError.write("capture timed out\n".data(using: .utf8)!)
+            exit(1)
+        }
+        continue
+    }
+    if delegate.loaded && Date() >= start.addingTimeInterval(settleAfter) {
+        capturing = true
+        captureDeadline = Date().addingTimeInterval(10)
         capture()
-        break
+        continue
     }
     if Date() > loadDeadline {
         FileHandle.standardError.write("load timed out\n".data(using: .utf8)!)
