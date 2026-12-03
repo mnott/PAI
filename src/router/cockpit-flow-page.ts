@@ -323,15 +323,19 @@ function drawNode(n: Record<string, unknown>, foldedHere: boolean): string {
   } else {
     // narrow bars get the compact form: state dot + short id tail ("…-81075");
     // wide bars keep the readable tail, full text always lives in the tooltip
-    const compact = inner < 42;
+    const hasChev = isChainHead && !!chevPath;
+    if (hasChev) out += chevPath;
+    const shift = hasChev ? 12 : 0;
+    const inner2 = hasChev ? inner - 12 : inner;
+    const compact = inner2 < 42;
     // a chain head box shows its head run id alone: strip the lane prefix, the
     // "chain:" marker and the "/head" suffix — like any other worker's id line
     const idLine = kind === "chainhead" ? (id.split("/chain:")[1]?.split("/head")[0] || id) : id;
-    const first = compact ? compactLabel(idLine, inner) : fitText(tail(idLine), inner);
-    out += (compact ? `<circle cx="${x + 13}" cy="${y + 12}" r="4" fill="${STATE_COLOR[String(n.state ?? "")] || "#8b93a7"}"/>` : "")
-      + `<text x="${x + (compact ? 20 : 10)}" y="${y + 16}">${escXml(first)}</text>`
-      + `<text x="${x + 10}" y="${y + 30}">${escXml(fitText(String(n.label ?? ""), inner))}</text>`
-      + `<text x="${x + 10}" y="${y + 44}" fill="#c9d2e0">${escXml(fitText((n.provider ?? "") + " " + (n.model ?? "") + (n.tier ? " · " + n.tier : ""), inner))}</text>`;
+    const first = compact ? compactLabel(idLine, inner2) : fitText(tail(idLine), inner2);
+    out += (compact ? `<circle cx="${x + 13 + shift}" cy="${y + 12}" r="4" fill="${STATE_COLOR[String(n.state ?? "")] || "#8b93a7"}"/>` : "")
+      + `<text x="${x + (compact ? 20 : 10) + shift}" y="${y + 16}">${escXml(first)}</text>`
+      + `<text x="${x + 10 + shift}" y="${y + 30}">${escXml(fitText(String(n.label ?? ""), inner2))}</text>`
+      + `<text x="${x + 10 + shift}" y="${y + 44}" fill="#c9d2e0">${escXml(fitText((n.provider ?? "") + " " + (n.model ?? "") + (n.tier ? " · " + n.tier : ""), inner2))}</text>`;
   }
   if (n.cloud) out += `<text x="${x + w - 16}" y="${y + 16}" fill="#e8873a">☁</text>`;
   out += "</g>";
@@ -704,14 +708,18 @@ function nodeMarkup(n,foldedTopics,t0,pxPerMs){
       out+=chev+'<text x="'+(x+20)+'" y="'+(y+16)+'">'+esc(fitText(n.label||shortId(tail(n.id)),inner))+'</text>'
         +'<text x="'+(x+20)+'" y="'+(y+30)+'" fill="#8b93a7">'+esc(fitText(subs,inner))+'</text>';
     }else{
-      var compact=inner<42; // narrow bars: state dot + short id tail, full text in the tooltip
-      if(compact)out+='<circle cx="'+(x+13)+'" cy="'+(y+12)+'" r="4" fill="'+(STATE_COLOR[n.state]||"#8b93a7")+'"/>';
+      var hasChev=n.kind==="chainhead"&&!!chev;
+      if(hasChev)out+=chev;
+      var inner2=hasChev?inner-12:inner;
+      var shift=hasChev?12:0;
+      var compact=inner2<42; // narrow bars: state dot + short id tail, full text in the tooltip
+      if(compact)out+='<circle cx="'+(x+13+shift)+'" cy="'+(y+12)+'" r="4" fill="'+(STATE_COLOR[n.state]||"#8b93a7")+'"/>';
       // a chain head box shows its head run id alone: strip the lane prefix, the
       // "chain:" marker and the "/head" suffix — like any other worker's id line
       var idLine=n.kind==="chainhead"?String(n.id).split("/chain:")[1]?.split("/head")[0]||n.id:n.id;
-      out+='<text x="'+(x+(compact?20:10))+'" y="'+(y+16)+'">'+esc(compact?compactLabel(idLine,inner):fitText(tail(idLine),inner))+'</text>'
-        +'<text x="'+(x+10)+'" y="'+(y+30)+'">'+esc(fitText(n.label||"",inner))+'</text>'
-        +'<text x="'+(x+10)+'" y="'+(y+44)+'" fill="#c9d2e0">'+esc(fitText((n.provider||"")+" "+(n.model||"")+(n.tier?" · "+n.tier:""),inner))+'</text>';
+      out+='<text x="'+(x+(compact?20:10)+shift)+'" y="'+(y+16)+'">'+esc(compact?compactLabel(idLine,inner2):fitText(tail(idLine),inner2))+'</text>'
+        +'<text x="'+(x+10+shift)+'" y="'+(y+30)+'">'+esc(fitText(n.label||"",inner2))+'</text>'
+        +'<text x="'+(x+10+shift)+'" y="'+(y+44)+'" fill="#c9d2e0">'+esc(fitText((n.provider||"")+" "+(n.model||"")+(n.tier?" · "+n.tier:""),inner2))+'</text>';
     }
     if(n.cloud)out+='<text x="'+(x+w-16)+'" y="'+(y+16)+'" fill="#e8873a">☁</text>';
     out+='</g>';
