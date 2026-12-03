@@ -1153,6 +1153,24 @@ describe("rendered SVG (flow page)", () => {
     expect(fetchCalls.length).toBeGreaterThan(n0);
   });
 
+  it("an open chainhead renders exactly one chevron whose data-fold is chain:<head>, and clicking it puts chain:<head> into closed=", async () => {
+    const nodes = [
+      { id: "topic:S/chain:aaa", kind: "chainhead", label: "aaa", state: "done", startedAt: 0, spanEnd: 600_000, x: 210, y: 0, w: 120, lane: "topic:S", chainLen: 3 },
+    ];
+    const layout = { t0: 0, t1: 600_000, pxPerMs: 0.01, width: 340, height: 84, ticks: [], gutter: 210 };
+    const { svg, location } = await runPage(nodes, [], layout, undefined, "#open=none&closed=none");
+    const chevs = svg.innerHTML.match(/<g class="chev"/g) ?? [];
+    expect(chevs.length).toBe(1);
+    expect(svg.innerHTML).toContain('<g class="chev" data-fold="chain:aaa"');
+    const n0 = location.hash;
+    const chevG = { getAttribute: (k: string) => (k === "data-fold" ? "chain:aaa" : "") };
+    svg.dispatch("click", { target: { closest: (s: string) => (s === "[data-fold]" ? chevG : null) } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(location.hash).toMatch(/closed=[^&]*chain%3Aaaa/);
+    expect(location.hash).not.toMatch(/open=[^&]*chain/);
+    void n0;
+  });
+
   it("the merge marker draws only the green tick — no 'merged' text over the next box's label", () => {
     const svg = renderFlowSvg({ ...FIXTURE, t0: 0, t1: 1, pxPerMs: 1 });
     expect(svg.match(/<text[^>]*>\s*merged\s*<\/text>/g)).toBe(null);
