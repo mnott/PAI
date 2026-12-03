@@ -30,7 +30,7 @@ function mk(id: string, over: Partial<WorkerStatus> = {}): WorkerStatus {
 }
 
 /** The 24h fixture: a real flow.json snapshot from a VM render of main. */
-const FIXTURE = JSON.parse(readFileSync(new URL("../../test/fixtures/flow/24h.json", import.meta.url), "utf8")) as { nodes: Record<string, unknown>[]; edges: { from: string; to: string; kind: string }[] };
+const FIXTURE = JSON.parse(readFileSync(new URL("../../test/fixtures/flow/24h-golden.json", import.meta.url), "utf8")) as { nodes: Record<string, unknown>[]; edges: { from: string; to: string; kind: string }[] };
 
 const NOW = Date.parse("2026-11-29T12:00:00");
 /** ms for a "HH:MM" on 2026-11-29. */
