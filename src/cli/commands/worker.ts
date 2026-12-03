@@ -257,7 +257,12 @@ export function buildRunPlan(ctx: RunContext): RunPlan {
 }
 
 /** --where / --model / --now through resolveTarget (target.ts), the one resolver every delegation entry point uses. */
-export async function applyTarget(ctx: RunContext, plan: RunPlan, resolveIt: TargetResolver = resolveTarget): Promise<void> {
+export async function applyTarget(
+  ctx: RunContext,
+  plan: RunPlan,
+  resolveIt: TargetResolver = resolveTarget,
+  parentIntent: (id: string) => "cloud" | undefined = (id) => loadStatus(workersLogDir(readWorkersSection().workers), id)?.routeIntent
+): Promise<void> {
   const target = plan.kind === "chain" ? plan.chain : plan.run;
   // the operator's urgency window (urgency.ts) fills now/where when the model left them out; an explicit target is never replaced
   const urgent = applyUrgency(
@@ -265,6 +270,20 @@ export async function applyTarget(ctx: RunContext, plan: RunPlan, resolveIt: Tar
     !!ctx.opts.local || !!target.providerFlag || flag(ctx, "cloud") === true
   );
   let where = urgent.where;
+  // an explicit cloud request on the L1 (--where cloud, --cloud, --urgent) is inherited by its L2s; a cloud route it got by mode is not
+  const parentId = process.env.PAI_WORKER_ID;
+  if (!where && parentId && !ctx.opts.local && !target.providerFlag && !flag(ctx, "cloud") && !flag(ctx, "force-local") && !(plan.kind === "run" && (plan.run.localFlag || plan.run.cloud || plan.run.urgent))) {
+    let intent: "cloud" | undefined;
+    try {
+      intent = parentIntent(parentId);
+    } catch {
+      // unreadable parent status: no intent to inherit
+    }
+    if (intent === "cloud") {
+      process.stderr.write(`pai worker: route cloud (inherited: parent ${parentId} was asked for the cloud)\n`);
+      where = "cloud";
+    }
+  }
   const model = str(ctx.opts.model);
   const now = urgent.now;
   const forceLocal = flag(ctx, "force-local");

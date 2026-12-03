@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { resolveTarget, type TargetDeps } from "./target.js";
 import { NoLocalServerError } from "./local-provider.js";
 import { applyTarget } from "../cli/commands/worker.js";
+import { explicitCloudRequest } from "./run/execute.js";
 import type { RunContext } from "../cli/define.js";
 
 const prov = (baseUrl: string) => ({ enabled: true, protocol: "anthropic", baseUrl, keyFile: null, models: { default: "m" }, env: {} });
@@ -30,5 +31,34 @@ describe("--where local", () => {
     expect(plan.run.localFlag).toBe(true);
     expect(plan.run.providerFlag).toBeUndefined();
     expect(plan.run.noEscalate).toBe(true);
+  });
+});
+
+describe("explicit cloud request is inherited by an L2", () => {
+  const run = async (opts: Record<string, unknown>, intent: "cloud" | undefined) => {
+    const seen: any[] = [];
+    const plan: any = { kind: "run", run: { claudeArgs: [], label: "l" } };
+    const ctx = { args: {}, opts, dryRun: false, rest: [] } as RunContext;
+    process.env.PAI_WORKER_ID = "parent-1";
+    try {
+      await applyTarget(ctx, plan, async (i: any) => (seen.push(i), { provider: i.where === "cloud" ? "cl" : undefined, description: "d" }) as any, () => intent);
+    } finally {
+      delete process.env.PAI_WORKER_ID;
+    }
+    return seen;
+  };
+  it("parent routeIntent cloud, child without route flags: where cloud", async () => {
+    expect((await run({}, "cloud"))[0]?.where).toBe("cloud");
+  });
+  it("parent routeIntent cloud, child --local: stays local", async () => {
+    expect((await run({ local: true }, "cloud")).length).toBe(0);
+  });
+  it("parent without routeIntent: no change", async () => {
+    expect((await run({}, undefined)).length).toBe(0);
+  });
+  it("explicitCloudRequest: --urgent yes, no flags no", async () => {
+    expect(explicitCloudRequest({ urgent: true })).toBe(true);
+    expect(explicitCloudRequest({ whereFlag: "cloud" })).toBe(true);
+    expect(explicitCloudRequest({})).toBe(false);
   });
 });

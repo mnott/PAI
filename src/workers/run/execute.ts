@@ -295,6 +295,7 @@ async function executeCliEngineRun(a: CodexArgs | OpencodeArgs, spec: CliEngineR
     ...(a.limit ? { deadlineAt: a.limit.deadlineAt, maxMinutes: a.limit.minutes } : {}),
     ...(a.queueWaitedMs ? { queueWaitedMs: a.queueWaitedMs } : {}),
     ...(a.cloudApproved ? { cloudApproved: true } : {}),
+    ...(explicitCloudRequest((a as Partial<ExecuteArgs>).opts) ? { routeIntent: "cloud" as const } : {}),
   };
   saveStatus(logDir, status);
   a.onWorkerStart?.(wid);
@@ -536,4 +537,9 @@ export async function executeOpencodeRun(a: OpencodeArgs): Promise<number> {
     emptyFold: emptyOpencodeResult as () => EngineFold,
     sessionId: (f) => (f as unknown as { sessionId: string | null }).sessionId,
   });
+}
+
+/** True when the operator asked for the cloud (--where cloud, --cloud, --urgent), not when a mode, escalation or the classifier chose it. */
+export function explicitCloudRequest(o: { whereFlag?: string; cloud?: boolean; urgent?: boolean } | undefined): boolean {
+  return !!o && (o.whereFlag === "cloud" || o.cloud === true || o.urgent === true);
 }

@@ -343,6 +343,8 @@ export interface WorkerStatus {
    * window without a second approval — the approval follows the job.
    */
   cloudApproved?: boolean;
+  /** The run was started with an explicit cloud request (--where cloud, --cloud, --urgent); its sub-runs inherit it. Never set for a cloud route from mode, escalation or the classifier. */
+  routeIntent?: "cloud";
 }
 
 /** Label a worker gets when launched with neither --label nor a prompt. */
