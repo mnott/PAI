@@ -5,7 +5,7 @@
  */
 
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { packageRoot } from "../../module-paths.js";
@@ -65,6 +65,39 @@ export function bundleExecutable(appPath = DEST_PATH): string | null {
   }
 }
 
+/** CFBundleIdentifier from the app's Info.plist (plutil), or null when not installed/unreadable. */
+export function bundleId(appPath: string): string | null {
+  try {
+    const out = execFileSync("/usr/bin/plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", join(appPath, "Contents", "Info.plist")], {
+      encoding: "utf8",
+      timeout: 10_000,
+    }).trim();
+    return /^[A-Za-z0-9_.-]+$/.test(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when a process whose command line contains `<appPath>/Contents/MacOS/` is running (pgrep -f). */
+export function running(appPath: string, run: (cmd: string, args: string[]) => unknown = execIgnore): boolean {
+  try {
+    run("/usr/bin/pgrep", ["-f", `${appPath}/Contents/MacOS/`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Poll pgrep every 250 ms until the app's process is gone or `limitMs` elapses. */
+export function waitGone(appPath: string, limitMs = 10_000, run: (cmd: string, args: string[]) => unknown = execIgnore): void {
+  const deadline = Date.now() + limitMs;
+  while (Date.now() < deadline) {
+    if (!running(appPath, run)) return;
+    const nap = Math.min(250, deadline - Date.now());
+    if (nap > 0) spawnSync("/bin/sleep", [String(Math.max(nap / 1000, 0.001))], { stdio: "ignore" });
+  }
+}
+
 /** True when the menu bar app's process is running (pgrep -x on its bundle executable). */
 export function appRunning(execName: string | null = bundleExecutable(), run: (cmd: string, args: string[]) => unknown = execIgnore): boolean {
   try {
@@ -118,12 +151,18 @@ export interface MenubarDeps {
   exists: (p: string) => boolean;
   exec: (cmd: string, args: string[]) => string;
   version: (appPath: string) => string | null;
+  bundleId: (appPath: string) => string | null;
+  running: (appPath: string) => boolean;
+  waitGone: (appPath: string, limitMs: number) => void;
 }
 
 export const realDeps: MenubarDeps = {
   exists: existsSync,
   exec: (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", timeout: 120_000 }),
   version: (p) => appVersion(p),
+  bundleId: (p) => bundleId(p),
+  running: (p) => running(p),
+  waitGone: (p, ms) => waitGone(p, ms),
 };
 
 export interface InstallResult {
@@ -131,10 +170,24 @@ export interface InstallResult {
   from?: string;
   version?: string | null;
   selfBuilt?: boolean;
+  restarted?: boolean;
 }
 
 /** Copy `src` to /Applications/PAI.app with ditto, clear quarantine for self-built copies, open it. */
 export function installApp(src: string, dest = DEST_PATH, selfBuilt = false, d: MenubarDeps = realDeps): InstallResult {
+  // a running copy keeps the old binary in memory: `open` would only activate it. Quit it first (graceful, by bundle id),
+  // wait up to 10 s for the process to end, then copy and open the new build.
+  let restarted = false;
+  const id = d.bundleId(dest);
+  if (id && d.running(dest)) {
+    try {
+      d.exec("/usr/bin/osascript", ["-e", `tell application id "${id}" to quit`]);
+    } catch {
+      // not scriptable: fall through — ditto/open still proceed
+    }
+    d.waitGone(dest, 10_000);
+    restarted = true;
+  }
   d.exec("/usr/bin/ditto", [src, dest]);
   if (selfBuilt) {
     try {
@@ -144,7 +197,7 @@ export function installApp(src: string, dest = DEST_PATH, selfBuilt = false, d: 
     }
   }
   d.exec("/usr/bin/open", [dest]);
-  return { action: "installed", from: src, version: d.version(dest), selfBuilt };
+  return { action: "installed", from: src, version: d.version(dest), selfBuilt, restarted };
 }
 
 /** Install only when /Applications/PAI.app exists and is older than the available build. */
@@ -192,7 +245,7 @@ export const menubarCommand: CommandDef = {
         }
       }
       const r = installApp(src.path, DEST_PATH, src.selfBuilt);
-      io?.out(`installed ${r.version ?? "?"} from ${src.path}${src.selfBuilt ? " (quarantine cleared)" : ""}`);
+      io?.out(`installed ${r.version ?? "?"} from ${src.path}${src.selfBuilt ? " (quarantine cleared)" : ""}${r.restarted ? " (restarted the running app)" : ""}`);
       return 0;
     }
     if (action === "status") {

@@ -25,12 +25,15 @@ describe("docs/commands is in sync with the command definitions", () => {
 import { DEST_PATH, installApp, maybeUpdate, parseLoginItem, localBuildPath, appRunning, bundleExecutable, type MenubarDeps } from "./commands/menubar.js";
 
 describe("pai menubar", () => {
-  function fake(versions: Record<string, string>, existing: string[]) {
+  function fake(versions: Record<string, string>, existing: string[], opts: { id?: string | null; running?: boolean } = {}) {
     const calls: string[][] = [];
     const d: MenubarDeps = {
       exists: (p) => existing.includes(p),
       exec: (cmd, args) => { calls.push([cmd, ...args]); return ""; },
       version: (p) => versions[p] ?? null,
+      bundleId: () => opts.id ?? null,
+      running: () => opts.running ?? false,
+      waitGone: () => {},
     };
     return { d, calls };
   }
@@ -39,7 +42,24 @@ describe("pai menubar", () => {
     const { d, calls } = fake({ [DEST_PATH]: "1.2.137" }, []);
     const r = installApp("/repo/PAI.app", DEST_PATH, true, d);
     expect(calls.map((c) => c[0])).toEqual(["/usr/bin/ditto", "/usr/bin/xattr", "/usr/bin/open"]);
-    expect(r).toMatchObject({ action: "installed", version: "1.2.137" });
+    expect(r).toMatchObject({ action: "installed", version: "1.2.137", restarted: false });
+  });
+
+  it("install quits a running copy before ditto and opens after it", () => {
+    const { d, calls } = fake({ [DEST_PATH]: "1.2.142" }, [], { id: "org.mnsoft.pai.menubar", running: true });
+    const r = installApp("/repo/PAI.app", DEST_PATH, true, d);
+    expect(calls.map((c) => c[0])).toEqual(["/usr/bin/osascript", "/usr/bin/ditto", "/usr/bin/xattr", "/usr/bin/open"]);
+    expect(calls[0]).toEqual(["/usr/bin/osascript", "-e", 'tell application id "org.mnsoft.pai.menubar" to quit']);
+    expect(r).toMatchObject({ action: "installed", version: "1.2.142", restarted: true });
+  });
+
+  it("install does not quit when nothing is running or no bundle id", () => {
+    const run = fake({ [DEST_PATH]: "1.2.142" }, [], { id: "org.mnsoft.pai.menubar", running: false });
+    installApp("/repo/PAI.app", DEST_PATH, true, run.d);
+    expect(run.calls.map((c) => c[0])).toEqual(["/usr/bin/ditto", "/usr/bin/xattr", "/usr/bin/open"]);
+    const noId = fake({ [DEST_PATH]: "1.2.142" }, [], { id: null, running: true });
+    installApp("/repo/PAI.app", DEST_PATH, true, noId.d);
+    expect(noId.calls.map((c) => c[0])).toEqual(["/usr/bin/ditto", "/usr/bin/xattr", "/usr/bin/open"]);
   });
 
   it("update installs when the build is newer", () => {
