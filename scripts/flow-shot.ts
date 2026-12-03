@@ -17,6 +17,7 @@ import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { flowPageHtml } from "../src/router/cockpit-flow-page.js";
+import { buildFlowJson } from "../src/router/cockpit-flow.js";
 
 function arg(name: string, def?: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -52,10 +53,22 @@ function query(window: string): string {
 const fixture = JSON.parse(readFileSync(fixturePath, "utf8"));
 const html = flowPageHtml();
 
+// raw scrubbed statuses next to the fixture: lay them out with the code under test (this checkout)
+// instead of serving a graph that an older router build already laid out
+const statusesPath = join(dirname(fixturePath), "statuses.json");
+const raw = existsSync(statusesPath) ? JSON.parse(readFileSync(statusesPath, "utf8")) as { now: number; statuses: Parameters<typeof buildFlowJson>[0] } : undefined;
+
+/** Body for /cockpit/flow.json: computed from statuses.json when present, else the pre-laid fixture. */
+function flowResponse(reqUrl: string): string {
+  if (!raw) return JSON.stringify(fixture);
+  const q = new URL(reqUrl, "http://x").searchParams;
+  return JSON.stringify(buildFlowJson(raw.statuses, [], raw.now, q.get("window"), { open: q.get("open") ?? "", closed: q.get("closed") ?? "" }));
+}
+
 const server = createServer((req, res) => {
   if (req.url?.startsWith("/cockpit/flow.json")) {
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-    res.end(JSON.stringify(fixture));
+    res.end(flowResponse(req.url));
   } else {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(html);

@@ -7,6 +7,10 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { readWorkersCached } from "../src/workers/config.js";
+import { workersLogDir } from "../src/workers/paths.js";
+import { loadStatusesShared, type WorkerStatus } from "../src/workers/status.js";
+import { filterStatusesToWindow, flowWindowFloor } from "../src/router/cockpit-flow.js";
 
 const BASE = process.argv.find((a) => a.startsWith("--base="))?.slice(7) ?? "http://127.0.0.1:8790";
 const OUT_DIR = join(process.cwd(), "test", "fixtures", "flow");
@@ -83,3 +87,29 @@ for (const win of WINDOWS) {
   writeFileSync(file, JSON.stringify(scrubbed));
   console.log(`wrote ${file} (${(data.nodes ?? []).length} nodes)`);
 }
+
+/** Raw statuses (last 7 days), reduced to the fields buildFlowGraph reads and scrubbed like the nodes above. */
+function scrubStatus(s: WorkerStatus): Record<string, unknown> {
+  const out: Record<string, unknown> = { id: s.id, label: neutralLabel(s.label ?? ""), state: s.state, started: s.started, updated: s.updated, cwd: "/repo" };
+  for (const k of ["model", "provider", "className", "parent", "resumedFrom", "resumedBy", "fallThroughOf", "fallThroughTo", "escalatedTo"] as const) {
+    const v = (s as unknown as Record<string, unknown>)[k];
+    if (typeof v === "string" && v) out[k] = v;
+  }
+  const host = (s as { host?: unknown }).host;
+  if (typeof host === "string" && host) out.host = host;
+  if (s.merged) out.merged = true;
+  if (s.handoffMin) out.handoffMin = s.handoffMin;
+  if (s.handoffNote) {
+    const m = /as\s+(\S+)/.exec(s.handoffNote);
+    out.handoffNote = m ? `handed off as ${m[1]}` : "handed off";
+  }
+  if (s.session?.id) out.session = { id: s.session.id, name: neutralTopic(s.session.name || s.session.id) };
+  return out;
+}
+
+const now = Date.now();
+const all = loadStatusesShared(workersLogDir(readWorkersCached()), now);
+const kept = filterStatusesToWindow(all, flowWindowFloor("7d", now));
+const statusFile = join(OUT_DIR, "statuses.json");
+writeFileSync(statusFile, JSON.stringify({ now, statuses: kept.map(scrubStatus) }));
+console.log(`wrote ${statusFile} (${kept.length} statuses)`);
