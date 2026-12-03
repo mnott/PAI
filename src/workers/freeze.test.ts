@@ -6,6 +6,7 @@ import { isFrozen, activeMsOf, activeNow, freezeAll, freezeHold, frozenMsFor, fr
 import { paiHomePath } from "../config/pai-home.js";
 import { detectModelServers, modelServerPorts, type ModelServersDeps } from "./model-servers.js";
 import { detectSupervisionEvents, workerRunLabel } from "./supervision.js";
+import { makeOwnsPid, type ProcTable } from "./status.js";
 import { TroubleWatcher } from "./worker-trouble.js";
 import { escalationReason } from "./reroute.js";
 import type { Messenger, RunOrigin } from "./run-events.js";
@@ -943,6 +944,56 @@ describe("one own-time clock: stall alert and time budget", () => {
   it("stall alert: silent while in line the whole quiet spell, as today without the line", async () => {
     expect(await detectSupervisionEvents([quiet], { ...base, sched: sched(Date.parse("2026-11-19 10:00:00")) })).toEqual([]);
     expect((await detectSupervisionEvents([quiet], base)).map((e) => e.kind)).toEqual(["stalled"]);
+  });
+
+  it("a reused pid is not a live runner: failed (runner gone), never stalled", async () => {
+    // live 2026-12-03: worker 20261201-120612-39455 stopped 39 h ago; its pid was taken over by
+    // mdworker_shared, so `alive(pid)` said the runner was alive and it read as "stalled 2361m".
+    // The default liveness is now ownership (ownsPidCached): a process holding the pid that does
+    // not match the status's start time is not the runner.
+    const s = st("20261201-120612-39455", 39455, {
+      spawnerSession: "own",
+      label: "fix(time-budget): frozen minutes don't count stalled",
+      started: "2026-12-01 13:22:50",
+      updated: "2026-12-01 13:22:50",
+      turns: 4,
+    });
+    // the old shape: some process holds the pid → fell through "runner gone" to stalled (the seam stays pid-only)
+    expect((await detectSupervisionEvents([s], { ...base, now: new Date("2026-12-03 05:31:00"), isAlive: () => true })).map((e) => e.kind)).toEqual(["stalled"]);
+    // the default ownership path: pid 39455 does not exist here → failed, runner gone
+    const ev = await detectSupervisionEvents([s], { ...base, now: new Date("2026-12-03 05:31:00") });
+    expect(ev.map((e) => e.kind)).toEqual(["failed"]);
+    expect(ev[0].text).toContain("runner gone");
+  });
+
+  it("review runs tell nothing: their own notice already went out", async () => {
+    // stopped for review by the time budget (rc 143); alive or dead alike, no stall/failed verdict
+    const s = st("20261201-120603-35424", 35424, {
+      spawnerSession: "own",
+      state: "review",
+      rc: 143,
+      started: "2026-12-01 12:06:03",
+      updated: "2026-12-01 12:06:03",
+      turns: 2,
+    });
+    expect(await detectSupervisionEvents([s], { ...base, now: new Date("2026-12-03 05:31:00"), isAlive: () => true })).toEqual([]);
+    expect(await detectSupervisionEvents([s], { ...base, now: new Date("2026-12-03 05:31:00"), isAlive: () => false })).toEqual([]);
+    expect(await detectSupervisionEvents([s], { ...base, now: new Date("2026-12-03 05:31:00") })).toEqual([]);
+  });
+
+  it("makeOwnsPid rejects a reused pid and accepts the matching one", () => {
+    // the ownership check supervision defaults to: alive but wrong start time, command names neither id nor label
+    const foreign: ProcTable = {
+      alive: () => true,
+      psError: () => false,
+      startMs: () => Date.parse("2026-12-03 05:00:00"), // two days off the status's started
+      command: () => "/System/Library/.../mdworker_shared",
+      parentPid: () => undefined,
+    };
+    expect(makeOwnsPid(foreign)({ id: "20261201-120612-39455", pid: 39455, started: "2026-12-01 13:22:50" })).toBe(false);
+    // ownership matches the process start against procStart / spawnTimeOf(id) / started; give it procStart
+    const matching: ProcTable = { ...foreign, startMs: () => Date.parse("2026-12-01 13:22:55") };
+    expect(makeOwnsPid(matching)({ id: "20261201-120612-39455", pid: 39455, started: "2026-12-01 13:22:50", procStart: Date.parse("2026-12-01 13:22:50") })).toBe(true);
   });
 
   it("budget checkpoint: 15 min in line + 5 min work does not fire at 20 min wall", () => {
