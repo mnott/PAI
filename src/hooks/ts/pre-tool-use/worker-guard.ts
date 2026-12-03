@@ -35,6 +35,7 @@ import { loadBuildsConfig, runsDoor } from "../lib/build-gate.js";
 import { operatorTestsReason } from "../lib/worker-test-rules.js";
 import { workerTaskText } from "../lib/worker-task-text.js";
 import { loopDenyReason, actionKey, worktreeFingerprint } from "../lib/loop-guard.js";
+import { parseNumstat, runawayFile } from "../lib/runaway-growth.js";
 import { loadLoopState, loopStateFile, saveLoopState } from "../lib/loop-guard-state.js";
 import { recordToolError } from "../../../workers/tool-errors.js";
 import { requestLoopStop } from "../../../workers/loop-stop.js";
@@ -253,6 +254,25 @@ async function main(): Promise<void> {
 
   markToolWaitOf(input);
   const cwd = input.cwd || process.cwd();
+
+  // runaway growth: one file grown by >10k lines or >5x (and >2k lines) since HEAD blocks every
+  // further edit/command except restoring that file
+  if (isWorkerSession() && ["Edit", "Write", "MultiEdit", "Bash"].includes(String(input.tool_name))) {
+    try {
+      const rows = parseNumstat(git(cwd, ["diff", "--numstat", "HEAD"]) ?? "");
+      const hit = runawayFile(rows, (p) => {
+        const out = git(cwd, ["show", `HEAD:${p}`]);
+        return out === null ? 0 : out.split("\n").length;
+      });
+      const cmd = String((input.tool_input as { command?: unknown } | undefined)?.command ?? "");
+      const restoring = hit && /\bgit\s+(checkout\s+--|restore)\b/.test(cmd) && cmd.includes(hit.path);
+      if (hit && !restoring) {
+        process.stdout.write(renderDecision({ decision: "deny", reason: `runaway growth: ${hit.path} went from ${hit.before} to ${hit.after} lines since HEAD. Stop. Restore it with: git checkout -- ${hit.path}, then report what loop caused it.` }) + "\n");
+        return;
+      }
+    } catch { /* no git / not a worktree: no check */ }
+  }
+
   const orch = evaluate({ kind: "tool_call", tool: input.tool_name as string, input: input.tool_input, cwd }, { env: process.env, gates: { orchestrator: true, planner: { childFailed: () => failedChildOf(process.env), worktreeRoot: () => git(cwd, ["rev-parse", "--show-toplevel"]) }, ownChildState: (x) => ownChildState(process.env, x) } });
   if (orch.action === "deny") {
     process.stdout.write(renderDecision({ decision: "deny", reason: orch.message! }) + "\n");
