@@ -276,6 +276,23 @@ describe("L0 foreground wait denial: an interactive session may not block on pai
     expect(l0('echo "pai worker wait"')).toBe("allow");
     expect(l0("git commit -m 'wait for pai worker wait to finish'")).toBe("allow");
   });
+  it("denies a long `timeout N` in the L0 foreground, allows short, background, worker and quoted", () => {
+    expect(l0("timeout 600 bun x")).toBe("deny");
+    expect(l0("cd d && timeout 600 bun x | tail -3")).toBe("deny");
+    expect(l0("timeout 10m x")).toBe("deny");
+    expect(l0("timeout 60 bun x")).toBe("allow");
+    expect(l0("timeout 600 bun x", true)).toBe("allow");
+    expect(worker("timeout 600 x")).toBe("allow");
+    expect(l0('echo "timeout 600 x"')).toBe("allow");
+  });
+  it("denies a long Bash tool timeout parameter in L0 only", () => {
+    const run = (timeout: number, env: Record<string, string>, bg = false) =>
+      decideSleepPollGate({ tool_name: "Bash", tool_input: { command: "bun x", timeout, run_in_background: bg } }, env).decision;
+    expect(run(600000, {})).toBe("deny");
+    expect(run(100000, {})).toBe("allow");
+    expect(run(600000, {}, true)).toBe("allow");
+    expect(run(600000, { PAI_WORKER: "1" })).toBe("allow");
+  });
 });
 
 describe("model-server guard matches only commands that start a server", () => {
