@@ -960,8 +960,8 @@ describe("one own-time clock: stall alert and time budget", () => {
     });
     // the old shape: some process holds the pid → fell through "runner gone" to stalled (the seam stays pid-only)
     expect((await detectSupervisionEvents([s], { ...base, now: new Date("2026-12-03 05:31:00"), isAlive: () => true })).map((e) => e.kind)).toEqual(["stalled"]);
-    // the default ownership path: pid 39455 does not exist here → failed, runner gone
-    const ev = await detectSupervisionEvents([s], { ...base, now: new Date("2026-12-03 05:31:00") });
+    // the default ownership path (no isAlive seam): pid 39455 does not exist here → failed, runner gone
+    const ev = await detectSupervisionEvents([s], { stallMs: base.stallMs, now: new Date("2026-12-03 05:31:00") });
     expect(ev.map((e) => e.kind)).toEqual(["failed"]);
     expect(ev[0].text).toContain("runner gone");
   });
