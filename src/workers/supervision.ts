@@ -55,7 +55,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { writeFileAtomic } from "../config/atomic-file.js";
 import { dirname, join } from "node:path";
-import { alive, isChatPane, isHarnessRun, loadStatusesCached, nowStamp, type WorkerStatus } from "./status.js";
+import { isChatPane, isHarnessRun, loadStatusesCached, nowStamp, ownsPidCached, type WorkerStatus } from "./status.js";
 import { getProviderOrNative, isLocalProvider, readWorkersSection } from "./config.js";
 import { itermForClaudeSession, itermUuid } from "./scope.js";
 import { classifyAlert } from "./helper-uses.js";
@@ -270,7 +270,13 @@ export interface DetectOptions {
   now: Date;
   /** Consecutive failed tool executions before "thrashing" (default 5). */
   thrashFails?: number;
-  /** pid liveness — injected so tests need no real processes. */
+  /**
+   * Whether the status's pid still identifies ITS runner — ownership, not mere
+   * existence: a reused pid belongs to some unrelated process and must read as
+   * dead (2026-12-03: a long-dead worker whose pid was taken by mdworker_shared
+   * fell through the "runner gone → failed" branch and read as stalled 2361m).
+   * Injected so tests need no real processes; the default is ownsPidCached.
+   */
   isAlive?: (pid: number) => boolean;
   /**
    * Live child pids of a runner — a sleeping worker with children is a
@@ -376,7 +382,8 @@ export async function detectSupervisionEvents(
   statuses: WorkerStatus[],
   opts: DetectOptions
 ): Promise<SupervisionEvent[]> {
-  const isAlive = opts.isAlive ?? alive;
+  // ownership, not existence: some process holding the pid is not the runner (reused pids)
+  const owns = opts.isAlive ? (s: WorkerStatus) => opts.isAlive!(s.pid) : (s: WorkerStatus) => ownsPidCached(s);
   const deadGraceMs = opts.deadGraceMs ?? 15_000;
   // the in-line discount of the stall clock: injected (tests), else none — runSupervisionTick passes the router's own snapshot
   const sched = opts.sched ?? null;
@@ -392,6 +399,8 @@ export async function detectSupervisionEvents(
     if (isChatPane(s)) continue;
     // stopped by `pai stop` (deep freeze): neither failed nor stalled; the post-boot resume continues it
     if (s.state === "deepfrozen") continue;
+    // stopped for review: its own notice already went out; it is not running
+    if (s.state === "review") continue;
     // a child of another worker reports to that parent (handoff), never to
     // the operator's session
     if (s.parent && present.has(s.parent)) continue;
@@ -408,11 +417,11 @@ export async function detectSupervisionEvents(
         kind = "failed";
         rc = s.state === "lost" ? null : s.rc;
       }
-    } else if (!isAlive(s.pid) && (s.turns ?? 0) === 0 && ageMs(s.updated, opts.now) > HOLLOW_MS) {
+    } else if (!owns(s) && (s.turns ?? 0) === 0 && ageMs(s.updated, opts.now) > HOLLOW_MS) {
       // hollow registration: never ran a turn and its runner is long gone —
       // there is no run to report on, so nothing to alert about
       continue;
-    } else if (!isAlive(s.pid) && activeAgeMs(s, s.updated, opts.now) > deadGraceMs) {
+    } else if (!owns(s) && activeAgeMs(s, s.updated, opts.now) > deadGraceMs) {
       // state says running but the runner is gone (SIGKILL, crash) — the
       // status will never get its rc, so supervision is the only witness.
       // The grace runs on the active clock: a freeze or pause older than the
@@ -441,7 +450,7 @@ export async function detectSupervisionEvents(
       // check reads as no children and fires. stalled (no turns) and
       // thrashing stay the backstop and never pass through here.
       let hasChildren = false;
-      if (isAlive(s.pid)) {
+      if (owns(s)) {
         try {
           hasChildren = (await (opts.childPidsAsync ?? pgrepChildrenAsync)(s.pid)).length > 0;
         } catch {
