@@ -732,7 +732,8 @@ describe("rendered SVG (flow page)", () => {
   });
 
   it("keeps 'today' when there are ≥ 2 hours of data today", async () => {
-    const now = Date.now();
+    // fixed local afternoon: a real Date.now() between 00:00 and 02:00 puts the -3h..-2h data on yesterday
+    const now = Date.parse("2026-11-30T15:00:00");
     const nodes = [
       { id: "w-a", kind: "worker", label: "morning run", state: "done", startedAt: now - 3 * 3_600_000, endedAt: now - 2 * 3_600_000 },
     ];
