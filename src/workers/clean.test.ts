@@ -357,3 +357,16 @@ describe("ensureNoSpotlightIndex", () => {
     expect(ensureNoSpotlightIndex(join(m, "x"), "darwin")).toBe(false);
   });
 });
+
+describe("assertNotScratchCwd", () => {
+  it("refuses a write-capable run from a non-repo pai-scratch dir, allows read-only", async () => {
+    const { assertNotScratchCwd } = await import("./worktree.js");
+    const root = mkdtempSync(join(tmpdir(), "scratchguard-"));
+    roots.push(root);
+    const dir = join(root, "pai-scratch", "x");
+    mkdirSync(dir, { recursive: true });
+    expect(() => assertNotScratchCwd(dir, ["Edit"])).toThrow(/pass --cwd/);
+    expect(() => assertNotScratchCwd(dir, ["Read", "Grep"])).not.toThrow();
+    expect(() => assertNotScratchCwd(root, ["Edit"])).not.toThrow();
+  });
+});

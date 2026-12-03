@@ -192,6 +192,16 @@ export function toolsCanWrite(allowedTools: string[]): boolean {
   return !names.length || names.some((n) => WRITING_TOOLS.includes(n));
 }
 
+/**
+ * A write-capable run must start in a repo: a pai-scratch dir is an L1's private workspace, not the
+ * project (2026-12-03: three L2s spawned from an L1's scratch dir edited nothing and failed on git).
+ */
+export function assertNotScratchCwd(cwd: string, allowedTools: string[]): void {
+  if (/(^|\/)pai-scratch(\/|$)/.test(cwd) && toolsCanWrite(allowedTools) && !isGitRepo(cwd)) {
+    throw new Error(`pai worker run: cwd ${cwd} is a pai-scratch dir, not a repository; pass --cwd <repo> (the project this run changes)`);
+  }
+}
+
 /** How the run flags decide the worktree question; undefined = decide by default. */
 export type WorktreeFlag = boolean | undefined;
 

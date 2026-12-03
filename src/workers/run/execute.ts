@@ -24,6 +24,7 @@ import {
   recordWorktree,
   worktreeSystemPrompt,
   worktreeWanted,
+  assertNotScratchCwd,
   type WorktreeInfo,
 } from "../worktree.js";
 import { parseWorkerReport, verifyReportChanges, verifyFailNote } from "../report.js";
@@ -229,6 +230,7 @@ async function executeCliEngineRun(a: CodexArgs | OpencodeArgs, spec: CliEngineR
     }
   }
   const cwd = a.cwd ?? process.cwd();
+  assertNotScratchCwd(cwd, parsed.allowedTools);
   // a continuation anchors its pane to the run it repeats when this process has no terminal of its own
   const term = (restart && a.fallThroughOf ? loadStatus(logDir, a.fallThroughOf)?.term : undefined) || (await resolveHostSession()).term;
   const paneVerified = await requireVisiblePane(logDir, config, wid, term, systemWaiver, false, ledgerPath(logDir), restart);
