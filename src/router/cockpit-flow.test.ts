@@ -590,7 +590,7 @@ describe("rendered SVG (flow page)", () => {
   }
 
   /** Run the page script against a fixture, settling its fetches. */
-  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>, fetchImpl?: (url: string) => Promise<{ text(): Promise<string> }>, hash = ""): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; gutterSvg: ShimEl; wrap: ShimEl; focusPanel: ShimEl; search: ShimEl; fetchCalls: string[] }> {
+  async function runPage(nodes: unknown[], edges: unknown[], layout?: Record<string, unknown>, fetchImpl?: (url: string) => Promise<{ text(): Promise<string> }>, hash = ""): Promise<{ svg: ShimEl; legend: ShimEl; axisInner: ShimEl; gutterSvg: ShimEl; wrap: ShimEl; focusPanel: ShimEl; search: ShimEl; fetchCalls: string[]; location: { hash: string } }> {
     const els: Record<string, ShimEl> = {};
     for (const id of ["wrap", "svg", "gutterSvg", "gutterInner", "tip", "stamp", "legend", "tabs", "axisStrip", "axisInner", "focusPanel", "search", "searchCount"]) els[id] = mkEl(id);
     // give the viewport real numbers so the open-at-now jump can run headless
@@ -616,7 +616,7 @@ describe("rendered SVG (flow page)", () => {
       history,
     );
     await new Promise((r) => setTimeout(r, 50)); // settle the promise chain the script started
-    return { svg: els.svg!, legend: els.legend!, axisInner: els.axisInner!, gutterSvg: els.gutterSvg!, wrap: els.wrap!, focusPanel: els.focusPanel!, search: els.search!, fetchCalls };
+    return { svg: els.svg!, legend: els.legend!, axisInner: els.axisInner!, gutterSvg: els.gutterSvg!, wrap: els.wrap!, focusPanel: els.focusPanel!, search: els.search!, fetchCalls, location };
   }
 
   function parseRects(svg: string): { x: number; y: number; w: number; h: number }[] {
@@ -1131,6 +1131,26 @@ describe("rendered SVG (flow page)", () => {
     // the scroll rule keeps the focused box's right edge at most clientWidth - 24:
     // with a 500 px plot and the far box at x=68..116, scrollLeft stays 0 (already visible)
     expect(wrap.scrollLeft).toBeLessThanOrEqual(Math.max(0, 116 - (wrap.clientWidth! - 24)));
+  });
+
+  it("box body click focuses (hash focus=, fold unchanged); chevron group click folds", async () => {
+    const nodes = [{ id: "topic:S/chain:aaa", kind: "chainhead", label: "aaa", state: "done", startedAt: 0, spanEnd: 600_000, x: 210, y: 0, w: 120, lane: "topic:S", chainLen: 3, collapsed: true }];
+    const layout = { t0: 0, t1: 600_000, pxPerMs: 0.01, width: 340, height: 84, ticks: [], gutter: 210 };
+    const { svg, location, fetchCalls } = await runPage(nodes, [], layout, undefined, "#open=none&closed=none");
+    // the box <g> carries no data-fold; the chevron group does
+    expect(svg.innerHTML).not.toMatch(/<g class="node[^"]*" data-id="topic:S\/chain:aaa"[^>]*data-fold/);
+    expect(svg.innerHTML).toContain('<g class="chev" data-fold=');
+    const boxG = { getAttribute: (k: string) => (k === "data-id" ? "topic:S/chain:aaa" : "") };
+    const before = location.hash;
+    svg.dispatch("click", { target: { closest: (s: string) => (s === "g[data-id]" ? boxG : null) } });
+    expect(location.hash).toContain("focus=topic%3AS%2Fchain%3Aaaa");
+    expect(location.hash.replace(/&?focus=[^&]*/, "")).toBe(before.replace(/&?focus=[^&]*/, ""));
+    const n0 = fetchCalls.length;
+    const chevG = { getAttribute: (k: string) => (k === "data-fold" ? "chain:aaa" : "") };
+    svg.dispatch("click", { target: { closest: (s: string) => (s === "[data-fold]" ? chevG : null) } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(location.hash).toMatch(/(open|closed)=[^&]*chain/);
+    expect(fetchCalls.length).toBeGreaterThan(n0);
   });
 
   it("the merge marker draws only the green tick — no 'merged' text over the next box's label", () => {
