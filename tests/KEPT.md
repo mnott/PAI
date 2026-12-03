@@ -117,3 +117,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/router/cockpit-flow.test.ts | a | flow-graph builder: statuses to nodes/edges |
 | src/workers/served-cache.test.ts | a | unit test of the /v1/models parse and per-instance served-model cache (A/B visibility, 2026-11-30) |
 | src/workers/instance-stats.test.ts | a | per-instance served-model attribution across processes: the router's in-process cache left ps label-less (L0 2026-11-30); pins recordInstanceTurn count/lastInstance merge and aggregateInstances majority/tie/median |
+| src/hooks/ts/lib/runaway-growth.test.ts | b | runaway file growth guard: a worker appended one block to src/core/mailkind.ts until it had 247,684 lines / 11.8 MB with no guard firing (worker 20261202-235407-64604); pins the >10k-added and >5x/>2k trip rules and binary-row skipping |
