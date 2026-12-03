@@ -16,7 +16,7 @@ import { WAIT_RECIPE, WAIT_VERBS } from "../../../workers/wait-on.js";
 
 export interface SleepPollGateInput {
   tool_name?: string;
-  tool_input?: { command?: string; run_in_background?: boolean };
+  tool_input?: { command?: string; run_in_background?: boolean; timeout?: number };
 }
 
 /** An allow may rewrite the tool input and tell the model why (`updatedInput`, `additionalContext`). */
@@ -103,6 +103,20 @@ const L0_FOREGROUND_WAIT_REASON =
 /** `pai worker wait` / `wait-on` / `wait-url` / `wait-file` in a command position (quoted text blanked first). */
 const L0_WAIT_RE = /\bpai\s+worker\s+wait(?:-on|-url|-file)?\b/;
 
+/** Longest `timeout N` / `gtimeout N` (s, m, h suffix) used as a command in `command`, in seconds; 0 when none. */
+export function longestTimeoutSecs(command: string): number {
+  let max = 0;
+  for (const m of command.matchAll(/(?:^|[;&|(]|\s)g?timeout\s+(?:-[-\w]+(?:[= ]\S+)?\s+)*(\d+(?:\.\d+)?)([smh]?)(?=\s)/g)) {
+    const n = Number(m[1]) * (m[2] === "h" ? 3600 : m[2] === "m" ? 60 : 1);
+    if (n > max) max = n;
+  }
+  return max;
+}
+const L0_FOREGROUND_LIMIT_SECS = 120;
+const L0_LONG_FOREGROUND_REASON =
+  "L0 never runs a long command in the foreground (it blocks the operator's session): " +
+  "run it with run_in_background: true (the harness notifies when it exits), or hand it to a worker";
+
 /**
  * A headless worker (`claude -p`) has no re-invocation: ending its turn ends
  * the process and kills the background job, whatever it says about waiting for
@@ -153,6 +167,12 @@ export function decideSleepPollGate(
 
   // L0: a foreground wait blocks the operator's session; workers keep theirs
   if (!isWorker && L0_WAIT_RE.test(stripQuotedText(command))) return { decision: "deny", reason: L0_FOREGROUND_WAIT_REASON };
+  if (!isWorker) {
+    const fromFlag = typeof input.tool_input?.timeout === "number" ? input.tool_input.timeout / 1000 : 0;
+    if (Math.max(longestTimeoutSecs(stripQuotedText(command)), fromFlag) > L0_FOREGROUND_LIMIT_SECS) {
+      return { decision: "deny", reason: L0_LONG_FOREGROUND_REASON };
+    }
+  }
 
   const secs = totalSleepSecs(stripQuotedText(command));
   if (secs <= SLEEP_ALLOWED_SECS) return { decision: "allow" };
