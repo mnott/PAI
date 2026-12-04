@@ -25,7 +25,7 @@ import type { CodeGraphStore } from "./store.js";
 import { extractFile } from "./extract/index.js";
 import { looksBinary } from "./sanitize.js";
 import { resolveAffected } from "./resolve.js";
-import { sliceYielder } from "./yield.js";
+import { debugUnit, sliceYielder } from "./yield.js";
 
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "vendor", ".git"]);
 const MAX_FILE_BYTES = 1_000_000;
@@ -111,7 +111,7 @@ function extractSource(buf: Buffer, input: Parameters<typeof extractFile>[0]): R
 export async function indexRoot(store: CodeGraphStore, root: string, opts: { force?: boolean } = {}, readFrom?: string): Promise<IndexCounts & { files: number }> {
   const rootAbs = resolve(root);
   const tree = readFrom ? resolve(readFrom) : rootAbs;
-  const disk = listFiles(tree);
+  const disk = debugUnit("listFiles", 0, () => listFiles(tree));
   const stored = await store.listFiles(rootAbs);
   const storedByPath = new Map(stored.map((f) => [f.path, f]));
 

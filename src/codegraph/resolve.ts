@@ -95,6 +95,11 @@ class NameIndex {
   }
 }
 
+/** Ref links per setRefTargets call (one write transaction each). */
+const LINK_BATCH = 500;
+/** Changed files per unresolvedRefsInFiles query. */
+const PATH_BATCH = 20;
+
 /**
  * Link a batch of unresolved refs against the repo's symbols. Returns how many
  * got linked. Nothing is deleted: refs that stay unresolved keep their bare
@@ -171,7 +176,11 @@ export async function resolveRefs(store: CodeGraphStore, root: string, refs: Res
       candidates[0];
     links.push({ refId: ref.id, symbolId: best.id });
   }
-  await store.setRefTargets(links);
+  // bounded write batches: one transaction of every link held the loop ~180 ms per 6.6k links
+  for (let i = 0; i < links.length; i += LINK_BATCH) {
+    await yieldLoop();
+    await store.setRefTargets(links.slice(i, i + LINK_BATCH));
+  }
   return links.length;
 }
 
@@ -184,7 +193,11 @@ export async function resolveAffected(
   brokenRefIds: number[],
 ): Promise<number> {
   const refs: ResolvedRefRow[] = [];
-  if (changedPaths.length > 0) for (const r of await store.unresolvedRefsInFiles(root, changedPaths)) refs.push(r);
+  // a few files per query: one query over every changed file held the loop ~100 ms
+  for (let i = 0; i < changedPaths.length; i += PATH_BATCH) {
+    await new Promise<void>((r) => setImmediate(r));
+    for (const r of await store.unresolvedRefsInFiles(root, changedPaths.slice(i, i + PATH_BATCH))) refs.push(r);
+  }
   if (brokenRefIds.length > 0) {
     const broken = new Set(brokenRefIds);
     for (const r of await store.unresolvedRefsInFiles(root, [])) if (broken.has(r.id)) refs.push(r);

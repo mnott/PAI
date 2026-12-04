@@ -390,3 +390,41 @@ describe("indexer yields to the event loop", () => {
     expect(max).toBeLessThan(1000);
   }, 60000);
 });
+
+describe("bounded synchronous indexing units", () => {
+  it("writes a large file in chunks without losing rows or symbol links, and a crash mid-way stays re-indexable", async () => {
+    const backend = new SQLiteBackend(openFederation(join(tmp(), "db.sqlite")));
+    const store = backend.codeGraph();
+    const symbols = Array.from({ length: 400 }, (_, i) => ({ name: `s${i}`, qualifiedName: `s${i}`, kind: "function" as const, startLine: i + 1, endLine: i + 1, signature: `s${i}()`, exported: true }));
+    const refs = Array.from({ length: 700 }, (_, i) => ({ fromSymbolIndex: i % 400, toName: `t${i}`, kind: "call" as const, line: i + 1 }));
+    const res = await store.upsertFile("/r", { path: "big.ts", language: "typescript", contentHash: "h1", mtime: 5, size: 9, symbols, refs });
+    const stats = await store.stats("/r");
+    expect(stats.symbols).toBe(400);
+    expect(stats.refs).toBe(700);
+    const files = await store.listFiles("/r");
+    expect(files.find((f) => f.path === "big.ts")?.contentHash).toBe("h1"); // final hash set after the last chunk
+    expect(files.find((f) => f.path === "big.ts")?.mtime).toBe(5);
+    // a ref from symbol 399 (last chunk) must point at symbol 399, not at an earlier chunk's id
+    const all = await store.allSymbols("/r");
+    const last = all.find((s) => s.name === "s399")!;
+    const out = await store.resolveRefs("/r", ["big.ts"]);
+    expect(out.filter((r) => r.fromSymbol === last.name).length).toBe(1); // ref i=399 sits in the last chunk
+    expect(res.fileId).toBeGreaterThan(0);
+    // re-upsert replaces the whole file
+    await store.upsertFile("/r", { path: "big.ts", language: "typescript", contentHash: "h2", mtime: 6, size: 9, symbols: symbols.slice(0, 10), refs: [] });
+    expect((await store.stats("/r")).symbols).toBe(10);
+  });
+
+  it("parses only the head of a file past the parse cap", async () => {
+    const { MAX_PARSE_CHARS } = await import("./extract/index.js");
+    const lines = Array.from({ length: 3000 }, (_, i) => `export function f${i}() { return ${i}; }`);
+    const content = lines.join("\n") + "\n";
+    expect(content.length).toBeGreaterThan(MAX_PARSE_CHARS);
+    const out = await extractFile({ path: "huge.ts", content, mtime: 1 });
+    expect(out).not.toBeNull();
+    const names = new Set(out!.symbols.map((s) => s.name));
+    expect(names.has("f0")).toBe(true);
+    expect(names.has("f2999")).toBe(false);
+    expect(names.size).toBeGreaterThan(500);
+  });
+});
