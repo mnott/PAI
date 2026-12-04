@@ -292,6 +292,32 @@ pai worker replay w-20260101-abc --tail 40
 
 See also: `pai worker follow`, `pai worker log`
 
+### pai worker view
+
+Print a worker's transcript as plain items (read model)
+
+```
+pai worker view ID [options]
+```
+
+UI-neutral live view: plain-text transcript items with a stable cursor. Pass the printed next cursor to --after to tail.
+
+| Argument | Required | Description |
+|---|---|---|
+| `ID` | yes | Worker id or pane run id (see `pai worker ps`) |
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--after N` | number | — | Only items after event number N |
+| `--json` | flag | — | Machine-readable JSON output |
+
+```sh
+pai worker view w-20260101-abc
+pai worker view w-20260101-abc --after 120 --json
+```
+
+See also: `pai worker replay`, `pai worker follow`
+
 ### pai worker watch
 
 Stream evidence about workers, one line per event (for a monitor)
@@ -2243,6 +2269,7 @@ See also: `pai worker providers`
 | `pai worker watch` | Stream evidence about workers, one line per event (for a monitor) |
 | `pai worker follow` | Watch a worker live, or all running workers |
 | `pai worker replay` | Print the transcript of one worker |
+| `pai worker view` | Print a worker's transcript as plain items (read model) |
 | `pai worker watch` | Stream evidence about workers, one line per event (for a monitor) |
 | `pai worker pane` | Open a window pane that follows a worker |
 | `pai worker log` | Worker ledger or the raw events of one worker |

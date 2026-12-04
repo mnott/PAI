@@ -122,3 +122,5 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/hooks/ts/lib/credential-guard.test.ts | a | guards credential-guard hint choice per repo (fake-secret helper present vs absent); spec-required |
 | src/cli/commands/vm.test.ts | a | pure helpers of pai vm shot: guest URL rewrite + token, result paths, selector check |
 | src/router/cockpit-bridge.test.ts | a | security gate: non-loopback cockpit peers need the token on the VM bridge; default bind stays loopback |
+| src/workers/liveview.test.ts | a | live view read model for PAI#38 |
+| src/router/cockpit-worker-view.test.ts | a | GET /cockpit/worker/<id>/view transport for the live view (PAI#38) |

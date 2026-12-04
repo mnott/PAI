@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { cockpitHtml } from "./cockpit-page.js";
 import { buildFlowJson, emptyFilterState, type FlowSessionEntry } from "./cockpit-flow.js";
 import { routerWaitSpans } from "../workers/active-time.js";
+import { readLiveView } from "../workers/liveview.js";
 import { flowPageHtml } from "./cockpit-flow-page.js";
 import { resolveFromModule } from "../module-paths.js";
 import { expandHome, loadConfig, paiConfigFilePath, readMainConfigRaw } from "../daemon/config.js";
@@ -1809,6 +1810,27 @@ export function handleCockpit(
       send(200, "application/json", JSON.stringify({ ...buildCockpitData(rows, parseWindow(url.searchParams.get("window")), Date.now(), namedSessionMap(rows, sessionMap, workerWindows), readPool(), configuredProviders()), build: cockpitBuildId(), layoutSavedAt: defaultSavedAt() }));
     } catch (e) {
       send(500, "application/json", JSON.stringify({ error: (e as Error).message }));
+    }
+  } else if (/^\/cockpit\/worker\/[^/]+\/view$/.test(url.pathname)) {
+    // PAI#38: live view of one worker (chat items past the `after` cursor)
+    const id = decodeURIComponent(url.pathname.split("/")[3]);
+    const num = (k: string): number | undefined | null => {
+      const v = url.searchParams.get(k);
+      if (v === null) return undefined;
+      return /^\d+$/.test(v) ? Number(v) : null;
+    };
+    const after = num("after");
+    const limit = num("limit");
+    if (!/^[A-Za-z0-9._-]+$/.test(id) || after === null || limit === null) {
+      send(400, "application/json", JSON.stringify({ error: "bad id, after or limit" }));
+    } else {
+      try {
+        const v = readLiveView(queueLogDir(readWorkersCached()), id, { after, limit });
+        if (!v.status && v.items.length === 0) send(404, "application/json", JSON.stringify({ error: "unknown worker" }));
+        else send(200, "application/json", JSON.stringify(v));
+      } catch (e) {
+        send(500, "application/json", JSON.stringify({ error: (e as Error).message }));
+      }
     }
   } else if (url.pathname === "/cockpit/flow") {
     send(200, "text/html; charset=utf-8", flowPageHtml());
