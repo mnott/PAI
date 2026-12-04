@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseWorkersConfig } from "../workers/config.js";
 import { createRouter } from "./router.js";
+import { DEGENERATE_RETRY_TEXT } from "./malformed-retry.js";
+import { compressRatio, repeatedSpan, scoreSse, SseLoopFeed, StreamLoopDetector } from "./stream-loop.js";
 import { DEFAULT_SCHED, RequestScheduler, sharedScheduler, type Priority } from "./scheduler.js";
 import { engineControlReader } from "../workers/engine-control.js";
 import { defaultLoopCaptureRing, LoopCaptureRing, loopCapturePath } from "../workers/proxy/loop-capture.js";
@@ -31,7 +33,7 @@ const until = async (f: () => boolean, ms = 800): Promise<void> => {
   }
 };
 
-async function rig(engine: (req: http.IncomingMessage, res: http.ServerResponse, n: number) => void) {
+async function rig(engine: (req: http.IncomingMessage, res: http.ServerResponse, n: number) => void, extra: Record<string, unknown> = {}) {
   const logs: string[] = [];
   let n = 0;
   const upstreamClosed: number[] = [];
@@ -44,7 +46,7 @@ async function rig(engine: (req: http.IncomingMessage, res: http.ServerResponse,
   const upPort = await listen(up);
   const prov = parseWorkersConfig({ providers: { gyro: { baseUrl: `http://127.0.0.1:${upPort}`, models: { default: "gyro-m" } } } }).providers;
   const released: Array<{ reason: string; worker: string }> = [];
-  const r = createRouter(() => prov, "http://127.0.0.1:1", (l: string) => logs.push(l), undefined, undefined, { instances: () => [], onSlotReleased: (i) => released.push(i) });
+  const r = createRouter(() => prov, "http://127.0.0.1:1", (l: string) => logs.push(l), undefined, undefined, { instances: () => [], onSlotReleased: (i) => released.push(i), ...extra });
   const port = await listen(r);
   const body = JSON.stringify({ model: "gyro-m", stream: true, messages: [{ role: "user", content: "hi" }] });
   const post = (worker: string) => {
@@ -884,4 +886,129 @@ describe("cockpit polled endpoints share one computation", () => {
     await limitsBodyShared(limits);
     expect(gets).toBe(3); // limits body, system body, limits body again
   }, 30_000);
+});
+
+describe("stream loop brake", () => {
+  it("cuts an endlessly repeating thinking stream and retries once with the degenerate nudge", async () => {
+    const bodies: string[] = [];
+    const sse = (name: string, d: unknown) => `event: ${name}\ndata: ${JSON.stringify(d)}\n\n`;
+    const t = await rig((q, res, id) => {
+      const chunks: Buffer[] = [];
+      q.on("data", (c) => chunks.push(c));
+      q.on("end", () => {
+        bodies.push(Buffer.concat(chunks).toString("utf8"));
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        if (id === 1) {
+          res.write(sse("message_start", { type: "message_start", message: { id: "m", role: "assistant", content: [], usage: { input_tokens: 1, output_tokens: 0 } } }));
+          res.write(sse("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } }));
+          const loop = "Let me think again about the same plan: read the file, then write the file, then check it. ".repeat(3);
+          const iv = setInterval(() => {
+            if (res.destroyed || res.writableEnded) return clearInterval(iv);
+            res.write(sse("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: loop } }));
+          }, 2);
+          res.on("close", () => clearInterval(iv));
+        } else {
+          res.write(sse("message_start", { type: "message_start", message: { id: "m2", role: "assistant", content: [], usage: { input_tokens: 1, output_tokens: 0 } } }));
+          res.write(sse("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }));
+          res.write(sse("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Here is the normal answer after the retry." } }));
+          res.write(sse("content_block_stop", { type: "content_block_stop", index: 0 }));
+          res.write(sse("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 9 } }));
+          res.end(sse("message_stop", { type: "message_stop" }));
+        }
+      });
+    }, { streamLoop: { enabled: true } });
+    const m = t.postMessages();
+    await until(() => m.out.done, 4000);
+    expect(t.calls()).toBe(2);
+    expect(m.out.text).toContain("normal answer after the retry");
+    const second = JSON.parse(bodies[1]);
+    expect(second.messages[second.messages.length - 1].role).toBe("user");
+    expect(second.messages[second.messages.length - 1].content).toBe(DEGENERATE_RETRY_TEXT);
+    expect(t.logs.some((l) => /loop-cut provider=gyro model=gyro-m chars=\d+ reason=repeat/.test(l))).toBe(true);
+  });
+});
+
+function loopWords(n: number, seed = 1): string {
+  let s = seed;
+  const out: string[] = [];
+  while (out.join(" ").length < n) {
+    s = (s * 1103515245 + 12345) & 0x7fffffff;
+    let w = "";
+    for (let i = 0; i < 3 + (s % 7); i++) {
+      s = (s * 1103515245 + 12345) & 0x7fffffff;
+      w += String.fromCharCode(97 + (s % 26));
+    }
+    out.push(w);
+  }
+  return out.join(" ").slice(0, n);
+}
+const loopSse = (d: unknown) => `event: x\ndata: ${JSON.stringify(d)}\n\n`;
+const loopThink = (t: string, index = 0) => loopSse({ type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: t } });
+
+describe("stream-loop detector", () => {
+  it("repeatedSpan sees a repeated span", () => {
+    const unit = loopWords(150, 7) + ". ";
+    expect(repeatedSpan(unit.repeat(5), 4000, 120, 3)).toBe(true);
+    expect(repeatedSpan(loopWords(4000, 3), 4000, 120, 3)).toBe(false);
+    expect(repeatedSpan(" ".repeat(4000), 4000, 120, 3)).toBe(false);
+  });
+  it("repeated text is a repeat loop", () => {
+    const d = new StreamLoopDetector();
+    const unit = loopWords(200, 9) + "\n";
+    for (let i = 0; i < 40 && !d.loop; i++) d.push(unit, "thinking");
+    expect(d.loop).toBe("repeat");
+    expect(d.verdict()).toBe("loop");
+  });
+  it("highly compressible text is a compress loop", () => {
+    const d = new StreamLoopDetector({ repeats: 1000 });
+    for (let i = 0; i < 100 && !d.loop; i++) d.push("abcdefgh".repeat(100), "thinking");
+    expect(d.loop).toBe("compress");
+    expect(compressRatio("x".repeat(100))).toBe(1);
+  });
+  it("varied long text is ok", () => {
+    const d = new StreamLoopDetector();
+    const t = loopWords(100_000, 5);
+    for (let i = 0; i < t.length; i += 50) d.push(t.slice(i, i + 50), "text");
+    expect(d.verdict()).toBe("ok");
+    expect(d.loop).toBeUndefined();
+  });
+  it("long varied thinking with no tool is long-think, not loop; tool_use or text clears it", () => {
+    const d = new StreamLoopDetector();
+    const t = loopWords(97_000, 11);
+    for (let i = 0; i < t.length; i += 50) d.push(t.slice(i, i + 50), "thinking");
+    expect(d.loop).toBeUndefined();
+    expect(d.verdict()).toBe("long-think");
+    d.noteProgress();
+    expect(d.verdict()).toBe("ok");
+    const e = new StreamLoopDetector();
+    for (let i = 0; i < t.length; i += 50) e.push(t.slice(i, i + 50), "thinking");
+    e.push("answer", "text");
+    expect(e.verdict()).toBe("ok");
+    const s = new StreamLoopDetector();
+    const short = loopWords(20_000, 6);
+    for (let i = 0; i < short.length; i += 50) s.push(short.slice(i, i + 50), "thinking");
+    expect(s.verdict()).toBe("ok");
+  });
+  it("SseLoopFeed parses across split chunks and tracks the block index", () => {
+    const det = new StreamLoopDetector();
+    const feed = new SseLoopFeed(det);
+    const raw = loopThink(loopWords(300, 2), 3) + loopSse({ type: "content_block_start", index: 4, content_block: { type: "tool_use" } });
+    for (let i = 0; i < raw.length; i += 17) feed.push(raw.slice(i, i + 17));
+    expect(det.chars).toBe(300);
+    expect(feed.blockIndex).toBe(4);
+    const loopRaw = Array.from({ length: 60 }, () => loopThink(loopWords(200, 9) + "\n")).join("");
+    const f2 = new SseLoopFeed(new StreamLoopDetector());
+    let v = "ok";
+    for (let i = 0; i < loopRaw.length; i += 101) v = f2.push(loopRaw.slice(i, i + 101));
+    expect(v).toBe("loop");
+  });
+  it("scoreSse scores a capture", () => {
+    const s = scoreSse(loopThink(loopWords(5000, 4)));
+    expect(s.verdict).toBe("ok");
+    expect(s.chars).toBe(5000);
+    const l = scoreSse(Array.from({ length: 60 }, () => loopThink(loopWords(200, 9) + "\n")).join(""));
+    expect(l.verdict).toBe("loop");
+    expect(l.reason).toBe("repeat");
+    expect(l.atChars).toBeGreaterThan(0);
+  });
 });
