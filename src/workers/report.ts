@@ -233,6 +233,7 @@ export const ORCHESTRATOR_START_BLOCK = [
   "Start each package with `pai worker run --detach --class implement --spec <file> ...` (prints its id), start all first, then `pai worker wait <ids...> --max 590`, repeated on exit 3.",
   "  pai worker run --detach --class implement --label \"<goal>\" --spec spec.txt --allowedTools 'Read,Edit,Write,Bash,Grep,Glob' --output-format json",
   "- `--cwd DIR` runs it in another directory; `--max-minutes N` bounds it; implement gets its own git worktree by default in a git repo.",
+  "- Size each package: `--output small` (4096 output tokens: edits, answers), `--output medium` (16384, the default choice for code), `--output large` (65536: only long generation); `--compact-window <tokens>` for long-context tasks. A sized run is not pooled.",
   "- Add `--provider <p>` only when your brief names a local provider; otherwise none. Never wrap it in `pai pane run`.",
   "- The answer is the JSON `result` field (an AG2 R message). `pai worker ps` / `follow <id>` are for the operator view, not for waiting.",
   "- One long blocking wait over all ids (`pai worker wait <ids...> --max 590`, repeated on exit 3 with the unfinished ids); no intermediate checks (ps/follow/polling) while waiting: every poll re-reads the whole context. Never run an implementer with `&` or run_in_background — `--detach` is the sanctioned detached start.",

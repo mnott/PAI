@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nativeAnthropicProvider } from "./config.js";
-import { buildRunEnv, selectWorkerShell, selectWorkerShellUncached, resetWorkerShellCache } from "./run-env.js";
+import { buildRunEnv, runSizeEnv, selectWorkerShell, selectWorkerShellUncached, resetWorkerShellCache } from "./run-env.js";
 
 /** A fake shell that prints a chosen `--version` line. */
 function fakeShell(dir: string, name: string, versionLine: string): string {
@@ -88,5 +88,28 @@ describe("buildRunEnv CLAUDE_CODE_SHELL", () => {
     // on this host a bash >= 4 exists, so the worker must not get /bin/bash 3.2
     expect(env.CLAUDE_CODE_SHELL).toBeDefined();
     expect(env.CLAUDE_CODE_SHELL).not.toBe("/bin/bash");
+  });
+});
+
+describe("runSizeEnv (--output / --compact-window)", () => {
+  it("maps sizes to output-token caps", () => {
+    expect(runSizeEnv("small")).toEqual({ CLAUDE_CODE_MAX_OUTPUT_TOKENS: "4096" });
+    expect(runSizeEnv("medium").CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("16384");
+    expect(runSizeEnv("large").CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("65536");
+    expect(runSizeEnv()).toEqual({});
+  });
+  it("rejects unknown sizes", () => {
+    for (const bad of ["huge", "", "Small", "toString"]) expect(() => runSizeEnv(bad)).toThrow(/small, medium or large/);
+  });
+  it("validates the compact window as a positive integer", () => {
+    expect(runSizeEnv(undefined, 150000)).toEqual({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: "150000" });
+    for (const bad of [0, -5, 1.5, NaN, "abc"]) expect(() => runSizeEnv(undefined, bad)).toThrow(/positive integer/);
+  });
+  it("an explicit option beats the provider env", () => {
+    const env = buildRunEnv(nativeAnthropicProvider({ default: "m" }), true);
+    Object.assign(env, { CLAUDE_CODE_MAX_OUTPUT_TOKENS: "1024", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "8192" }); // a provider's own values
+    Object.assign(env, runSizeEnv("large", 200000));
+    expect(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("65536");
+    expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("200000");
   });
 });

@@ -1,0 +1,34 @@
+# Providers section for an eval run through two capture proxies. Fill the placeholders (sed) and save as
+# $EVAL_ROOT/yaml/<name>.yaml, then pass <name>.yaml to evalsplit.sh. Merge into a full workers yaml if your PAI needs more sections.
+#   @PORT_A@ / @PORT_B@ = the capture proxy listen ports (capture-proxy.mjs LISTEN_PORT), each forwarding to a model server.
+providers:
+  eval-raw-a:
+    enabled: true
+    url: http://127.0.0.1:@PORT_A@
+    router: false
+    tier: 1
+    models:
+      default: eval-model
+      fast: eval-model
+    env:
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: "262144"
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32768"
+    note: eval model behind capture proxy A
+    maxConcurrent: 1
+    tags:
+      - code
+  eval-raw-b:
+    enabled: true
+    url: http://127.0.0.1:@PORT_B@
+    router: false
+    tier: 1
+    models:
+      default: eval-model
+      fast: eval-model
+    env:
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: "262144"
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32768"
+    note: eval model behind capture proxy B
+    maxConcurrent: 1
+    tags:
+      - code
