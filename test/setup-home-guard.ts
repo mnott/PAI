@@ -26,6 +26,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withBunOnPath } from "../src/bun-path.js";
+import { stripMergeOverrides } from "../src/workers/merge-env.js";
 import { RUNTIME_PATH_ENV_VARS } from "../src/runtime-paths.js";
 
 const realHome = homedir();
@@ -185,3 +186,8 @@ if (liveUrl) {
     // unparseable URL: nothing to protect or derive from
   }
 }
+
+// Merge-control overrides (PAI_MERGE_ALLOW_TEST_LOSS, ...) exported in the shell steer a merge
+// decision, never a test: a test that asserts a gate failure must not see the flag. Tests that
+// exercise a flag set it themselves.
+stripMergeOverrides(process.env);

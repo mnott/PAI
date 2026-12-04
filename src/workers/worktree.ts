@@ -34,6 +34,7 @@ import { poolStatePath, readPoolState } from "./pool.js";
 import { loadConfig } from "../daemon/config.js";
 import { readMergeVerify } from "./workers-config.js";
 import { acquireTestSlotSync, holdsTestSlot, SLOT_HELD_ENV } from "./test-slot.js";
+import { stripMergeOverrides } from "./merge-env.js";
 import { DEFAULT_VERIFY, DEFAULT_VERIFY_TIMEOUT_SEC, failureHints, runRelatedTests, type RelatedResult } from "./merge-tests.js";
 import { changedFiles } from "./merge-tests.js";
 import { runMenubarSwiftBuild, swiftBuildFailedReason, swiftBuildOkLine, swiftStepRequired, type SwiftBuildRunner } from "./menubar-build.js";
@@ -2833,7 +2834,7 @@ function gateLines(
 ): string {
   const lines: string[] = [];
   if (verify) {
-    const env = { ...process.env };
+    const env = stripMergeOverrides({ ...process.env });
     delete env.PAI_WORKER;
     delete env.PAI_WORKER_ORCHESTRATOR;
     // one test run per machine slot; the verify command's own test runs (wrapped by the guard) reuse it

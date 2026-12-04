@@ -11,6 +11,7 @@ import { parse as parseYaml } from "yaml";
 import { parseGateFailure, saveMergeGateLog } from "./gate-log.js";
 import { summarizeGateFailure } from "./helper-uses.js";
 import { stripApiKey } from "./strip-api-key.js";
+import { stripMergeOverrides } from "./merge-env.js";
 
 export const DEFAULT_VERIFY_TIMEOUT_SEC = 600;
 
@@ -213,7 +214,7 @@ export function runRelatedTests(
   } catch (e) {
     return skip(`cannot list changed files: ${(e as Error).message.split("\n")[0]}`);
   }
-  const env: NodeJS.ProcessEnv = stripApiKey({ ...process.env, NO_COLOR: "1" });
+  const env: NodeJS.ProcessEnv = stripMergeOverrides(stripApiKey({ ...process.env, NO_COLOR: "1" }));
   for (const k of ["ITERM_SESSION_ID", "TERM_SESSION_ID", "TMUX", "TMUX_PANE", "PAI_WORKER", "PAI_WORKER_ORCHESTRATOR"]) delete env[k];
   const timeoutSec = settings.verifyTimeoutSec > 0 ? settings.verifyTimeoutSec : DEFAULT_VERIFY_TIMEOUT_SEC;
   // a fresh target checkout has no node_modules: install first, so the gate fails on the change, not on a missing toolchain
