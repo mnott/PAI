@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendLoadLog, freshLoadWatchState, liveLoadWatchDeps, LOAD_WATCH_DEFAULTS, loadWatchConfig, loadWatchTick, selectSuspects, stepLoadWatch, type LoadWatchConfig, type LoadWatchDeps, type LoadWatchMode, type PsRow } from "./load-watch.js";
-import { runRuntimeOp, userToolEnv, type RuntimeOpDeps } from "../workers/model-runtimes.js";
+import { runRuntimeOp, runtimeStopLine, userToolEnv, type RuntimeOpDeps } from "../workers/model-runtimes.js";
 import {
   lowPriorityConfig,
   lowPriorityKeeperTick,
@@ -1167,6 +1167,34 @@ describe("runtime start env and exit 127", () => {
     expect(r.ok).toBe(false);
     expect(r.message).toContain("command not found — use an absolute path or fix PATH");
     rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("a launchd-supervised runtime stays stopped (models.runtimes.<name>.launchd)", () => {
+  const mk = (ran: string[]): RuntimeOpDeps => ({
+    runShell: async (line: string) => (ran.push(line), { code: 0 }),
+    spawnDetached: () => ({ exit: Promise.resolve({ code: 0 }) }),
+    getUrl: async () => false,
+    runCmd: async () => 0,
+    now: () => 0,
+    sleep: async () => {},
+  });
+  it("stop boots the KeepAlive job out and disables it before the stop command", async () => {
+    const ran: string[] = [];
+    const home = mkdtempSync(join(tmpdir(), "launchd-stop-"));
+    const cmds = { "inkling-exl3": { stop: "kill $(lsof -nP -iTCP:8049 -sTCP:LISTEN -t)", launchd: "com.pai.exl3-test-8049" } };
+    const r = await runRuntimeOp("inkling-exl3", "stop", cmds, mk(ran), home);
+    expect(r.ok).toBe(true);
+    expect(ran).toHaveLength(1);
+    const line = ran[0]!;
+    expect(line).toContain("launchctl bootout gui/$(id -u)/com.pai.exl3-test-8049");
+    expect(line).toContain("launchctl disable gui/$(id -u)/com.pai.exl3-test-8049");
+    expect(line.indexOf("bootout")).toBeLessThan(line.indexOf("kill $(lsof"));
+    rmSync(home, { recursive: true, force: true });
+  });
+  it("without a launchd label the stop line is the configured command alone; a hostile label is ignored", async () => {
+    expect(runtimeStopLine({ stop: "x" }, "x")).toBe("x");
+    expect(runtimeStopLine({ stop: "x", launchd: "a; rm -rf /" }, "x")).toBe("x");
   });
 });
 
