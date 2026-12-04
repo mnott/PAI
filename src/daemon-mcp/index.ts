@@ -39,7 +39,6 @@ import { issueClaim, issueClaims, issueStale } from "../session/issue-claims.js"
 import { formatCheck, initProject, isGitProject, projectChecks } from "../session/project-setup.js";
 import { PAI_INSTRUCTIONS } from "./instructions.js";
 import { readSkill, SKILL_PROMPT, SKILL_URI } from "./skill.js";
-import { registerSkillPrompt, withSkillInstructions } from "../mcp/skill-text.js";
 import { batteryStatus, daemonService, memoryRun, modelRuntime, poolStatus, release, routerService, testsAudit, testsKeep, testsPrune, workerGc, workerKill, updateCheck, workerMerge } from "./tools/ops.js";
 import { dropItermBundleId } from "../utils/env.js";
 import { inventory, probe, classify, planFix, usage, realDeps, RECONNECT_HINT, type FixStep } from "../mcp/manage.js";
@@ -204,8 +203,6 @@ const whereArgs = {
 // MCP server
 // ---------------------------------------------------------------------------
 
-const PAI_SKILL = { name: SKILL_PROMPT, description: "Full guidance for using the pai MCP tools.", read: readSkill };
-
 /** Builds the server with every tool registered (not connected). Also called on a fresh import of a new build to collect its handlers. */
 export function buildServer(): { server: McpServer; handlers: Map<string, ToolHandler> } {
   const server = new McpServer(
@@ -214,7 +211,7 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
       version: "0.1.0",
     },
     {
-      instructions: withSkillInstructions(PAI_INSTRUCTIONS, PAI_SKILL),
+      instructions: PAI_INSTRUCTIONS,
     }
   );
   const entry = fileURLToPath(import.meta.url);
@@ -326,7 +323,9 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
     { mimeType: "text/markdown", description: "Full guidance for using the pai MCP tools." },
     async () => ({ contents: [{ uri: SKILL_URI, mimeType: "text/markdown", text: readSkill() }] })
   );
-  registerSkillPrompt(server, PAI_SKILL);
+  server.prompt(SKILL_PROMPT, "Full guidance for using the pai MCP tools.", () => ({
+    messages: [{ role: "user" as const, content: { type: "text" as const, text: readSkill() } }],
+  }));
 
   // -------------------------------------------------------------------------
   // Tool: memory_search

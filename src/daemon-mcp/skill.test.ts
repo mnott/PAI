@@ -25,7 +25,7 @@ describe("pai skill over MCP", () => {
     const ins = client.getInstructions() ?? "";
     expect(ins).toContain("skill://pai/SKILL.md");
     expect(ins).toContain("pai-skill");
-    expect(ins.length).toBeLessThan(4500);
+    expect(ins.length).toBeLessThan(2500);
   });
   it("resources/list + read == SKILL.md", async () => {
     const { resources } = await client.listResources();
