@@ -6,7 +6,6 @@
 
 import { utilizationReader } from "../local-memory.js";
 import { loadWatchConfig } from "../../daemon/load-watch.js";
-import { isSmokeLabel } from "../../daemon/battery-guard.js";
 import { loadConfig } from "../../daemon/config.js";
 import { freezeHold } from "../freeze.js";
 import { spawnOrigin } from "../pane-waiver.js";
@@ -815,7 +814,7 @@ async function runGatesInner(a: ExecuteArgs, wid: string, status: WorkerStatus, 
           preempt: () => { preemptLocal(logDir, target.providerName, wid); },
           urgent: () => loadStatus(logDir, wid)?.now === true,
           engineIdle: () => engineIdleFor(readSchedFile(logDir), Date.now(), capacityOf(config.capacity).idleAdmitMs),
-          ...(isSmokeLabel(a.label) ? {} : { utilization: utilizationReader({ maxLoadPerCore: (() => { try { return loadWatchConfig(loadConfig().workers as unknown).maxLoadPerCore; } catch { return 3; } })(), memoryBudgetFraction: capacityOf(config.capacity).memoryBudgetFraction }) }),
+          utilization: utilizationReader({ maxLoadPerCore: (() => { try { return loadWatchConfig(loadConfig().workers as unknown).maxLoadPerCore; } catch { return 3; } })(), memoryBudgetFraction: capacityOf(config.capacity).memoryBudgetFraction }),
         }
       : {}),
     log: (line) => {

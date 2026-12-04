@@ -239,22 +239,3 @@ describe("startDetachedWorker bound under load", () => {
     expect(Date.now() - t0).toBeGreaterThanOrEqual(700); // 2x of 400 ms, not 400
   }, 30_000);
 });
-
-describe("smoke start is exempt from the progress checkpoint and load gates", () => {
-  it("under load 40 the run carries the smoke label (budget + utilization exempt) and a wall cap from the bound, not 1 min", async () => {
-    const { isSmokeLabel } = await import("../daemon/battery-guard.js");
-    let seen: string[] = [];
-    const spawnSeam = ((bin: string, args: string[]) => {
-      void bin;
-      seen = args;
-      throw new Error("stop after args");
-    }) as typeof import("./reroute.js").spawnSession;
-    const b = smokeBound(SMOKE_TIMEOUT_MS, 40, 18);
-    const r = await smokeStart({ cwd: ".", timeoutMs: b.ms }, { ...stub, spawn: spawnSeam });
-    expect(r.ok).toBe(false);
-    const label = seen[seen.indexOf("--label") + 1];
-    expect(isSmokeLabel(label)).toBe(true);
-    const maxMin = Number(seen[seen.indexOf("--max-minutes") + 1]);
-    expect(maxMin).toBeGreaterThanOrEqual(Math.ceil(b.ms / 60_000));
-  });
-});
