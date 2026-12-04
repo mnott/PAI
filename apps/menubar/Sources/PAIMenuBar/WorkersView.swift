@@ -12,6 +12,7 @@ struct WorkersView: View {
     @ObservedObject var endpoints: EndpointManager
     @State private var message: String?
     @State private var confirmStopId: String?
+    @State private var liveRow: QueueResponse.Row?
 
     /// Fixed column widths; Job (the first column) absorbs the rest.
     static let sessionWidth: CGFloat = 120
@@ -19,7 +20,7 @@ struct WorkersView: View {
     static let modelWidth: CGFloat = 150
     static let elapsedWidth: CGFloat = 64
     static let tierWidth: CGFloat = 44
-    static let actionsWidth: CGFloat = 88
+    static let actionsWidth: CGFloat = 108
 
     var body: some View {
         let base = endpoints.baseURL
@@ -58,6 +59,11 @@ struct WorkersView: View {
                 }
                 TableColumn("Actions") { r in
                     HStack(spacing: 2) {
+                        Button { liveRow = r } label: {
+                            Image(systemName: "text.alignleft").font(.system(size: 11)).foregroundStyle(Color(Palette.dim))
+                        }
+                        .buttonStyle(.plain).frame(width: 18, height: 18).help("Live view")
+                        .disabled(r.id == nil)
                         ForEach(workerActions(r), id: \.action) { act in
                             Button {
                                 if act.confirm { confirmStopId = r.id }
@@ -79,6 +85,11 @@ struct WorkersView: View {
             .frame(minHeight: 300)
             if let message { Text(message).font(.caption2).foregroundStyle(.secondary).padding(8) }
         }
+        .sheet(item: Binding(get: { liveRow.flatMap { $0.id }.map { LiveSheetId(id: $0, title: liveRow?.task ?? $0) } },
+                             set: { if $0 == nil { liveRow = nil } })) { s in
+            LiveWorkerView(id: s.id, title: s.title, base: base, onClose: { liveRow = nil })
+                .frame(minWidth: 720, minHeight: 460)
+        }
         .confirmationDialog("Stop \((store.queue?.jobs() ?? []).first(where: { $0.id == confirmStopId })?.task ?? "job")?",
                             isPresented: Binding(get: { confirmStopId != nil }, set: { if !$0 { confirmStopId = nil } }),
                             titleVisibility: .visible) {
@@ -89,3 +100,5 @@ struct WorkersView: View {
         }
     }
 }
+
+struct LiveSheetId: Identifiable { let id: String; let title: String }

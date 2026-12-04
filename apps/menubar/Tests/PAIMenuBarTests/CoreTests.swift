@@ -712,3 +712,31 @@ final class BuildWatchTests: XCTestCase {
         XCTAssertNil(parseBuildId(header: nil, jsonBody: nil))
     }
 }
+
+final class LiveViewTests: XCTestCase {
+    func testDecodeAndURL() throws {
+        let json = #"{"items":[{"seq":2,"role":"assistant","text":"hi"},{"seq":3,"role":"result","text":"x","isError":true,"tool":"Bash"}],"next":3,"status":{"id":"w1","state":"done","live":false}}"#
+        let r = try JSONDecoder().decode(LiveViewResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(r.items.count, 2)
+        XCTAssertEqual(r.next, 3)
+        XCTAssertTrue(liveFinished(r.status))
+        XCTAssertFalse(liveFinished(nil))
+        let base = URL(string: "http://127.0.0.1:8790")!
+        XCTAssertEqual(liveViewURL(base: base, id: "w1", after: 5, limit: 50, token: "t")?.absoluteString,
+                       "http://127.0.0.1:8790/cockpit/worker/w1/view?after=5&limit=50")
+        XCTAssertEqual(liveViewURL(base: URL(string: "http://mac.ts.net:8790")!, id: "a b", after: 0, token: "t")?.absoluteString,
+                       "http://mac.ts.net:8790/cockpit/worker/a%20b/view?after=0&token=t")
+    }
+
+    func testMergeNoDuplicates() {
+        let a = LiveItem(seq: 1, role: "user", text: "a")
+        let b = LiveItem(seq: 2, role: "assistant", text: "b")
+        let c = LiveItem(seq: 4, role: "tool", text: "c")
+        let m1 = mergeLive([], cursor: 0, response: LiveViewResponse(items: [a, b], next: 2, status: nil))
+        XCTAssertEqual(m1.items.map(\.seq), [1, 2]); XCTAssertEqual(m1.cursor, 2)
+        let m2 = mergeLive(m1.items, cursor: m1.cursor, response: LiveViewResponse(items: [a, b, c], next: 4, status: nil))
+        XCTAssertEqual(m2.items.map(\.seq), [1, 2, 4]); XCTAssertEqual(m2.cursor, 4)
+        let m3 = mergeLive(m2.items, cursor: m2.cursor, response: LiveViewResponse(items: [], next: 4, status: nil))
+        XCTAssertEqual(m3.items.count, 3)
+    }
+}

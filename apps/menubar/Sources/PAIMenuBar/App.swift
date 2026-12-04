@@ -144,6 +144,20 @@ func maybeSnapshotAndExit() {
     exit(ok ? 0 : 1)
 }
 
+/// Debug hook: `--snapshot-live <worker-id> <path>` fetches that worker's live view once and renders it offscreen.
+func maybeSnapshotLiveAndExit() {
+    let a = CommandLine.arguments
+    guard let idx = a.firstIndex(of: "--snapshot-live"), idx + 2 < a.count else { return }
+    let id = a[idx + 1], path = a[idx + 2]
+    Task { @MainActor in
+        let model = LiveModel()
+        await model.fetchOnce(base: EndpointManager.shared.baseURL, id: id)
+        let v = LiveWorkerContent(id: id, title: "Live view", model: model, pinned: .constant(true), onClose: {})
+            .frame(width: 900, height: 560).background(Color(NSColor.windowBackgroundColor))
+        exit(renderSnapshot(v, size: CGSize(width: 900, height: 560), to: URL(fileURLWithPath: path)) ? 0 : 1)
+    }
+}
+
 @main
 struct PAIApp: App {
     @StateObject private var poller = Poller()
@@ -155,6 +169,7 @@ struct PAIApp: App {
         MainWindowController.onVisibilityChange = { [poller] open in poller.mainWindowOpen = open }
         LoginItem.registerOnFirstRun()
         maybeSnapshotAndExit()
+        maybeSnapshotLiveAndExit()
         // Headless proof hooks: open the main window at startup (--show-main or PAI_SHOW_MAIN=1).
         let wantsMain = CommandLine.arguments.contains("--show-main") || ProcessInfo.processInfo.environment["PAI_SHOW_MAIN"] == "1"
         if wantsMain {
