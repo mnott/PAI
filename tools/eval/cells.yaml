@@ -1,0 +1,104 @@
+# Maps result keys to comparison cells for stats.py.
+# Subset of YAML: two lists (cells, exclude) of flat "key: value" items.
+# A cells item has `key:` (exact) or `match:` (regex, full match; other values
+# may use \g<name> groups). First hit wins. Fields: candidate runtime reasoning
+# lanes quiet. quiet: false = wall time is not comparable (score is kept).
+# An exclude item drops a key from all stats; reason is mandatory.
+
+cells:
+  # deciding series ds-<cand>-r<k>
+  - match: 'ds-inksplash-r\d+'
+    candidate: inkling
+    runtime: splash
+    reasoning: default
+    lanes: 1
+    quiet: true
+  - match: 'ds-q4splash-r\d+'
+    candidate: q4
+    runtime: splash
+    reasoning: default
+    lanes: 1
+    quiet: true
+  - match: 'ds-q4omlx-r\d+'
+    candidate: q4
+    runtime: omlx
+    reasoning: default
+    lanes: 1
+    quiet: true
+  - match: 'ds-q4strata-r\d+'
+    candidate: q4
+    runtime: strata
+    reasoning: default
+    lanes: 1
+    quiet: true
+  # overnight suite fs-*
+  - match: 'fs-q4splash-(?P<e>low|med|medium|high|off)'
+    candidate: q4
+    runtime: splash
+    reasoning: '\g<e>'
+    lanes: 1
+    quiet: true
+  - match: 'fs-(?P<c>[a-z0-9]+)-P(?P<l>\d+)'
+    candidate: '\g<c>'
+    runtime: '?'
+    reasoning: default
+    lanes: '\g<l>'
+    quiet: true
+  - match: 'fs-(?P<c>[a-z0-9]+)'
+    candidate: '\g<c>'
+    runtime: '?'
+    reasoning: default
+    lanes: 1
+    quiet: true
+  # earlier single runs (hard set)
+  - key: splash-split
+    candidate: inkling
+    runtime: splash
+    reasoning: single-run
+    lanes: 1
+    quiet: true
+  - key: tfink-split
+    candidate: tfink
+    runtime: splash
+    reasoning: default
+    lanes: 1
+    quiet: true
+  - key: q4-split-low
+    candidate: q4
+    runtime: splash
+    reasoning: low
+    lanes: 1
+    quiet: true
+  - key: q4-split-high
+    candidate: q4
+    runtime: splash
+    reasoning: high
+    lanes: 1
+    quiet: true
+  - key: q4-split-off
+    candidate: q4
+    runtime: splash
+    reasoning: off
+    lanes: 1
+    quiet: true
+  - key: strata-q4
+    candidate: q4
+    runtime: strata
+    reasoning: single-run
+    lanes: 1
+    quiet: false   # frozen ~12 min: wall excluded, score kept
+
+# Known disruptions that only affect wall time (override quiet from cells).
+quiet_override:
+  - key: ds-q4omlx-r2
+    reason: lost ~5 min at the start
+  - key: ds-inksplash-r3
+    reason: frozen tasks
+  - key: strata-q4
+    reason: frozen 12 min
+
+exclude:
+  - match: 'INVALID-.*'
+    reason: marked invalid by the run
+  - match: '.*-invalid-.*'
+    reason: marked invalid by the run
