@@ -26,7 +26,7 @@ import {
 import { budgetFull, type BudgetMap } from "./budget.js";
 import type { LocalInstance } from "./local-instances.js";
 import { readLocalPreference } from "./local-provider.js";
-import { isLocalCandidate, tierProviderNames } from "./local-candidate.js";
+import { isHelperOnly, isLocalCandidate, isWorkerLocalCandidate, tierProviderNames } from "./local-candidate.js";
 import { cooldownRemaining, quotaExceeded, readRoutingState } from "./routing.js";
 import { detectSessionName } from "./session-name.js";
 import { readProfiles, updateProfile, type Profiles, type SessionProfile } from "./session-profile-store.js";
@@ -153,7 +153,9 @@ export function routeChoices(workers: WorkersConfig, tiers: string[] = tierProvi
   const names = [ANTHROPIC_NATIVE, ...Object.keys(workers.providers).filter((n) => n !== ANTHROPIC_NATIVE)];
   for (const name of names) {
     const p = providerOf(workers, name);
-    if (!p || p.engine === "image" || !(p.enabled || (isLocalProvider(p.baseUrl) && isLocalCandidate(p, name, tiers)))) continue;
+    // a helper-only local model (apple-fm) is never a choice for a worker class's route row
+    if (p && isLocalProvider(p.baseUrl) && isHelperOnly(p, name)) continue;
+    if (!p || p.engine === "image" || !(p.enabled || (isLocalProvider(p.baseUrl) && isWorkerLocalCandidate(p, name, tiers)))) continue;
     if (isLocalProvider(p.baseUrl)) out.push({ entry: name, label: `local ${name}`, local: true });
     else for (const m of cloudModels(name, p)) out.push({ entry: `${name}/${m}`, label: `${name}/${m}`, local: false });
   }
@@ -279,7 +281,7 @@ export function clearSessionRoute(session: string, name?: string, profilesPath?:
 /** The enabled local provider `local:` names, else the first enabled one. */
 export function configuredLocal(workers: WorkersConfig): string | null {
   const tiers = tierProviderNames();
-  const locals = Object.entries(workers.providers).filter(([n, p]) => p.engine !== "image" && isLocalProvider(p.baseUrl) && isLocalCandidate(p, n, tiers)).map(([n]) => n);
+  const locals = Object.entries(workers.providers).filter(([n, p]) => p.engine !== "image" && isLocalProvider(p.baseUrl) && isWorkerLocalCandidate(p, n, tiers)).map(([n]) => n);
   const pref = readLocalPreference();
   return pref && locals.includes(pref) ? pref : (locals[0] ?? null);
 }

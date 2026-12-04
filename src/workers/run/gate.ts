@@ -24,6 +24,7 @@ import {
   providerHostPort,
   type PortCheck,
 } from "../local-provider.js";
+import { isHelperOnly } from "../local-candidate.js";
 import { appendLedger } from "../ledger.js";
 import { ledgerPath } from "../paths.js";
 import {
@@ -158,7 +159,7 @@ export async function assertLocalProviderAlive(
   const check = opts._localCheck ?? httpModelsCheck;
   if (!p.enabled) {
     const running = Object.entries(await probeLoopback(config, check))
-      .filter(([, up]) => up)
+      .filter(([n, up]) => up && !isHelperOnly(config.providers[n], n))
       .map(([n]) => n);
     throw new LocalProviderRefusedError(
       `provider "${name}" is a local (loopback) provider and is disabled — it cannot run this worker.` +
@@ -170,7 +171,7 @@ export async function assertLocalProviderAlive(
   const up = hp ? await check(hp.host, hp.port, PORT_TIMEOUT_MS) : false;
   if (up) return;
   const running = Object.entries(await probeLoopback(config, check))
-    .filter(([n, isUp]) => isUp && n !== name)
+    .filter(([n, isUp]) => isUp && n !== name && !isHelperOnly(config.providers[n], n))
     .map(([n]) => n);
   throw new LocalProviderRefusedError(
     `provider "${name}" is a local (loopback) provider whose server does not answer on ${hp ? `${hp.host}:${hp.port}` : "its port"} — ` +
