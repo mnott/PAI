@@ -125,3 +125,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/liveview.test.ts | a | live view read model for PAI#38 |
 | src/router/cockpit-worker-view.test.ts | a | GET /cockpit/worker/<id>/view transport for the live view (PAI#38) |
 | src/workers/local-helper-only.test.ts | a | 2026-12-04: --local routed two implement L2s to the 8k apple-fm helper; guards the helper-only exclusion |
+| src/train/train.test.ts | a | guards the privacy filter and keep-label rules of the local training-data extractor (PAI#40) |

@@ -73,3 +73,14 @@ externalGraph:
 ```
 
 The view needs `src_key, dst_key, kind, page_hint, updated_at`. It is read at query time and never copied. When it is unreachable the answer ends with a one-line note and shows the rest.
+
+## Event-loop lag while indexing
+
+`sliceYielder` (`src/codegraph/yield.ts`) hands the loop back every 40 ms of work in the extractor, indexer and resolver. Measured with `.pai-scratch/lag-probe.ts` (not committed): `indexRepo --force` over a 81-file copy of `src/codegraph` + `src/daemon` (3420 symbols, SQLite, no GPU), a 10 ms `setInterval` drift and `monitorEventLoopDelay`, with the yield (HEAD) and with `yield.ts` replaced by a no-op in a copy of `src/`. Two runs each, same machine under other load:
+
+| Variant | max drift (ms) | histogram max (ms) | total (s) |
+| --- | --- | --- | --- |
+| no yield | 176, 286 | 26, 105 | 20.1, 20.3 |
+| yield (HEAD) | 582, 732 | 592, 742 | 19.7, 17.5 |
+
+Finding: in a standalone process the yield did not lower the worst stall, so the lag is not a loop-hold across files; the longest stalls are single synchronous units (one WASM parse of a large file, one SQLite batch), which a slice boundary cannot split. The yield stays as the guard against the multi-minute hold seen in the daemon (the test in `codegraph.test.ts` asserts a timer fires during a 120-file index), but it is not a latency fix: capping a stall needs a smaller unit of work (chunked parse, smaller write batches). In the daemon, the `load-watch` BLOCKED lines remain the ground truth; compare them before and after any such change. The full repo (1200+ src files) did not finish within 100 s in the probe, so the numbers above use the smaller tree.
