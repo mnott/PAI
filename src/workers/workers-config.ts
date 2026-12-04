@@ -135,7 +135,7 @@ const PROVIDER_KEYS: Record<string, KeyKind> = {
   quotaSkipAt: "number", worker_model: "string", toolParsing: "any", tool_parsing: "any", context_window: "number",
   thinking: "any", maxConcurrent: "number", max_concurrent: "number", conversationSlots: "number",
   conversation_slots: "number", hold: "any", tags: "list", characteristics: "object", usage: "any",
-  model_tiers: "object", builtin: "boolean", sampling: "object",
+  model_tiers: "object", builtin: "boolean", sampling: "object", role: "string",
 };
 const KIND_TEXT: Record<KeyKind, string> = {
   string: "a string", boolean: "true or false", number: "a number", object: "a mapping", list: "a list of strings",
@@ -162,6 +162,9 @@ export function providerEntryProblem(raw: unknown): string | null {
       : kind === "list" ? Array.isArray(v) && v.every((x) => typeof x === "string")
       : isStr || (Array.isArray(v) && v.every((x) => typeof x === "string"));
     if (!ok) return `${k} must be ${KIND_TEXT[kind]} (got ${Array.isArray(v) ? "a list" : typeof v})`;
+  }
+  if (y.role != null && y.role !== "main" && y.role !== "helper" && y.role !== "eval") {
+    return `role must be "main", "helper" or "eval" (got ${JSON.stringify(y.role)})`;
   }
   if (y.builtin === true) return null;
   const hasUrl = (typeof y.url === "string" && y.url.trim() !== "") || (Array.isArray(y.url) && y.url.length > 0) || (Array.isArray(y.instances) && y.instances.length > 0);
@@ -244,6 +247,7 @@ export function yamlProviderToRaw(y: Record<string, unknown>): Record<string, un
   if (y.usage !== undefined) raw.usage = y.usage;
   if (y.model_tiers !== undefined) raw.modelTiers = y.model_tiers;
   if (y.sampling !== undefined) raw.sampling = y.sampling;
+  if (y.role !== undefined) raw.role = y.role;
   return raw;
 }
 
@@ -282,6 +286,7 @@ export function providerToYamlPlain(p: WorkerProvider): Record<string, unknown> 
   if (p.usage) y.usage = p.usage;
   if (p.modelTiers) y.model_tiers = { ...p.modelTiers };
   if (p.sampling) y.sampling = { ...p.sampling };
+  if (p.role) y.role = p.role;
   return y;
 }
 
