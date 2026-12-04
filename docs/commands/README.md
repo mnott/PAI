@@ -85,6 +85,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | [`pai tests`](tests.md) | Test governance: audit a repo's tests, prune them to the governed core |
 | [`pai thaw`](thaw.md) | Continue everything `pai freeze` stopped, exactly where it was |
 | [`pai topic`](topic.md) | Detect when a conversation moved to another project |
+| [`pai train`](train.md) | Training data from worker runs: extract, mix (local, no model calls) |
 | [`pai uhp`](uhp.md) | Serve PAI workers over the Unified Harness Protocol |
 | [`pai update`](update.md) | Update PAI (or another package) to the latest GitHub Release |
 | [`pai vm`](vm.md) | Render and check a UI inside a vmac guest (never on the host screen) |
@@ -499,6 +500,9 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai thaw` | Continue everything `pai freeze` stopped, exactly where it was |
 | `pai topic` | Detect when a conversation moved to another project |
 | `pai topic check` | Check whether a text belongs to a different project than the current one |
+| `pai train` | Training data from worker runs: extract, mix (local, no model calls) |
+| `pai train extract` | Add new examples to the dataset dir and print counts |
+| `pai train mix` | Write a train mix: the last N days plus a replay fraction of older examples |
 | `pai uhp` | Serve PAI workers over the Unified Harness Protocol |
 | `pai uhp serve` | Serve the UHP API (discovery, harnesses, models, responses, sessions) |
 | `pai uhp token` | Manage UHP bearer tokens |
