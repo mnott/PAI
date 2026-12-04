@@ -380,6 +380,9 @@ function defaultScratchDirs(env: Record<string, string | undefined>): string[] {
   const tmp = env.TMPDIR?.replace(/\/+$/, "");
   if (tmp) out.push(tmp);
   out.push("/tmp/pai-scratch");
+  // the sandbox temp dir Claude Code gives the worker's shell (TMPDIR=/tmp/claude-<uid>); the hook process may see another TMPDIR. Only this user's dir.
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  if (uid !== undefined) out.push(`/tmp/claude-${uid}`, `/private/tmp/claude-${uid}`);
   if (tmp) out.push(`${tmp.replace(/^\/private/, "")}/pai-scratch`);
   // scratch dirs of the run(s) a resume continues (PAI_SCRATCH_ALSO, ":"-separated)
   for (const d of (env.PAI_SCRATCH_ALSO ?? "").split(":")) if (d) out.push(d.replace(/\/+$/, ""));

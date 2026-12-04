@@ -3,6 +3,13 @@ import { maskedProofReason, nodeOnTypeScriptReason, tscFileArgReason, forceAddRe
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { tmpdir } from "node:os";
+
+/** A temp base outside /tmp/claude-<uid> (the shell sandbox dir is scratch to the fence), so sibling dirs are truly "outside". */
+function outsideSandboxTmp(): string {
+  const d = join(process.cwd(), ".pai-scratch", "fence-tests");
+  mkdirSync(d, { recursive: true });
+  return d;
+}
 import { join } from "node:path";
 import { renderDecision } from "../lib/render-decision.js";
 import { decideWorkerGuard, type WorkerGuardContext } from "./worker-guard.js";
@@ -584,7 +591,7 @@ describe("worker guard GNU sed X,+N range", () => {
 
   // the false positive of 2026-11-24 (worker 20261124-001059-70373): `sed -i '' -e '/let h = dlopen/d' …` was denied
   // as a write to `/let h = dlopen/d` — the script after -e was read as a write target.
-  const fenceBase = mkdtempSync(join(tmpdir(), "sed-fence-"));
+  const fenceBase = mkdtempSync(join(outsideSandboxTmp(), "sed-fence-"));
   const fence = { wt: join(fenceBase, "wt"), other: join(fenceBase, "other") };
   mkdirSync(fence.wt, { recursive: true });
   mkdirSync(fence.other, { recursive: true });
@@ -646,7 +653,7 @@ describe("worker guard GNU sed X,+N range", () => {
   // the two denials of 2026-11-18 (worker 20261118-211912-48686): a computed start `$(grep …),+Np` is rewritten to
   // `X,$p | head -n N+1`, which prints the same lines on BSD sed as GNU sed's `X,+Np` would.
   const fixture = (lines: number, hitAt: number): string => {
-    const dir = mkdtempSync(join(tmpdir(), "sed-range-"));
+    const dir = mkdtempSync(join(outsideSandboxTmp(), "sed-range-"));
     const f = join(dir, "fixture.txt");
     const body = Array.from({ length: lines }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
     writeFileSync(f, body.replace(`line ${hitAt}\n`, `target line ${hitAt} export async function detectSession export function isFrozen\n`));
@@ -687,7 +694,7 @@ describe("worker guard GNU sed X,+N range", () => {
 
 // the worktree write fence (2026-11-19: worker 20261119-191808-81967 edited another repo's files from its PAI worktree)
 describe("worker guard Edit/Write stays inside the worktree and scratch dirs", () => {
-  const base = mkdtempSync(join(tmpdir(), "fence-"));
+  const base = mkdtempSync(join(outsideSandboxTmp(), "fence-"));
   // <base>/wt is the worker's git worktree; <base>/other is a sibling repo; <base>/scratch/pai-scratch/<id> is its scratch dir
   const wt = join(base, "wt");
   const other = join(base, "other");
@@ -842,5 +849,27 @@ describe("test-governance denial names existing test files to extend", () => {
   it("names `pai tests keep` as the way to add the ledger entry", () => {
     const reason = denyReason(join(repo, "src", "new.test.ts"));
     expect(reason).toContain('`pai tests keep <file> --kind <a|b|c> --evidence "<why>"`');
+  });
+});
+
+describe("worker guard: the shell's sandbox temp dir /tmp/claude-<uid> is scratch", () => {
+  const base = mkdtempSync(join(tmpdir(), "fence-sbx-"));
+  const wt = join(base, "wt");
+  mkdirSync(wt, { recursive: true });
+  const uid = process.getuid?.() ?? 501;
+  const gctx = (): WorkerGuardContext => ({ cwd: wt, home: "/home/u", worktreeRoot: wt, inWorktree: true, mainCheckout: join(base, "main"), testScript: () => null });
+  const env = { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir", TMPDIR: "/var/folders/zz/T" };
+  const write = (file_path: string) => decideWorkerGuard({ tool_name: "Write", tool_input: { file_path, content: "x" } } as never, env, gctx).decision;
+  const bash = (command: string) => decideWorkerGuard({ tool_name: "Bash", tool_input: { command } } as never, env, gctx).decision;
+  it("allows Write into this user's /tmp/claude-<uid> although the hook TMPDIR differs", () => {
+    expect(write(`/tmp/claude-${uid}/x.txt`)).not.toBe("deny");
+  });
+  it("denies another uid's dir and other /tmp paths", () => {
+    expect(write(`/tmp/claude-${uid + 9998}/x.txt`)).toBe("deny");
+    expect(write("/tmp/other/x")).toBe("deny");
+  });
+  it("allows a Bash redirect into the sandbox dir, denies another's", () => {
+    expect(bash(`cat > /tmp/claude-${uid}/s.txt`)).not.toBe("deny");
+    expect(bash(`cat > /tmp/claude-${uid + 9998}/s.txt`)).toBe("deny");
   });
 });
