@@ -255,6 +255,9 @@ export async function smokeStart(opts: { cwd: string; timeoutMs?: number }, deps
     // the smoke is harness infrastructure, not a session's task: origin "harness" keeps it out of L0 notices,
     // the digest and `pai worker pending` even if a session map or a reroute would otherwise claim it
     env.PAI_HARNESS_RUN = "1";
+    // with the terminal identity gone the start finds no pane host (2026-12-04: "no pane: no terminal" reverted a merge);
+    // the stub-provider smoke is infrastructure nobody watches, so it runs paneless by the typed operator override
+    env.PAI_WORKER_ALLOW_HIDDEN = "1";
     // the smoke's 30 s start window measures only the start: the at-start worktree gc (salvage/archive of finished
     // workers' trees) is skipped for this run — a big pass blew the window and read as "worker did not start"
     // (merge 2026-11-19 14:31). The daemon's hourly gc owns the archiving; the normal start path is unchanged.
