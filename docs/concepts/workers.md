@@ -114,3 +114,21 @@ Workers never take CPU from your own work. The worker's `claude` process, and so
 
 [../worker.md](../worker.md) is the long reference (supervision, config,
 chains, sub-workers, MCP, status line); this page is the overview. First run: [First workers](../install/first-workers.md).
+
+## UI work: proof is a VM screenshot
+
+A worker that changes anything a person looks at (cockpit pages, menubar, web UI)
+puts two things in its report's `p`/`t`: a screenshot taken in a vmac guest and a
+DOM check, both from one call, never a window on the host screen:
+
+```
+pai vm shot http://127.0.0.1:8790/cockpit --dom '#lanes' --dom table --out $TMPDIR/cockpit.png
+```
+
+It writes `cockpit.png` and `cockpit.dom.json` (selector present, element count,
+text snippet) and exits 1 when a `--dom` selector is missing. The cockpit must
+listen on the VM bridge: `PAI_COCKPIT_BIND=vmbridge` (or `router.bind: vmbridge`),
+then `pai router restart`; loopback stays the default, and every non-loopback
+request needs the cockpit token (`pai vm shot` appends it). Image: `vmac build .
+--project pai` once. A spec for UI work must say: "proof = `pai vm shot` PNG +
+DOM check". Follow-up: a macOS app (not a web page) in the guest.

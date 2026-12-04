@@ -9,3 +9,6 @@ SHARE src ~/.vmac/shares/pai/src ro
 SHARE results ~/.vmac/shares/pai/results rw
 
 TASK flow-shot rsync -rlt --delete {src}/ "$HOME/pai-flow/" >/dev/null 2>&1; cd "$HOME/pai-flow"; swiftc -O -o scripts/swift-shot scripts/swift-shot.swift >{out}/swift-build.log 2>&1 || { echo "FAIL swift compile (see swift-build.log)" | tee {out}/flow-shot.log; exit 1; }; for w in today 24h 7d; do npx tsx scripts/flow-shot.ts --fixture test/fixtures/flow/$w.json --window $w --open all --width 1920 --height 1080 --out {out}/flow-$w.png >>{out}/flow-shot.log 2>&1 || { echo "FAIL render $w" | tee -a {out}/flow-shot.log; exit 1; }; done; echo "OK flow-shot: today/24h/7d rendered" | tee -a {out}/flow-shot.log
+
+# vm-shot: `pai vm shot <url>` — headless WKWebView screenshot + DOM check of one URL (usually the cockpit via the bridge). Args after the task name: url, result name (files land in results/<name>.png + .dom.json), width, height, selectors...
+TASK vm-shot rsync -rlt --delete {src}/ "$HOME/pai-flow/" >/dev/null 2>&1; cd "$HOME/pai-flow"; swiftc -O -o scripts/swift-shot scripts/swift-shot.swift >{out}/swift-build.log 2>&1 || { echo "FAIL swift compile" | tee {out}/vm-shot.log; exit 1; }; set -- {args}; u=$1; n=$2; shift 2; node scripts/vm-shot.mjs "$u" "{out}/$n" "$@" 2>&1 | tee {out}/vm-shot.log

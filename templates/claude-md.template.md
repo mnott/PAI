@@ -671,3 +671,7 @@ The CORE skill auto-loads at session start and contains the full session lifecyc
 **This file + CORE skill = complete PAI configuration.** This file covers agent architecture and engineering standards. CORE skill covers identity, session lifecycle, notifications, and compaction resilience.
 
 This is constitutional. Violations waste time, money, and context.
+
+## UI proof
+
+For UI changes, prove them with `pai vm shot <url> --dom <selector>` (VM screenshot plus a DOM check, written to the scratch dir), not with a window on the host screen.

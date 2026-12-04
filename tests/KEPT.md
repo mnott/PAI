@@ -120,3 +120,5 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/hooks/ts/lib/runaway-growth.test.ts | b | runaway file growth guard: a worker appended one block to src/core/mailkind.ts until it had 247,684 lines / 11.8 MB with no guard firing (worker 20261202-235407-64604); pins the >10k-added and >5x/>2k trip rules and binary-row skipping |
 | test/fixtures/flow/24h-golden.json | a | frozen input for cockpit-flow.test.ts; 24h.json is regenerated for flow-shot |
 | src/hooks/ts/lib/credential-guard.test.ts | a | guards credential-guard hint choice per repo (fake-secret helper present vs absent); spec-required |
+| src/cli/commands/vm.test.ts | a | pure helpers of pai vm shot: guest URL rewrite + token, result paths, selector check |
+| src/router/cockpit-bridge.test.ts | a | security gate: non-loopback cockpit peers need the token on the VM bridge; default bind stays loopback |
