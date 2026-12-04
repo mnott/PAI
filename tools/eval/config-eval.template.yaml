@@ -1,0 +1,62 @@
+# PAI config for one eval run (copied per run to <work>/config.yaml, exported as PAI_CONFIG_FILE).
+# Minimal on purpose: no panes required, no escalation, no cross-provider retry, no notifications.
+socketPath: /tmp/pai.sock
+logLevel: info
+notifications:
+  mode: auto
+  channels:
+    cli:
+      enabled: true
+  routing:
+    error: [cli]
+    completion: [cli]
+    info: [cli]
+    progress: [cli]
+    debug: []
+workers:
+  priority:
+    background: false
+  panes:
+    required: false
+  enabled: true
+  pane:
+    enabled: true
+    autoExitSecs: 10
+  routing:
+    order: []
+    cooldownMinutes: 30
+    retryOnQuota: false   # a run never moves to another provider
+    policy: budget
+  tree:
+    maxDepth: 2
+    maxChildren: 16
+  cacheKeepaliveSecs: 0
+  defaultMaxMinutes: 60
+  supervision:
+    pointer: false
+    push: harness
+    stallMinutes: 10
+  stagger:
+    enabled: true
+    localDefaultSec: 20
+    remoteDefaultSec: 8
+    minSec: 3
+    maxSec: 120
+  capacity:
+    enabled: true
+    localDefaultCap: 1
+    uncappedQueueCap: 3
+    maxTotalWaitMs: 7200000
+    heartbeatMs: 60000
+    agingMs: 900000
+  reaper: true
+  escalate:
+    enabled: false
+  loopGuard:
+    echoLines: 40
+    echoChars: 3000
+    echoRunnerLines: 40
+router:
+  enabled: false
+quiet:
+  on: false
