@@ -39,8 +39,20 @@ export interface RuntimeCommands {
   exclusive?: string;
   /** `pai freeze` spares this runtime (its server keeps serving); only an explicit `freeze: spare` marks one — everything else is stopped */
   freeze?: "spare";
+  /** a launchd job (KeepAlive) that also runs this server: `stop` first boots it out and disables it, or launchd restarts the server seconds after the kill (2026-12-04: com.pai.exl3-test-8049 respawned inkling-exl3 3 s after `pai models stop`, no daemon `runtime start` line) */
+  launchd?: string;
   /** the SHORT display label ("Signal 2", "EXL3"); details (model id, quant, engine, port) never belong here */
   label?: string;
+}
+
+/** A launchd label: reverse-DNS characters only (it goes into a shell line). */
+export const LAUNCHD_LABEL = /^[A-Za-z0-9._-]+$/;
+
+/** The shell line of a stop: a supervising launchd job is booted out and disabled first (best effort, the job may not be loaded), then the configured stop command. */
+export function runtimeStopLine(cmd: RuntimeCommands, stopArgv: string): string {
+  if (!cmd.launchd || !LAUNCHD_LABEL.test(cmd.launchd)) return stopArgv;
+  const t = `gui/$(id -u)/${cmd.launchd}`;
+  return `launchctl disable ${t} 2>/dev/null; launchctl bootout ${t} 2>/dev/null; ${stopArgv}`;
 }
 
 /** The other runtimes of `runtime`'s exclusive group; [] when it has none. */
@@ -79,8 +91,9 @@ export function readRuntimeCommands(configPath: string = ""): Record<string, Run
       if (e.autostart === true) cmd.autostart = true;
       if (typeof e.exclusive === "string" && e.exclusive.trim()) cmd.exclusive = e.exclusive.trim();
       if (e.freeze === "spare") cmd.freeze = "spare";
+      if (typeof e.launchd === "string" && LAUNCHD_LABEL.test(e.launchd.trim())) cmd.launchd = e.launchd.trim();
       if (typeof e.label === "string" && e.label.trim()) cmd.label = e.label.trim();
-      if (cmd.start || cmd.stop || cmd.ready || cmd.note || cmd.autostart || cmd.exclusive || cmd.freeze || cmd.label) out[name] = cmd;
+      if (cmd.launchd || cmd.start || cmd.stop || cmd.ready || cmd.note || cmd.autostart || cmd.exclusive || cmd.freeze || cmd.label) out[name] = cmd;
     }
     return out;
   } catch {
@@ -249,7 +262,7 @@ export async function runRuntimeOp(
   const argv = runtimeOpArgv(cmd[op]!, opts.model);
   const logPath = runtimeLogFile(home, runtime);
   if (op === "stop") {
-    const { code } = await deps.runShell(argv.join(" "), logPath);
+    const { code } = await deps.runShell(runtimeStopLine(cmd, argv.join(" ")), logPath);
     return { ok: code === 0 || code === null, message: `${runtime} stopped${code ? ` (exit ${code})` : ""} — ${logPath}` };
   }
   // start: the command is usually a server that never exits, so it is spawned, not awaited;
