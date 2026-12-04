@@ -7,9 +7,10 @@
  * `after` to tail.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { eventsPath } from "./paths.js";
 import { isLive, loadStatus } from "./status.js";
+import { loadPaneRunStatus } from "./pane-run.js";
 
 export type LiveItem = {
   seq: number;
@@ -140,5 +141,63 @@ export function readLiveView(logDir: string, id: string, opts: { after?: number;
     next = Math.max(next, seq);
   });
   // cursor only advances over well-formed events; a torn final line is re-read next poll
+  return { items: items.length > limit ? items.slice(-limit) : items, next, status };
+}
+
+const PANE_TAIL_BYTES = 1024 * 1024;
+// eslint-disable-next-line no-control-regex
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g;
+
+/**
+ * The live view of a `pai pane run` pane: one "tool" item per non-empty log
+ * line. seq is the true 1-based line number; only the last 1 MiB of the log is
+ * read (lines in the skipped prefix are counted, not kept).
+ */
+export function readPaneView(logDir: string, paneId: string, opts: { after?: number; limit?: number } = {}): LiveView {
+  const after = opts.after ?? 0;
+  const limit = opts.limit ?? DEFAULT_LIMIT;
+  const st = loadPaneRunStatus(logDir, paneId);
+  if (!st) return { items: [], next: after, status: null };
+  const status = { id: paneId, state: st.state, live: st.state === "running" };
+  let text = "";
+  let skipped = 0;
+  try {
+    const size = statSync(st.log).size;
+    const start = Math.max(0, size - PANE_TAIL_BYTES);
+    const fd = openSync(st.log, "r");
+    try {
+      const buf = Buffer.alloc(64 * 1024);
+      for (let pos = 0; pos < start; ) {
+        const n = readSync(fd, buf, 0, Math.min(buf.length, start - pos), pos);
+        if (n <= 0) break;
+        for (let i = 0; i < n; i++) if (buf[i] === 10) skipped++;
+        pos += n;
+      }
+      const tail = Buffer.alloc(size - start);
+      readSync(fd, tail, 0, tail.length, start);
+      text = tail.toString("utf8");
+      // a cut inside a line: the partial first line belongs to the skipped prefix
+      if (start > 0) {
+        const nl = text.indexOf("\n");
+        text = nl < 0 ? "" : text.slice(nl + 1);
+        skipped++;
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return { items: [], next: after, status };
+  }
+  const items: LiveItem[] = [];
+  let next = after;
+  text.split("\n").forEach((line, idx) => {
+    const seq = skipped + idx + 1;
+    // a final unterminated line is re-read next poll
+    if (seq <= after) return;
+    const plain = line.replace(ANSI, "").replace(/\r/g, "");
+    if (!plain.trim()) return;
+    items.push({ seq, role: "tool", text: clip(plain) });
+    next = Math.max(next, seq);
+  });
   return { items: items.length > limit ? items.slice(-limit) : items, next, status };
 }

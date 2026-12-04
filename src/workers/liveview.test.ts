@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { eventsPath } from "./paths.js";
-import { readLiveView } from "./liveview.js";
+import { readLiveView, readPaneView } from "./liveview.js";
+import { paneRunStatusFile } from "./pane-run.js";
 
 let dir: string;
 beforeEach(() => {
@@ -51,5 +52,30 @@ describe("readLiveView", () => {
   it("missing file gives no items and the incoming cursor", () => {
     expect(readLiveView(dir, "nope")).toEqual({ items: [], next: 0, status: null });
     expect(readLiveView(dir, "nope", { after: 7 }).next).toBe(7);
+  });
+});
+
+describe("readPaneView", () => {
+  const mkPane = (log: string, state = "done"): void => {
+    const lp = join(dir, "pane.log");
+    writeFileSync(lp, log);
+    writeFileSync(paneRunStatusFile(dir, "pane-a"), JSON.stringify({ kind: "pane", id: "pane-a", label: "x", cwd: "/", pid: 0, started: "", startedMs: 0, state, log: lp }));
+  };
+  it("strips ANSI, numbers true lines, honours after and limit", () => {
+    mkPane("\u001b[31mred\u001b[0m\n\nplain\nlast\n");
+    const v = readPaneView(dir, "pane-a");
+    expect(v.items.map((i) => [i.seq, i.text])).toEqual([[1, "red"], [3, "plain"], [4, "last"]]);
+    expect(v.status).toEqual({ id: "pane-a", state: "done", live: false });
+    expect(readPaneView(dir, "pane-a", { after: 3 }).items.map((i) => i.seq)).toEqual([4]);
+    expect(readPaneView(dir, "pane-a", { limit: 1 }).items.map((i) => i.seq)).toEqual([4]);
+  });
+  it("keeps true line numbers when only the last MiB is read", () => {
+    const line = "x".repeat(99) + "\n";
+    mkPane(line.repeat(20000));
+    const v = readPaneView(dir, "pane-a", { limit: 3 });
+    expect(v.items.map((i) => i.seq)).toEqual([19998, 19999, 20000]);
+  });
+  it("unknown pane gives no items and no status", () => {
+    expect(readPaneView(dir, "pane-none")).toEqual({ items: [], next: 0, status: null });
   });
 });

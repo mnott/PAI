@@ -302,7 +302,7 @@ UI-neutral live view: plain-text transcript items with a stable cursor. Pass the
 
 | Argument | Required | Description |
 |---|---|---|
-| `ID` | yes | Worker id (see `pai worker ps`) |
+| `ID` | yes | Worker id or pane run id (see `pai worker ps`) |
 
 | Flag | Type | Default | Description |
 |---|---|---|---|

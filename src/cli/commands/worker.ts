@@ -28,7 +28,7 @@ import { runChain } from "../../workers/chain.js";
 import { realDeps as waitOnDeps, statusMarker, statusQueue, waitOn } from "../../workers/wait-on.js";
 import { readSpecPrompt, resolveSpecPath } from "../../workers/specfile.js";
 import { agentClaudeArgs, agentLabel, deriveLabel, loadAgent, modelToClass } from "../../workers/agents.js";
-import { readLiveView } from "../../workers/liveview.js";
+import { readLiveView, readPaneView } from "../../workers/liveview.js";
 import { followTailOutput, followWorkers,psOutput, replayOutput, statusLineOutput } from "../../workers/viewer.js";
 import { checkPaneForWorker, closeEndedPanes, openFollowPane, paneMayClose, openPaneForWorker, resolveHostSession, workerEnded } from "../../workers/pane.js";
 import { renderUsage, usageJson, parseWhen, workerUsage } from "../../workers/usage.js";
@@ -818,7 +818,7 @@ const viewCommand: CommandDef = {
   name: "view",
   summary: "Print a worker's transcript as plain items (read model)",
   description: "UI-neutral live view: plain-text transcript items with a stable cursor. Pass the printed next cursor to --after to tail.",
-  args: [{ name: "ID", required: true, summary: "Worker id (see `pai worker ps`)" }],
+  args: [{ name: "ID", required: true, summary: "Worker id or pane run id (see `pai worker ps`)" }],
   options: [
     { name: "after", type: "number", value: "N", summary: "Only items after event number N" },
     OPT.json,
@@ -827,7 +827,8 @@ const viewCommand: CommandDef = {
   seeAlso: ["pai worker replay", "pai worker follow"],
   run: (ctx) =>
     guard("pai worker ps", () => {
-      const v = readLiveView(logDir(), ctx.args.ID as string, { after: num(ctx.opts.after) });
+      const id = ctx.args.ID as string;
+      const v = (isPaneRunId(id) ? readPaneView : readLiveView)(logDir(), id, { after: num(ctx.opts.after) });
       if (flag(ctx, "json")) {
         out(JSON.stringify(v, null, 2));
         return;
