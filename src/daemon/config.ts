@@ -156,6 +156,8 @@ export interface RouterConfig {
   failover?: { enabled?: boolean; stickyMin?: number; noLocalRetryMin?: number };
   /** Retry once a local answer whose text is an unparsed tool-call block (the router holds local answers until complete). Default: true. */
   localToolCallRetry?: boolean;
+  /** Content-based brake for a looping local-model stream (src/router/stream-loop.ts): a repeated span or highly compressible thinking/text cuts the stream and triggers the one degenerate retry; thinking beyond longThinkTokens without tool/text is only logged. Defaults: enabled true, window 4000, minSpan 120, repeats 3, ratio 0.12, longThinkTokens 24000. */
+  streamLoop?: { enabled?: boolean; window?: number; minSpan?: number; repeats?: number; ratio?: number; longThinkTokens?: number };
   /** Local requests: date and gitStatus move from the system prompt to the end of the last user message, so a resumed session keeps a byte-identical prefix (engine cache hit). Default: true. */
   local?: { stablePrefix?: boolean };
   /** Guard rules on the model replies passing the router. "monitor" records firings with source proxy and never alters, delays or blocks a reply; "enforce" additionally rewrites a tool call the rules deny (a pattern acts on the proxy only when its own `proxy` field is enforce). Default: off. */
