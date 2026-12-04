@@ -526,6 +526,8 @@ function isScratchPath(p: string, ctx: DbWriteContext, env: Record<string, strin
   if (ctx.worktreeRoot && isInside(p, ctx.worktreeRoot)) return true;
   const tmp = env.TMPDIR?.replace(/\/+$/, "");
   if (tmp && isInside(p, tmp.replace(/^\/private/, "/"))) return true;
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  if (uid !== undefined && (isInside(p, `/tmp/claude-${uid}`) || isInside(p, `/private/tmp/claude-${uid}`))) return true;
   return /(^|\/)pai-scratch\//.test(p);
 }
 
