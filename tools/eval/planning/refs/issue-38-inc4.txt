@@ -1,0 +1,9 @@
+Merged work for spec 'issue-38-inc4' (merge commit d20c4de9):
+- feat(menubar): live worker view polling /cockpit/worker/<id>/view (PAI#38)
+
+ apps/menubar/Sources/PAIMenuBar/App.swift            |  15 +++++++
+ apps/menubar/Sources/PAIMenuBar/LiveWorkerView.swift | 140 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ apps/menubar/Sources/PAIMenuBar/WorkersView.swift    |  15 ++++++-
+ apps/menubar/Sources/PAIMenuBarCore/LiveView.swift   |  63 +++++++++++++++++++++++++++
+ apps/menubar/Tests/PAIMenuBarTests/CoreTests.swift   |  28 ++++++++++++
+ 6 files changed, 260 insertions(+), 1 deletion(-)

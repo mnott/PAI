@@ -1,0 +1,6 @@
+Merged work for spec 'provider-role-key' (merge commit 4c0be081):
+- fix(config): workers.yaml providers accept the role key (main|helper|eval)
+
+ docs/workers-config.md        | 1 +
+ src/workers/workers-config.ts | 7 ++++++-
+ 2 files changed, 7 insertions(+), 1 deletion(-)
