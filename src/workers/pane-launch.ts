@@ -65,7 +65,7 @@ export async function launchPane(o: LaunchOptions): Promise<OwnedPane | null> {
   } catch (e) {
     if (e instanceof NoTerminalError) {
       const unverified = e instanceof PaneUnverifiedError;
-      noTerminalReasons.set(o.id, unverified ? e.message : "no terminal");
+      noTerminalReasons.set(o.id, e.message);
       appendLedger(
         ledgerPath(o.logDir),
         unverified ? "PANE-UNVERIFIED" : "PANE-NOTERMINAL",

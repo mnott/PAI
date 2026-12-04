@@ -55,6 +55,7 @@ describe("smokeStart", () => {
     expect(r.ok).toBe(true);
     expect(seen?.PAI_NO_WORKTREE_GC).toBe("1"); // the flag reaches the smoke child's env prep
     for (const k of ["PAI_WORKER", "PAI_WORKER_ID", "PAI_WORKER_ORCHESTRATOR", "CLAUDE_CODE_SESSION_ID", "ITERM_SESSION_ID", "TMUX_PANE"]) expect(seen?.[k]).toBeUndefined();
+    expect(seen?.PAI_WORKER_ALLOW_HIDDEN).toBe("1"); // no terminal identity left: the smoke runs paneless, never "no pane: no terminal"
     expect(seen?.KEEP).toBe("1"); // the caller's other env still rides along
   });
 

@@ -1330,6 +1330,22 @@ export async function resolveHostSession(
   deps: HostDeps = realHostDeps,
   start: number = process.pid
 ): Promise<HostSession> {
+  const h = await resolveHostSessionInner(env, deps, start);
+  lastHostFailure = h.uid ? "" : (h.reason ?? "");
+  return h;
+}
+
+/** Why the last host lookup of this process found nothing (e.g. the iTerm listing timed out under load); "" after a hit. */
+let lastHostFailure = "";
+export function lastHostLookupFailure(): string {
+  return lastHostFailure;
+}
+
+async function resolveHostSessionInner(
+  env: NodeJS.ProcessEnv,
+  deps: HostDeps,
+  start: number
+): Promise<HostSession> {
   let sessions: ItermSession[] = [];
   let listFail = "";
   // a failed listing is not "no live session": parallel starts make osascript time out in turns
@@ -2050,7 +2066,11 @@ export async function openVerifiedPane(
   if (!envUid && !hostUid) {
     const daemon = (seam.daemon ?? (() => underBackgroundDaemon()))();
     const cid = env.CLAUDE_CODE_SESSION_ID ?? "";
-    const refusal = daemon || cid
+    // an iTerm listing that failed (osascript timeout under load) is not "no terminal": say what failed
+    const failed = lastHostFailure.match(/session listing failed: [^;]*/)?.[0];
+    const refusal = failed
+      ? `iTerm did not answer, so the host session could not be found (${failed})`
+      : daemon || cid
       ? `this conversation runs under Claude's background daemon; no iTerm host found for claude session ${cid || "(unknown)"}`
       : "neither TMUX nor ITERM_SESSION_ID is set: this process does not run in a terminal pane the operator sees";
     throw new NoTerminalError(refusal);

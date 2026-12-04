@@ -231,3 +231,13 @@ describe("openVerifiedPane refusal from a daemon-hosted conversation", () => {
     );
   });
 });
+
+describe("an iTerm listing failure is not reported as no terminal", () => {
+  it("names the failed listing in the refusal", async () => {
+    const { openVerifiedPane } = await import("./pane.js");
+    const failing: HostDeps = { ...deps, listSessions: async () => { throw new Error("osascript timed out"); }, sleep: async () => {} };
+    const r = await resolveHostSession({}, failing, 300);
+    expect(r.uid).toBe("");
+    await expect(openVerifiedPane("/l", {} as never, "w1", "", {} as NodeJS.ProcessEnv, {} as never, { listingDenied: () => false, daemon: () => false })).rejects.toThrow(/iTerm did not answer.*session listing failed: osascript timed out/);
+  });
+});
