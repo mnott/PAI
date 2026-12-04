@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { RequestScheduler } from "../router/scheduler.js";
 import { readFileSync } from "node:fs";
 import { DEFAULT_HELPER, HELPER_CALLS_FILE, resolveHelperSpecs, configuredHelperSpecs, helperSetupWarning, helperReport, helperComplete, helperConfig, helperStats, resetHelperState, truncateInput, type HelperCall, type HelperDeps, type WireRequest } from "./helper.js";
+import { gpuReserved } from "./gpu-reserved.js";
 import { classifyRouteAssisted } from "./route-classifier.js";
 import { parseProofVerdict, proofIsEmpty, routeSecondOpinion, cachedTldr, classifyAlert, cleanGateSummary, cleanTldr, parseAlertVerdict, resetTldrState, trimTldrInput } from "./helper-uses.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
@@ -88,6 +89,41 @@ describe("helperComplete", () => {
     expect(await helperComplete({ task: "t", input: "i" }, d)).toBeNull();
     expect(urls.every((u) => u.includes("127.0.0.1"))).toBe(true);
     expect(helperStats(d).models["apple-fm"].fallbacks).toBe(1);
+  });
+
+  it("skips the GPU-backed fallback while the GPU is reserved, keeps apple-fm", async () => {
+    const kinds: string[] = [];
+    const down = deps(async (w) => {
+      kinds.push(w.kind);
+      if (w.kind === "messages") throw new Error("down");
+      return ollama("from ollama");
+    }, { gpuReserved: () => true });
+    expect(await helperComplete({ task: "t", input: "i" }, down)).toBeNull();
+    expect(kinds).toEqual(["messages"]); // apple-fm tried, ollama never
+    resetHelperState();
+    const free = deps(async (w) => (w.kind === "messages" ? Promise.reject(new Error("down")) : ollama("from ollama")), { gpuReserved: () => false });
+    expect(await helperComplete({ task: "t", input: "i" }, free)).toBe("from ollama");
+  });
+
+  it("gpuReserved: a live pid in the marker reserves, a dead or absent one does not", () => {
+    const f = join(mkdtempSync(join(tmpdir(), "gpu-")), "gpu-reserved");
+    process.env.PAI_GPU_RESERVED_FILE = f;
+    process.env.PAI_FREEZE_FILE = join(tmpdir(), "no-such-freeze.json");
+    try {
+      expect(gpuReserved()).toBe(false);
+      writeFileSync(f, String(process.pid));
+      expect(gpuReserved()).toBe(true);
+      writeFileSync(f, "2147483646");
+      expect(gpuReserved()).toBe(false);
+    } finally {
+      delete process.env.PAI_GPU_RESERVED_FILE;
+      delete process.env.PAI_FREEZE_FILE;
+    }
+  });
+
+  it("the shipped apple-fm runtime autostarts", () => {
+    const y = readFileSync(join(__dirname, "../config/defaults/config.yaml"), "utf8");
+    expect(/apple-fm:[\s\S]*?freeze: spare\n\s+autostart: true/.test(y)).toBe(true);
   });
 
   it("skips a model that just failed and falls to the next one", async () => {
