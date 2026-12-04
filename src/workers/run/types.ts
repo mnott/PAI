@@ -73,10 +73,6 @@ export interface RunOptions {
   maxMinutes?: number;
   /** --deadline HH:MM (local): stop the run then; exclusive with maxMinutes. */
   deadline?: string;
-  /** --output small|medium|large: this run's CLAUDE_CODE_MAX_OUTPUT_TOKENS (4096/16384/65536); beats the provider's value. */
-  output?: string;
-  /** --compact-window N: this run's CLAUDE_CODE_AUTO_COMPACT_WINDOW (tokens); beats the provider's value. */
-  compactWindow?: number;
   /** --budget 20m: this run's opening time allowance (time-budget.ts); default workers.timeBudget.start. */
   budgetMin?: number;
   /** Internal: `pai worker extend` raised this run's allowance above the config start (carried across relaunches). */

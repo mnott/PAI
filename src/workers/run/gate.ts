@@ -212,7 +212,6 @@ function poolPreReason(a: ExecuteArgs): { reason: string | null; claim: boolean;
   const cwd = a.cwd ?? process.cwd();
   const claim = !settings.continuation;
   if (a.opts?.noPool) return { reason: "opted-out", claim, cwd };
-  if (a.opts?.output !== undefined || a.opts?.compactWindow !== undefined) return { reason: "opted-out", claim, cwd }; // a warm slot has its env fixed
   if (!settings.enabled) return { reason: "pool-off", claim, cwd };
   if (a.orchestrate) return { reason: "orchestrate", claim, cwd }; // an orchestrator needs its own env and contract, not a warm slot
   // spares are the pool's default use; the multi-task continuation path only runs behind workers.pool.continuation

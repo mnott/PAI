@@ -69,7 +69,7 @@ import { realProbeDeps, waitFile, waitUrl } from "../../workers/wait-probes.js";
 import { describeModels, describeCapabilities, modelPrefsText, resolveProviderName, setCapabilityPreference, setProviderModel, unsetCapabilityPreference } from "../../workers/providers.js";
 import { BATCH_ENV } from "../../workers/session-profile.js";
 import { LOCAL_FAILURE_LIMIT, localFailures, routeLine } from "../../workers/route-classifier.js";
-import { isLoopbackProvider, runSizeEnv } from "../../workers/run-env.js";
+import { isLoopbackProvider } from "../../workers/run-env.js";
 import { resolveTarget, type TargetResolver } from "../../workers/target.js";
 import { CliError, OPT, type CommandDef, type RunContext } from "../define.js";
 import { dim, err, ok } from "../lib/utils.js";
@@ -104,18 +104,6 @@ async function guard(next: string, fn: () => Promise<number | void> | number | v
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const flag = (ctx: RunContext, name: string): boolean => ctx.opts[name] === true;
 const num = (v: unknown): number | undefined => (typeof v === "number" ? v : undefined);
-
-/** --output / --compact-window, validated up front (runSizeEnv throws on a bad value). */
-function sizeOpts(o: Record<string, unknown>): { output?: string; compactWindow?: number } {
-  const output = o.output === undefined ? undefined : String(o.output);
-  const win = o["compact-window"];
-  try {
-    runSizeEnv(output, win === undefined ? undefined : (win as number | string));
-  } catch (e) {
-    throw new CliError((e as Error).message, "pai worker run --output medium --compact-window 200000 --class implement ...");
-  }
-  return { ...(output !== undefined ? { output } : {}), ...(win !== undefined ? { compactWindow: Number(win) } : {}) };
-}
 const out = (s: string) => process.stdout.write(s + "\n");
 
 // ---------------------------------------------------------------------------
@@ -243,7 +231,6 @@ export function buildRunPlan(ctx: RunContext): RunPlan {
       worktreeFlag: o["no-worktree"] === true ? false : o.worktree === true ? true : undefined,
       maxMinutes: num(o["max-minutes"]),
       deadline: str(o.deadline),
-      ...sizeOpts(o),
       budgetMin: o.budget === undefined ? undefined : parseBudget(String(o.budget)),
       noPool: o["no-pool"] === true ? true : undefined,
       noEscalate: o["no-escalate"] === true ? true : undefined,
@@ -415,8 +402,6 @@ const runCommand: CommandDef = {
     { name: "worktree", type: "boolean", summary: "Work in a git worktree on branch worker/ID (default for implement and complex work in a git repo)" },
     { name: "no-worktree", type: "boolean", summary: "Work in place, no worktree" },
     { name: "max-minutes", type: "number", value: "N", summary: "Stop after N minutes and keep the work (0 = no limit; default from the config, 60)" },
-    { name: "output", type: "string", value: "small|medium|large", summary: "Output-token cap of this run: small 4096 (edits, answers), medium 16384 (code), large 65536 (long generation); sets CLAUDE_CODE_MAX_OUTPUT_TOKENS and wins over the provider's own value; the run is not pooled" },
-    { name: "compact-window", type: "number", value: "TOKENS", summary: "Auto-compact window of this run in tokens (positive integer; for long-context tasks); sets CLAUDE_CODE_AUTO_COMPACT_WINDOW and wins over the provider's own value; the run is not pooled" },
     { name: "deadline", type: "string", value: "HH:MM", summary: "Stop at this local time (tomorrow if already past); not with --max-minutes" },
     { name: "budget", type: "string", value: "DUR", summary: "Opening time allowance of the progress-based budget (20m, 1h; default workers.timeBudget.start, 20): at each checkpoint new edits/commits or test runs double it up to the cap, no progress stops the run needs-review with its work on the branch — never an automatic cloud fall-through" },
     { name: "no-pool", type: "boolean", summary: "Start fresh, never use the worker pool. Without it a run whose flags keep it out of the pool (own tool set, MCP, system prompt, stream-json, browser) runs unpooled anyway and says so on stderr" },
