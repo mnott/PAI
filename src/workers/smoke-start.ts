@@ -344,8 +344,8 @@ async function defaultStart(o: SmokeRunOpts): Promise<{ rc: number; id: string; 
       "--provider",
       SMOKE_PROVIDER_NAME,
       "--no-worktree",
-      "--max-minutes",
-      "1",
+      "--max-minutes", // plain wall-clock cap on the stub run, from the bound (never the 1-min default allowance)
+      String(Math.ceil(o.timeoutMs / 60_000) + 1),
       "--label",
       SMOKE_LABEL,
       "-p",
