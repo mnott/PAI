@@ -37,7 +37,7 @@ export function readTailState(pid: number): TailState | null {
 /** A bind name that is valid but may not resolve yet: "tailscale" or a concrete IPv4. */
 export function isDeferrableBind(bind: string): boolean {
   const v = bind.trim().toLowerCase();
-  if (v === "tailscale") return true;
+  if (v === "tailscale" || v === "vmbridge") return true;
   return resolveBindAddress(v, () => ({})) !== null && v !== "loopback" && v !== "";
 }
 

@@ -76,6 +76,7 @@ export function resolveBindAddress(
 ): string | null {
   const v = (bind ?? "").trim().toLowerCase();
   if (!v || v === "loopback") return LOOPBACK_HOST;
+  if (v === "vmbridge") return vmBridgeAddress(interfaces);
   if (v === "tailscale") {
     let fallback: string | undefined;
     for (const [name, addrs] of Object.entries(interfaces() ?? {})) {
@@ -91,6 +92,27 @@ export function resolveBindAddress(
   }
   if (v === "0.0.0.0" || v === "::" || v === "*") return null;
   return ipv4ToInt(v) !== null ? v : null;
+}
+
+/**
+ * The host's address on the VM bridge (macOS Virtualization/vmnet: bridge100,
+ * bridge101, ... or vmnet*), the address a guest reaches the host on. Null
+ * while no VM is running (the interface does not exist yet).
+ */
+export function vmBridgeAddress(interfaces: () => NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces): string | null {
+  const names = Object.keys(interfaces() ?? {}).filter((n) => /^(bridge|vmnet)\d+$/i.test(n)).sort();
+  for (const name of names) {
+    for (const a of interfaces()[name] ?? []) {
+      if ((a.family === "IPv4" || (a.family as unknown) === 4) && ipv4ToInt(a.address) !== null) return a.address;
+    }
+  }
+  return null;
+}
+
+/** The effective bind: PAI_COCKPIT_BIND (env, opt-in) over router.bind (config). */
+export function effectiveBind(configBind: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
+  const e = (env.PAI_COCKPIT_BIND ?? "").trim();
+  return e || configBind || "loopback";
 }
 
 /** Lazy so tests (PAI_HOME redirected) and installs never bake in a home path. */
@@ -176,6 +198,26 @@ export function withCockpitToken(token: string, inner: CockpitHandler): CockpitH
       res.setHeader("Set-Cookie", `pai_cockpit=${token}; Path=/; HttpOnly; SameSite=Lax`);
     }
     return inner(req, res);
+  };
+}
+
+/**
+ * Token gate for a bind that is not the tailnet (the VM bridge): loopback
+ * peers pass untouched, every other peer needs the cockpit token on every
+ * request, cockpit path or not (the router 404s the rest, but never answers
+ * an unauthenticated stranger with anything else than 401).
+ */
+export function withTokenForRemotePeers(token: string, inner: CockpitHandler): CockpitHandler {
+  const gated = withCockpitToken(token, inner);
+  return (req, res) => {
+    if (isLoopbackAddress(req.socket?.remoteAddress)) return inner(req, res);
+    const path = (req.url ?? "/").split("?")[0]!;
+    if (!isCockpitPath(path) && !cockpitTokenOk(req.url, req.headers, token)) {
+      res.writeHead(401, { "content-type": "text/plain; charset=utf-8" });
+      res.end("pai cockpit: token required (?token= or Authorization: Bearer)");
+      return true;
+    }
+    return gated(req, res);
   };
 }
 

@@ -174,7 +174,9 @@ export interface RouterConfig {
   /**
    * Listen scope: "loopback" (default — 127.0.0.1 only, as always), or beyond
    * it: "tailscale" (the utun address inside 100.64.0.0/10) or an explicit
-   * IPv4 — never 0.0.0.0. A wider bind adds a second listener on that address
+   * IPv4 — never 0.0.0.0 — or "vmbridge" (the host's bridge100/vmnet address,
+   * so a macOS VM guest reaches the cockpit; non-loopback peers always need
+   * the token; env PAI_COCKPIT_BIND overrides). A wider bind adds a second listener on that address
    * for the cockpit, which then needs the token from
    * ~/.pai/router-cockpit.token (printed once as a full URL at
    * startup); /v1 keeps answering only loopback and tailnet remotes.

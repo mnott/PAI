@@ -11,7 +11,7 @@ import { dirname } from "node:path";
 import { startStallMonitor } from "../../router/stall.js";
 import { startStallProfiler, stallProfilerEnabled } from "../../router/stall-profiler.js";
 import { routerHandler, routerPort } from "../../router/router.js";
-import { defaultV1Guard, displayHost, resolveBindAddress, withCockpitToken, type CockpitHandler } from "../../router/cockpit-auth.js";
+import { defaultV1Guard, displayHost, effectiveBind, readOrCreateCockpitToken, resolveBindAddress, withTokenForRemotePeers, type CockpitHandler } from "../../router/cockpit-auth.js";
 import { enableQueueThread, cachedRows, cachedSessionMap, cachedWorkerWindows, handleCockpit, setActionHooks, warmCockpit, setRuntimeSampler, setEndpointHealth } from "../../router/cockpit.js";
 import { createEndpointHealth } from "../../workers/endpoint-health.js";
 import { createRuntimeSampler, routerSamplerDeps, runtimeSampleSettings } from "../../router/runtime-samples.js";
@@ -96,7 +96,7 @@ const runCommand: CommandDef = {
     const usageFile = ctx.opts["usage-file"] as string | undefined;
     const managed = port === routerPort();
     // router.bind: "loopback" (default) | "tailscale" | an explicit IPv4; 0.0.0.0 is never accepted.
-    const bindName = loadConfig().router.bind ?? "loopback";
+    const bindName = effectiveBind(loadConfig().router.bind); // PAI_COCKPIT_BIND wins: opt-in per start
     // Loopback is always served; a tailnet name or IPv4 that is not up yet is bound later (tail-bind.ts), never fatal.
     const addr = resolveBindAddress(bindName);
     if (!addr && !isDeferrableBind(bindName)) {
@@ -112,7 +112,8 @@ const runCommand: CommandDef = {
     if (remote && extraHosts.length === 0) {
       process.stderr.write("pai: router: router.allowedHosts is empty: the cockpit opened by tailnet hostname will be refused (403); add the name to router.allowedHosts\n");
     }
-    const token = undefined as string | undefined; // no auth ceremony on the tailnet
+    // no auth ceremony on the tailnet; the VM bridge is a shared LAN with guests, its non-loopback peers always need the token
+    const token = bindName.trim().toLowerCase() === "vmbridge" ? readOrCreateCockpitToken() : undefined;
     const replace = Number(ctx.opts.replace ?? 0);
     const inheritFds = String(ctx.opts["inherit-fds"] ?? "").split(",").filter(Boolean).map(Number);
     // A successor takes over only if it can itself reach the upstream: a process that cannot resolve api.anthropic.com
@@ -222,7 +223,7 @@ const runCommand: CommandDef = {
       const endpointHealth = createEndpointHealth(); // one probe cache for the router and the cockpit
       setEndpointHealth(endpointHealth);
       const serve: CockpitHandler = (req, res) => handleCockpit(req, res, limits, rows, sessionMap, system, workerWindows);
-      const cockpit = token ? withCockpitToken(token, serve) : serve;
+      const cockpit = token ? withTokenForRemotePeers(token, serve) : serve;
       const append = usageFile ? () => undefined : (row: UsageRow) => appendUsage(row);
       const inner = routerHandler(undefined, undefined, undefined, append, cockpit, { hosts, ...(remote ? { remoteAllowed: defaultV1Guard } : {}), isUp: limits.isUp, health: endpointHealth });
       const logLine = (l: string) => process.stderr.write(l + "\n");
