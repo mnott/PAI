@@ -32,22 +32,27 @@ export function readManifest(dir: string): Manifest {
 /** Append the examples that are new (by hash); returns how many were added / already present. */
 export function appendExamples(dir: string, examples: Iterable<Example>): { added: number; duplicate: number; manifest: Manifest } {
   mkdirSync(dir, { recursive: true });
-  const m = readManifest(dir);
-  const seen = new Set(m.hashes);
-  const ids = new Set(m.sourceIds);
-  let added = 0;
-  let duplicate = 0;
-  for (const ex of examples) {
-    if (seen.has(ex.hash)) { duplicate++; continue; }
+  // the example files are the truth: an interrupted run may have appended without writing the manifest
+  const m = emptyManifest();
+  const seen = new Set<string>();
+  const ids = new Set<string>();
+  const note = (ex: Example): void => {
     seen.add(ex.hash);
-    const month = ex.started.slice(0, 7) || "unknown";
-    appendFileSync(join(dir, `examples-${month}.jsonl`), `${JSON.stringify(ex)}\n`);
     ids.add(ex.id);
     m.total++;
     if (ex.keep) m.keep++;
     m.byOutcome[ex.labels.outcome] = (m.byOutcome[ex.labels.outcome] ?? 0) + 1;
     if (!m.firstStarted || ex.started < m.firstStarted) m.firstStarted = ex.started;
     if (!m.lastStarted || ex.started > m.lastStarted) m.lastStarted = ex.started;
+  };
+  for (const ex of readExamples(dir)) note(ex);
+  let added = 0;
+  let duplicate = 0;
+  for (const ex of examples) {
+    if (seen.has(ex.hash)) { duplicate++; continue; }
+    const month = ex.started.slice(0, 7) || "unknown";
+    appendFileSync(join(dir, `examples-${month}.jsonl`), `${JSON.stringify(ex)}\n`);
+    note(ex);
     added++;
   }
   m.hashes = [...seen];
