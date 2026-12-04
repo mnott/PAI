@@ -25,6 +25,7 @@ import {
   type ProxyGuardDeps,
 } from "./proxy-guard.js";
 import { DEGENERATE_RETRY_TEXT, isDamaged, isDegenerate, readAnswer, retryBody } from "./malformed-retry.js";
+import { countStreamLoopCut, SseLoopFeed, StreamLoopDetector, type StreamLoopConfig } from "./stream-loop.js";
 import http from "node:http";
 import https from "node:https";
 import zlib from "node:zlib";
@@ -320,6 +321,8 @@ export interface RouterOptions {
    */
   /** Retry a local answer that carries an unparsed tool-call block once; default router.localToolCallRetry (true). */
   localToolCallRetry?: boolean;
+  /** Mid-stream loop brake for local messages-wire answers; default router.streamLoop (enabled). */
+  streamLoop?: StreamLoopConfig;
   /** Receives every ENGINE-SLOT-RELEASED event (client-gone / stale); default: a ledger line. */
   onSlotReleased?: (info: { reason: "client-gone" | "stale" | "engine-idle"; worker: string; engine: string; idleSec?: number }) => void;
   /** Guard on replies; default router.guard.mode (off). monitor records only; enforce rewrites a tool call the rules deny. `deps` replaces evaluate/rules (tests). */
@@ -1154,14 +1157,42 @@ export function routerHandler(
         const bits: Buffer[] = [];
         // timing is taken here, on the engine's own stream: the reply is held and re-sent below, so the downstream clock says nothing
         const upSniff = new UsageSniffer(ct);
+        const slCfg = options?.streamLoop ?? loadConfig().router.streamLoop;
+        const loopFeed =
+          retryOn && /text\/event-stream/i.test(ct) && slCfg?.enabled !== false ? new SseLoopFeed(new StreamLoopDetector(slCfg)) : undefined;
+        let cut = false;
+        let longLogged = false;
+        let onEnd: (first: Buffer, forceDegenerate: boolean) => void = () => {};
         ures0.on("data", (c: Buffer) => {
+          if (cut) return;
           bits.push(c);
           upSniff.push(c);
+          if (!loopFeed) return;
+          const v = loopFeed.push(c);
+          if (v === "long-think" && !longLogged) {
+            longLogged = true;
+            log(`${new Date().toISOString()} long-think provider=${prov} model=${target.model} chars=${loopFeed.det.chars}`);
+          } else if (v === "loop") {
+            cut = true;
+            const reason = loopFeed.det.loop;
+            log(`${new Date().toISOString()} loop-cut provider=${prov} model=${target.model} chars=${loopFeed.det.chars} reason=${reason}`);
+            countStreamLoopCut();
+            ures0.destroy();
+            const all = Buffer.concat(bits).toString("utf8");
+            const upto = all.lastIndexOf("\n\n");
+            const head = upto >= 0 ? all.slice(0, upto + 2) : "";
+            const ev = (name: string, d: unknown): string => `event: ${name}\ndata: ${JSON.stringify(d)}\n\n`;
+            const tail =
+              ev("content_block_stop", { type: "content_block_stop", index: Math.max(loopFeed.blockIndex, 0) }) +
+              ev("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: Math.round(loopFeed.det.chars / 4) } }) +
+              ev("message_stop", { type: "message_stop" });
+            onEnd(Buffer.from(head + tail), true);
+          }
         });
         ures0.on("error", () => {});
         // the engine dropped mid-answer while the reply was held: without this the client waits forever; answer with an error it retries
         ures0.on("close", () => {
-          if (ures0.complete || ures0.readableEnded || res.writableEnded || res.destroyed) return;
+          if (cut || ures0.complete || ures0.readableEnded || res.writableEnded || res.destroyed) return;
           if (pings) clearInterval(pings);
           log(`${new Date().toISOString()} ${target.model} ${prov} upstream closed mid-answer`);
           release();
@@ -1178,7 +1209,9 @@ export function routerHandler(
           }
         });
         ures0.on("end", () => {
-          const first = Buffer.concat(bits);
+          if (!cut) onEnd(Buffer.concat(bits), false);
+        });
+        onEnd = (first: Buffer, forceDegenerate: boolean): void => {
           upSniff.finish();
           upstreamTiming = upSniff.timing(started, Date.now());
           if (captureId) captureTurn(first.toString("utf8"));
@@ -1206,7 +1239,7 @@ export function routerHandler(
             }
           }
           if (!retryOn) return deliver(200, ures0.headers, first);
-          const degenerate = isDegenerate(ans, up.body);
+          const degenerate = forceDegenerate || isDegenerate(ans, up.body);
           if (!isDamaged(ans) && !degenerate) return deliver(200, ures0.headers, first);
           const what = degenerate ? "degenerate-answer" : "malformed-tool-call";
           let nb: Buffer;
@@ -1225,7 +1258,7 @@ export function routerHandler(
             }
             else deliver(200, ures0.headers, first);
           });
-        });
+        };
       };
       // one capture per routed request: the gate's held reply, a repair retry, and the
       // pass-through all run through respond(), so only the first raw body is kept
