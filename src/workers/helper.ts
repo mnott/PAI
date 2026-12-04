@@ -27,6 +27,7 @@ import { workersLogDir } from "./paths.js";
 import { paiHomeDir } from "../config/pai-home.js";
 import { isRuntimeStopped } from "./model-runtimes.js";
 import { readSchedFile } from "../router/scheduler.js";
+import { gpuReserved } from "./gpu-reserved.js";
 
 export interface HelperConfig {
   enabled: boolean;
@@ -143,6 +144,8 @@ export interface HelperDeps {
   busy?: (name: string) => boolean;
   /** Whether a runtime was stopped on purpose (`pai models stop`; default: its stopped marker under the PAI home). Never true for ollama: specs. */
   stopped?: (name: string) => boolean;
+  /** Whether the GPU is reserved (freeze or benchmark run; default: gpuReserved()). */
+  gpuReserved?: () => boolean;
   /** workers.yaml providers as name -> role (default: the workers config). */
   /** Whether an Ollama model tag is installed (default: its manifest exists under ~/.ollama). */
   ollamaInstalled?: (tag: string) => boolean;
@@ -431,6 +434,20 @@ export function resolveHelperSpecs(label: string, cfg: HelperConfig, deps: Helpe
   return { specs, refused };
 }
 
+/** apple-fm runs on the Neural Engine; every other helper model (ollama:, local providers) is GPU-backed. */
+function gpuBacked(spec: string): boolean {
+  return spec !== "apple-fm";
+}
+
+function skipForGpu(spec: string, deps: HelperDeps): boolean {
+  if (!gpuBacked(spec)) return false;
+  try {
+    return (deps.gpuReserved ?? gpuReserved)();
+  } catch {
+    return false;
+  }
+}
+
 function usable(spec: string, now: number): boolean {
   return (coolUntil.get(spec) ?? 0) <= now;
 }
@@ -460,7 +477,7 @@ export function helperCompleteSync(req: HelperRequest, deps: HelperDeps = {}): s
   const now = deps.now ?? Date.now;
   for (let i = 0; i < p.specs.length && !out; i++) {
     const spec = p.specs[i];
-    if (!usable(spec, now()) || stoppedOnPurpose(spec, deps)) continue;
+    if (!usable(spec, now()) || stoppedOnPurpose(spec, deps) || skipForGpu(spec, deps)) continue;
     const w = wireFor(spec, req, p.prompt, p.cfg, deps);
     if (!w) continue;
     const t0 = now();
@@ -497,7 +514,7 @@ async function run(p: Plan, req: HelperRequest, deps: HelperDeps, send: (w: Wire
   const deadline = p.start + (req.timeoutMs ?? p.cfg.timeoutMs);
   for (let i = 0; i < p.specs.length; i++) {
     const spec = p.specs[i];
-    if (!usable(spec, now()) || stoppedOnPurpose(spec, deps)) continue;
+    if (!usable(spec, now()) || stoppedOnPurpose(spec, deps) || skipForGpu(spec, deps)) continue;
     const w = wireFor(spec, req, p.prompt, p.cfg, deps);
     if (!w) continue;
     const t0 = now();

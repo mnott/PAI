@@ -488,8 +488,9 @@ models:
   # daemon start and after a crash, through the same path as `pai models start`
   # (src/daemon/runtime-autostart.ts): free memory first against the provider's
   # local_tiers memoryGb, retry at most every 10 min, give up after 3 failures
-  # until the next daemon start; a frozen machine starts nothing. It is never
-  # shipped true: only your own config.yaml sets it (e.g. for gyro-l). A workers.yaml
+  # until the next daemon start; a frozen machine starts nothing. Shipped true only
+  # for apple-fm (Neural Engine, no memory tier, so no memory check); other runtimes
+  # are set by your own config.yaml (e.g. gyro-l). A workers.yaml
   # local_tiers model (provider or tier name) needs no start command here: the flag
   # alone starts it as that tier (models.runtimes.<name>.autostart: true).
   # exclusive: <group> (e.g. heavy) keeps runtimes of one group from running together:
@@ -520,6 +521,7 @@ models:
       # stopping it hangs every helper call routed to it (2026-11-24: 60 s timeouts).
       # Only an explicit `freeze: spare` spares a runtime; every other server is stopped.
       freeze: spare
+      autostart: true
 # Worker panes (src/workers/pane*.ts; read through src/workers/pane-policy.ts).
 panes:
   # Smallest pane a worker may be placed in; guides which pane is split. A small pane is never a violation.

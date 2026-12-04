@@ -73,6 +73,7 @@ stop_model() { # stop_model: stop the model under test (pidfile method kills pid
 restore() {
   [ $DRY = 1 ] && return 0
   trap - EXIT INT TERM
+  [ -n "${GPU_MARK:-}" ] && rm -f "$GPU_MARK"
   log "cleanup: stopping proxies and model, restoring: ${COMP:-nothing}"
   stop_proxies; [ -n "$CUR_METHOD" ] && stop_model
   for r in $COMP; do pai models start "$r" >> "$LOG" 2>&1; done
@@ -90,6 +91,8 @@ if [ $DRY = 0 ]; then
   { echo "series start $(date '+%F %T')"; pmset -g 2>&1 | head -20; pmset -g assertions 2>&1 | head -8; } >> "$LOG"
   COMP=$(pai models --json 2>/dev/null | jq -r '.runtimes[]|select(.status=="running")|.name' | grep -Ev "$KEEP_RE" | tr '\n' ' ')
   log "running before the series (restored at the end): ${COMP:-none}"
+  GPU_MARK=${PAI_GPU_RESERVED_FILE:-${PAI_HOME:-$HOME/.pai}/state/gpu-reserved}
+  mkdir -p "$(dirname "$GPU_MARK")" && echo $$ > "$GPU_MARK"   # the helper skips GPU fallbacks while this pid lives (src/workers/gpu-reserved.ts)
   trap restore EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
 else
   say "  \$ pmset -g > log; pmset -g assertions > log      # record power state"
