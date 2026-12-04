@@ -87,6 +87,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | [`pai topic`](topic.md) | Detect when a conversation moved to another project |
 | [`pai uhp`](uhp.md) | Serve PAI workers over the Unified Harness Protocol |
 | [`pai update`](update.md) | Update PAI (or another package) to the latest GitHub Release |
+| [`pai vm`](vm.md) | Render and check a UI inside a vmac guest (never on the host screen) |
 | [`pai whisper`](whisper.md) | Whisper rule maintenance: prune |
 | [`pai worker`](worker.md) | Run tasks on other providers: run, ps, follow, merge, providers, classes, config, ... |
 | [`pai zettel`](zettel.md) | Explore the links between your notes |
@@ -505,6 +506,8 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai uhp token list` | List tokens (ids and hash prefixes, never the secret) |
 | `pai uhp token revoke` | Revoke a token (takes effect on the next request) |
 | `pai update` | Update PAI (or another package) to the latest GitHub Release |
+| `pai vm` | Render and check a UI inside a vmac guest (never on the host screen) |
+| `pai vm shot` | Screenshot a URL in a VM and check its DOM |
 | `pai whisper` | Whisper rule maintenance: prune |
 | `pai whisper prune` | Remove expired UNTIL rule lines from whisper-rules.md |
 | `pai worker` | Run tasks on other providers: run, ps, follow, merge, providers, classes, config, ... |

@@ -21,9 +21,10 @@ import { registryCommand } from "./projects-registry.js";
 import { taskAliasCommand, taskCommand } from "./task.js";
 import { topicCommand } from "./topic.js";
 import { uhpCommand } from "./uhp.js";
+import { vmCommand } from "./vm.js";
 
 export const BATCH_C: Partial<Record<GroupId, CommandDef[]>> = {
-  workers: [planCommand, queueCommand, nowCommand, cleanCommand, freezeCommand, thawCommand, stopCommand, deepfreezeCommand, uhpCommand, buildCommand, paneCommand],
+  workers: [planCommand, queueCommand, nowCommand, cleanCommand, freezeCommand, thawCommand, stopCommand, deepfreezeCommand, uhpCommand, buildCommand, paneCommand, vmCommand],
   memory: [projectCommand, projectAliasCommand, registryCommand, taskCommand, taskAliasCommand, issueCommand, identityCommand, topicCommand],
   daemon: [daemonCommand, configCommand, homeCommand, mcpCommand, notifyCommand, dbCommand],
 };

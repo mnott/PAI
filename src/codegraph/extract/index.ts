@@ -8,6 +8,7 @@
  * concrete symbols happens later in resolve.ts.
  */
 
+import { sliceYielder } from "../yield.js";
 import { createHash } from "node:crypto";
 import type { Tree, Parser } from "web-tree-sitter";
 import { detectLanguage, parserFor, type LanguageId } from "./languages.js";
@@ -223,7 +224,9 @@ function emitImportRefs(info: ImportInfo, line: number, refs: RefRecord[]): void
 }
 
 /** cursor walk with a maintained parent chain (cb gets the ancestors of node) */
-function walkTree(tree: Tree, cb: (node: Node, parents: Array<{ type: string; name: string | null }>) => void): void {
+async function walkTree(tree: Tree, cb: (node: Node, parents: Array<{ type: string; name: string | null }>) => void): Promise<void> {
+  const yieldLoop = sliceYielder(); // a big file is thousands of WASM calls: do not hold the daemon loop for all of them
+  let visited = 0;
   const cursor = tree.walk();
   const parents: Array<{ type: string; name: string | null }> = [];
   // the name is only ever read for container types, so skip the WASM calls for every other node
@@ -234,6 +237,7 @@ function walkTree(tree: Tree, cb: (node: Node, parents: Array<{ type: string; na
   cb(cursor.currentNode, parents);
   let curEntry = entry();
   for (;;) {
+    if ((++visited & 63) === 0) await yieldLoop();
     if (cursor.gotoFirstChild()) {
       // the node we leave becomes an ancestor
       parents.push(curEntry);
@@ -288,7 +292,7 @@ export async function extractFile(input: ExtractInput): Promise<Omit<FileRecord,
     set.add(name);
   };
 
-  walkTree(tree, (rawNode, parents) => {
+  await walkTree(tree, (rawNode, parents) => {
     const node: Node = rawNode!;
     if (!node) return;
     const line = node.startPosition.row + 1;

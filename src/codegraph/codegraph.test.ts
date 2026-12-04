@@ -367,3 +367,26 @@ describe("NUL bytes in indexed files", () => {
     } finally { await db.cleanup(); }
   }, 60000);
 });
+
+describe("indexer yields to the event loop", () => {
+  it("lets a timer fire while a many-file index runs (daemon loop must not be held)", async () => {
+    const root = tmp();
+    mkdirSync(join(root, "src"));
+    for (let i = 0; i < 120; i++) {
+      const body = Array.from({ length: 60 }, (_, j) => `export function f${i}_${j}(){ return f${i}_${(j + 1) % 60}(); }`).join("\n");
+      writeFileSync(join(root, `src/m${i}.ts`), body + "\n");
+    }
+    const backend = new SQLiteBackend(openFederation(join(tmp(), "db.sqlite")));
+    let ticks = 0;
+    let max = 0;
+    let last = Date.now();
+    const timer = setInterval(() => { const n = Date.now(); max = Math.max(max, n - last); last = n; ticks++; }, 5);
+    const t0 = Date.now();
+    const s = await indexRepo(backend, root);
+    const total = Date.now() - t0;
+    clearInterval(timer);
+    expect(s.files).toBe(120);
+    expect(ticks).toBeGreaterThan(Math.min(5, Math.floor(total / 200)));
+    expect(max).toBeLessThan(1000);
+  }, 60000);
+});
