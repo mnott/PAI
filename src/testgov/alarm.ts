@@ -1,8 +1,8 @@
 /**
- * alarm.ts — the growth alarm: a suite that grows past its governed core
- * (tests/KEPT.md) by more than tests.growthAlarm tests, or one holding more
- * than 500 tests, sends one notice into the session.
- * Both numbers are in the same unit: test call sites — it()/test() definitions,
+ * alarm.ts — the growth alarm: sends one notice into the session when
+ * `pai tests prune` would drop test files (outside the governed core in
+ * tests/KEPT.md). Nothing to drop = no notice; a raw test count never fires it.
+ * The count helpers below use one unit: test call sites — it()/test() definitions,
  * what countTests counts and what the core is defined in. A runner that reports
  * expanded cases (vitest/jest) never feeds the alarm its inflated total:
  * describe.each / it.each rows are data, not tests to govern. HARD_CEILING is
@@ -10,12 +10,13 @@
  * third unit.
  */
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, basename } from "node:path";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, basename, resolve } from "node:path";
 import { paiConfigFilePath } from "../daemon/config.js";
 import { effectiveMainConfig } from "../config/shipped-defaults.js";
 import { execFileSync } from "node:child_process";
-import { countTests, isArtefactPath } from "./audit.js";
+import { createHash } from "node:crypto";
+import { countTests, isArtefactPath, isTestPath, auditRepo } from "./audit.js";
 import { readKept } from "./kept.js";
 
 export const DEFAULT_GROWTH_ALARM = 20;
@@ -101,12 +102,44 @@ export function coreTestCount(repo: string): number {
   }, 0);
 }
 
-/** The notice text, or null when the count is within bounds. */
-export function growthNotice(repo: string, count: number, core = coreTestCount(repo), limit = growthAlarmLimit()): string | null {
-  const over = core > 0 && count > core + limit;
-  if (!over && count <= HARD_CEILING) return null;
-  const why = over ? `${count - core} over its governed core of ${core}` : `over ${HARD_CEILING}`;
-  return `[pai tests] ${basename(repo)} has ${count} tests (${why}). Run \`clean up tests\`.`;
+/**
+ * Test files `pai tests prune` would drop (the plan's DROP rows). The audit walks
+ * git history, so the answer is cached under the git dir, keyed by HEAD, the
+ * tests/KEPT.md text and the list of test-shaped files: unchanged inputs reuse it.
+ */
+export function pruneDropFiles(repo: string): string[] {
+  let key: string;
+  let cacheFile: string | null = null;
+  try {
+    const git = (args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+    const files = [...git(["ls-files", "-z"]).split("\0"), ...git(["ls-files", "-z", "-o", "--exclude-standard"]).split("\0")].filter((f) => f && isTestPath(f)).sort();
+    const kept = existsSync(join(repo, "tests/KEPT.md")) ? readFileSync(join(repo, "tests/KEPT.md"), "utf8") : "";
+    let head = "";
+    try { head = git(["rev-parse", "HEAD"]).trim(); } catch { /* no commits */ }
+    key = createHash("sha256").update([head, kept, ...files].join("\n")).digest("hex");
+    cacheFile = join(resolve(repo, git(["rev-parse", "--git-common-dir"]).trim()), "pai-test-prune.json");
+  } catch {
+    return [];
+  }
+  try {
+    const c = JSON.parse(readFileSync(cacheFile, "utf8")) as { key?: string; drop?: string[] };
+    if (c.key === key && Array.isArray(c.drop)) return c.drop;
+  } catch { /* no cache */ }
+  let drop: string[];
+  try {
+    drop = auditRepo(repo).rows.filter((r) => r.verdict === "DROP").map((r) => r.file);
+  } catch {
+    return [];
+  }
+  try { writeFileSync(cacheFile, JSON.stringify({ key, drop })); } catch { /* cache is optional */ }
+  return drop;
+}
+
+/** The notice text, or null when `pai tests prune` would drop nothing. Total test count is not a trigger: the governed core can itself exceed any fixed number. */
+export function growthNotice(repo: string, drop: string[] = pruneDropFiles(repo)): string | null {
+  if (!drop.length) return null;
+  const names = drop.slice(0, 3).join(", ") + (drop.length > 3 ? ", ..." : "");
+  return `[pai tests] ${basename(repo)}: ${drop.length} test file${drop.length === 1 ? "" : "s"} outside the governed core (tests/KEPT.md): ${names}. Run \`clean up tests\`.`;
 }
 
 /** Simulator/UI run outputs (.xcresult, recordings, screenshots) the repo holds; they count towards the alarm like tests. */
@@ -120,9 +153,7 @@ export function artefactCount(repo: string): number {
   }
 }
 
-/** Check one gate run: its test count in call sites plus the artefacts in the tree against the core. Null = quiet. */
-export function checkGrowth(repo: string, gateOutput: string): string | null {
-  const art = artefactCount(repo);
-  if (parseExpandedCount(gateOutput) === null && art === 0) return null;
-  return growthNotice(repo, countTestSites(repo, gateOutput) + art);
+/** Check one gate run: the notice when the prune plan would drop files, else null. The gate output is not consulted. */
+export function checkGrowth(repo: string, _gateOutput = ""): string | null {
+  return growthNotice(repo);
 }
