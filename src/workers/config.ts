@@ -116,7 +116,7 @@ export interface WorkerProvider {
    */
   key?: string;
   /** `helper`: a small model reserved for side jobs (route class, tldr, topic ...); see docs/local-models/helper-model.md. Unset = a main worker model. */
-  role?: "main" | "helper";
+  role?: "main" | "helper" | "eval";
   /** Model id per capability; see MODEL_CAPABILITIES. Only default is required. */
   models: { default: string } & Partial<Record<ModelCapability, string>>;
   /**
@@ -1047,8 +1047,8 @@ export function parseProvider(name: string, raw: unknown): WorkerProvider {
     }
   }
 
-  if (p.role !== undefined && p.role !== "main" && p.role !== "helper") {
-    bad(`.providers.${name}.role`, 'must be "main" or "helper"');
+  if (p.role !== undefined && p.role !== "main" && p.role !== "helper" && p.role !== "eval") {
+    bad(`.providers.${name}.role`, 'must be "main", "helper" or "eval"');
   }
 
   let hold: { since: string; reason: string } | undefined;
@@ -1191,7 +1191,7 @@ export function parseProvider(name: string, raw: unknown): WorkerProvider {
     ...(p.router === false ? { router: false } : {}),
     ...(str(p.contract) ? { contract: str(p.contract) } : {}),
     ...(str(p.prompt) ? { prompt: str(p.prompt) } : {}),
-    ...(p.role === "helper" || p.role === "main" ? { role: p.role } : {}),
+    ...(p.role === "helper" || p.role === "main" || p.role === "eval" ? { role: p.role } : {}),
     ...(upstreamUrl ? { upstreamUrl } : {}),
     ...(engine !== "claude" ? { engine } : {}),
     ...(engine === "uhp" && str(p.harnessId) ? { harnessId: str(p.harnessId) } : {}),

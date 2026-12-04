@@ -38,9 +38,9 @@ export function isLocalCandidate(p: WorkerProvider, name: string, tierProviders:
 /** The built-in helper model: a small on-device model (8k window) that serves side jobs (src/workers/helper.ts), never a coding worker. */
 export const HELPER_ONLY_PROVIDERS = ["apple-fm"];
 
-/** A provider whose models are helper-only (`role: helper`, or the built-in apple-fm): never a target for implement / orchestrate / review / research, via --local or auto-routing. */
+/** A provider that never serves a local worker: any non-main `role` (`helper` = side jobs, `eval` = benchmark target reached only by explicit --provider), or the built-in apple-fm: never a target for implement / orchestrate / review / research, via --local or auto-routing. */
 export function isHelperOnly(p: Pick<WorkerProvider, "role">, name: string): boolean {
-  return p.role === "helper" || HELPER_ONLY_PROVIDERS.includes(name);
+  return (p.role !== undefined && p.role !== "main") || HELPER_ONLY_PROVIDERS.includes(name);
 }
 
 /** A loopback provider a worker (not a helper) may run on: --local and local auto-routing consider only these. */
