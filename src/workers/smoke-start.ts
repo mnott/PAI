@@ -32,6 +32,7 @@ import { readWorkersSection } from "./config.js";
 import { defaultWorkersYamlPath } from "./workers-config.js";
 import { acquireTestSlot, holdsTestSlot } from "./test-slot.js";
 import { spawnSession, startDetachedWorker } from "./reroute.js";
+import { stripMergeOverrides } from "./merge-env.js";
 import { eventsPath, workersLogDir } from "./paths.js";
 import { loadStatus, newWorkerId } from "./status.js";
 import { SMOKE_LABEL } from "../daemon/battery-guard.js";
@@ -250,6 +251,7 @@ export async function smokeStart(opts: { cwd: string; timeoutMs?: number }, deps
     delete env.PAI_WORKER;
     delete env.PAI_WORKER_ID;
     delete env.PAI_WORKER_ORCHESTRATOR;
+    stripMergeOverrides(env);
     // infrastructure like the keepalive beat: no spawning session, no terminal identity, so supervision has no owner to notify
     for (const k of ["CLAUDE_CODE_SESSION_ID", "ITERM_SESSION_ID", "TERM_SESSION_ID", "TMUX", "TMUX_PANE"]) delete env[k];
     // the smoke is harness infrastructure, not a session's task: origin "harness" keeps it out of L0 notices,
