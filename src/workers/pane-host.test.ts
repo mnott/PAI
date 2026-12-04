@@ -195,3 +195,39 @@ describe("start failures are visible (2026-11-26 detached starts)", () => {
     expect(ev[0].text).toMatch(/failed rc=1 \(no pane: ITERM_SESSION_ID/);
   });
 });
+
+describe("resolveHostSession daemon-hosted, no tty, unmapped claude session", () => {
+  const bare: Record<number, [number, string, string]> = {
+    300: [100, "??", "bash"],
+    100: [1, "??", "claude.exe daemon run --origin x"],
+  };
+  const d = (nameHost: () => Promise<string>): HostDeps => ({
+    psOf: (pid) => (bare[pid] ? [bare[pid][0], bare[pid][1]] : null),
+    commandsOf: (pids) => new Map(pids.filter((p) => bare[p]).map((p) => [p, bare[p][2]])),
+    listSessions: async () => [{ id: "CAPGEMINI", tty: "/dev/ttys003", jobPid: 44377 }],
+    mapHost: () => "",
+    nameHost,
+  });
+  const env = { CLAUDE_CODE_SESSION_ID: "b206a7a3-0cff-4da9-b348-9fff22bf97ce" };
+
+  it("finds the host through the session registry name", async () => {
+    const r = await resolveHostSession(env, d(async () => "CAPGEMINI"), 300);
+    expect(r).toMatchObject({ uid: "CAPGEMINI", via: "registry (session name)" });
+  });
+
+  it("unknown session: no host, reason lists the registry miss", async () => {
+    const r = await resolveHostSession(env, d(async () => ""), 300);
+    expect(r.uid).toBe("");
+    expect(r.reason).toContain("registry: no AIBroker session of this name");
+  });
+});
+
+describe("openVerifiedPane refusal from a daemon-hosted conversation", () => {
+  it("no host: names the daemon and the claude session id", async () => {
+    const { openVerifiedPane } = await import("./pane.js");
+    const cid = "b206a7a3-0cff-4da9-b348-9fff22bf97ce";
+    await expect(openVerifiedPane("/l", {} as never, "w1", "", { CLAUDE_CODE_SESSION_ID: cid } as NodeJS.ProcessEnv, {} as never, { listingDenied: () => false, daemon: () => false })).rejects.toThrow(
+      `this conversation runs under Claude's background daemon; no iTerm host found for claude session ${cid}`
+    );
+  });
+});

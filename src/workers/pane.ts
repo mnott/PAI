@@ -1080,6 +1080,8 @@ export interface HostDeps {
   registryHost?(cid: string): string;
   /** iTerm session uid the statusline recorded for a Claude session id (short or full) in session-claude-map.json, "" when none. */
   mapHost?(cid: string): string;
+  /** iTerm session uid of the AIBroker session this conversation is named after (transcript title / cwd project), "" when none. */
+  nameHost?(): Promise<string>;
 }
 
 /** Entries older than this are dropped by the statusline writer and ignored here. */
@@ -1226,6 +1228,17 @@ export const realHostDeps: HostDeps = {
   },
   mapHost(cid) {
     return lookupSessionMap(paiHomePath("session-claude-map.json"), cid);
+  },
+  async nameHost() {
+    try {
+      const { detectSessionName } = await import("./session-name.js");
+      const name = await detectSessionName();
+      if (!name) return "";
+      const names = JSON.parse(readFileSync(join(homedir(), ".aibroker", "session-names.json"), "utf8")) as Record<string, unknown>;
+      return Object.keys(names).find((k) => names[k] === name) ?? "";
+    } catch {
+      return "";
+    }
   },
   registryHost(cid) {
     try {
@@ -1402,6 +1415,14 @@ export async function resolveHostSession(
   } else {
     notes.push("attach: no Claude session id in env or ancestors");
   }
+
+  // A conversation hosted by Claude's background daemon has no tty and no usable ITERM_SESSION_ID, and its
+  // (resumed/forked) claude session id may have no map or registry entry: the AIBroker session it is named after
+  // still names the iTerm tab the operator watches.
+  const named = (await deps.nameHost?.().catch(() => "")) ?? "";
+  const namedLive = named && sessions.find((s) => s.id === named);
+  if (namedLive) return found(namedLive, "registry (session name)");
+  notes.push(named ? `registry: session name resolves to ${named}, not a live session` : "registry: no AIBroker session of this name");
 
   const tty = ancestorTty(deps, start);
   const byTty = tty ? sessions.find((s) => s.tty === tty) : undefined;
@@ -2028,7 +2049,10 @@ export async function openVerifiedPane(
   }
   if (!envUid && !hostUid) {
     const daemon = (seam.daemon ?? (() => underBackgroundDaemon()))();
-    const refusal = `neither TMUX nor ITERM_SESSION_ID is set: this process does not run in a terminal pane the operator sees${daemon ? " (runs under the Claude background daemon; no attached terminal found)" : ""}`;
+    const cid = env.CLAUDE_CODE_SESSION_ID ?? "";
+    const refusal = daemon || cid
+      ? `this conversation runs under Claude's background daemon; no iTerm host found for claude session ${cid || "(unknown)"}`
+      : "neither TMUX nor ITERM_SESSION_ID is set: this process does not run in a terminal pane the operator sees";
     throw new NoTerminalError(refusal);
   }
   if (envUid && envUid !== hostUid) {
