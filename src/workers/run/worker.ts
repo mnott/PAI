@@ -48,7 +48,7 @@ import {
   stepDownOrchestratorModel,
   routeClassOf,
 } from "./model.js";
-import { isBenchmarkLabel } from "../../daemon/battery-guard.js";
+import { isBenchmarkLabel, isSmokeLabel } from "../../daemon/battery-guard.js";
 import { releasePane, isPaiContinuation } from "./pane-handles.js";
 import {
   BatteryGuardRefusedError,
@@ -332,7 +332,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // checkpoints double it while it progresses (time-budget.ts)
   // an extend's --budget is the whole allowance: it never doubles from there
   const budgetMin =
-    parsed.headless && !opts.deadline
+    parsed.headless && !opts.deadline && !isSmokeLabel(opts.label)
       ? opts.budgetMin !== undefined
         ? opts._budgetOverride
           ? Math.max(1, Math.min(opts.budgetMin, config.timeBudget.cap))
