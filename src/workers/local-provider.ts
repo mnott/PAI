@@ -49,10 +49,10 @@ import { PORT_TIMEOUT_MS, httpModelsCheck, providerModelIds, type PortCheck } fr
 import { LOCAL_PROBE_TIMEOUT_MS } from "../utils/timeouts.js";
 
 import { currentAutostartBusy, currentAutostartDownInfo } from "../daemon/runtime-autostart.js";
-import { isLocalCandidate, tierProviderNames } from "./local-candidate.js";
+import { isHelperOnly, isLocalCandidate, isWorkerLocalCandidate, tierProviderNames } from "./local-candidate.js";
 import { classRoute, entryProvider, type TierDef } from "./route-lists.js";
 
-export { PORT_TIMEOUT_MS, httpModelsCheck, type PortCheck, isLocalCandidate, tierProviderNames };
+export { PORT_TIMEOUT_MS, httpModelsCheck, type PortCheck, isLocalCandidate, isWorkerLocalCandidate, tierProviderNames };
 
 /** A busy single-slot server answers /v1/models slowly; 500 ms read it as down. */
 
@@ -164,14 +164,14 @@ export async function resolveLocalProvider(
   const tp = tierProviderNames(opts.yamlPath);
   const cachedUp = (cached?.running ?? []).filter((r) => {
     const p = cfg.providers[r.provider];
-    return p && isLocalCandidate(p, r.provider, tp);
+    return p && isWorkerLocalCandidate(p, r.provider, tp);
   });
   // the cache lists every running model; the pick is made here, by the tier of this run's class
   const useCache = cachedUp.length === (cached?.running.length ?? -1) && cachedUp.length > 0;
   const up = useCache
     ? cachedUp.map((r) => r.provider)
     : Object.entries(await probeLoopback(cfg, opts.check ?? httpModelsCheck, tp))
-        .filter(([, running]) => running)
+        .filter(([name, running]) => running && !isHelperOnly(cfg.providers[name], name))
         .map(([name]) => name);
   if (!up.length) throw new NoLocalServerError(noServerMessage());
   if (opts.name !== undefined) {
@@ -185,7 +185,7 @@ export async function resolveLocalProvider(
 
 function noServerMessage(): string {
   return (
-    "no local model server is running — local work is not available; do not start model servers " +
+    "no local worker model is running (a helper-only model such as apple-fm never takes coding work) — local work is not available; do not start model servers " +
     "(run this on the cloud: drop --local / local: true; `pai worker local` shows the current answer)"
   );
 }
@@ -236,11 +236,14 @@ export async function computeLocalStatus(
   opts: { check?: PortCheck; yamlPath?: string; now?: Date } = {}
 ): Promise<LocalStatus> {
   const tiers = tierProviderNames(opts.yamlPath);
-  const probed = await probeLoopback(cfg, opts.check ?? httpModelsCheck, tiers);
+  // a helper-only model (apple-fm) is never a local worker: it is neither running nor down for --local and the session hint
+  const probed = Object.fromEntries(
+    Object.entries(await probeLoopback(cfg, opts.check ?? httpModelsCheck, tiers)).filter(([n]) => !isHelperOnly(cfg.providers[n], n))
+  );
   const up = Object.entries(probed).filter(([, v]) => v).map(([n]) => n);
   const down = Object.entries(probed).filter(([, v]) => !v).map(([n]) => n);
   const disabled = Object.entries(cfg.providers)
-    .filter(([n, p]) => !isLocalCandidate(p, n, tiers) && isLoopbackProvider(p))
+    .filter(([n, p]) => !isLocalCandidate(p, n, tiers) && !isHelperOnly(p, n) && isLoopbackProvider(p))
     .map(([n]) => n);
   const running: LocalStatus["running"] = [];
   if (up.length) {
@@ -272,7 +275,7 @@ export async function currentLocalStatus(
   const dir = logDir ?? workersLogDir(workers as WorkersConfig);
   const cached = opts.check ? null : readLocalStatus(dir);
   const tp = tierProviderNames();
-  if (cached?.running.length && cached.running.every((r) => { const cp = workers.providers[r.provider]; return cp && isLocalCandidate(cp, r.provider, tp); })) return cached;
+  if (cached?.running.length && cached.running.every((r) => { const cp = workers.providers[r.provider]; return cp && isWorkerLocalCandidate(cp, r.provider, tp); })) return cached;
   return computeLocalStatus(workers, dir, { check: opts.check });
 }
 
