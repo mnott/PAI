@@ -16,6 +16,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { sliceYielder } from "./yield.js";
 import { dirname, extname, join } from "node:path";
 import type { CodeGraphStore, ResolvedRefRow, SymbolRow } from "./store.js";
 
@@ -124,7 +125,9 @@ export async function resolveRefs(store: CodeGraphStore, root: string, refs: Res
   const importTargets = new Map<string, Set<string>>();
   /** module string on an import line, so names on that line follow the module */
   const moduleByLine = new Map<string, Map<number, string>>();
+  const yieldLoop = sliceYielder();
   for (const ref of pending) {
+    await yieldLoop();
     if (importTargets.has(ref.fromFile)) continue;
     const fileRefs = await store.resolveRefs(root, [ref.fromFile]);
     const set = new Set<string>();
@@ -141,6 +144,7 @@ export async function resolveRefs(store: CodeGraphStore, root: string, refs: Res
 
   const links: Array<{ refId: number; symbolId: number }> = [];
   for (const ref of pending) {
+    await yieldLoop();
     const lang = langFromPath(ref.fromFile);
     let candidates: SymbolRow[];
     if (lang === "swift") {

@@ -25,6 +25,7 @@ import type { CodeGraphStore } from "./store.js";
 import { extractFile } from "./extract/index.js";
 import { looksBinary } from "./sanitize.js";
 import { resolveAffected } from "./resolve.js";
+import { sliceYielder } from "./yield.js";
 
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "vendor", ".git"]);
 const MAX_FILE_BYTES = 1_000_000;
@@ -134,7 +135,9 @@ export async function indexRoot(store: CodeGraphStore, root: string, opts: { for
     brokenRefIds.push(...(await store.deleteFiles(rootAbs, deleted)).brokenRefIds);
   }
 
+  const yieldLoop = sliceYielder();
   for (const path of disk) {
+    await yieldLoop();
     const abs = join(tree, path);
     let st;
     try { st = statSync(abs); } catch { continue; } // listed but gone
@@ -203,7 +206,9 @@ export async function reconcile(store: CodeGraphStore, root: string, readFrom?: 
   if (deleted.length > 0) brokenRefIds.push(...(await store.deleteFiles(rootAbs, deleted)).brokenRefIds);
 
   let changed = 0;
+  const yieldLoop = sliceYielder();
   for (const path of disk) {
+    await yieldLoop();
     const prev = storedByPath.get(path);
     if (!prev) { touched = true; continue; } // new file → full index needed
     const abs = join(tree, path);
@@ -253,7 +258,9 @@ export async function indexFiles(store: CodeGraphStore, root: string, paths: str
   const changedPaths: string[] = [];
   const vanished: string[] = [];
   let changed = 0;
+  const yieldLoop = sliceYielder();
   for (const path of [...new Set(paths)]) {
+    await yieldLoop();
     if (skipped(path)) continue;
     const abs = join(tree, path);
     let st;
