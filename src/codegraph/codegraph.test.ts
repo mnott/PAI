@@ -415,16 +415,20 @@ describe("bounded synchronous indexing units", () => {
     expect((await store.stats("/r")).symbols).toBe(10);
   });
 
-  it("parses only the head of a file past the parse cap", async () => {
-    const { MAX_PARSE_CHARS } = await import("./extract/index.js");
+  it("extracts a file past the thread threshold in full, off the main thread", async () => {
+    const { THREAD_MIN_CHARS } = await import("./extract/thread-client.js");
     const lines = Array.from({ length: 3000 }, (_, i) => `export function f${i}() { return ${i}; }`);
     const content = lines.join("\n") + "\n";
-    expect(content.length).toBeGreaterThan(MAX_PARSE_CHARS);
+    expect(content.length).toBeGreaterThan(48_000); // past the rejected parse cap
+    expect(content.length).toBeGreaterThan(THREAD_MIN_CHARS);
     const out = await extractFile({ path: "huge.ts", content, mtime: 1 });
     expect(out).not.toBeNull();
     const names = new Set(out!.symbols.map((s) => s.name));
     expect(names.has("f0")).toBe(true);
-    expect(names.has("f2999")).toBe(false);
-    expect(names.size).toBeGreaterThan(500);
-  });
+    expect(names.has("f2999")).toBe(true); // the symbol defined at the very end survives
+    expect(names.size).toBe(3000);
+    const local = await (await import("./extract/index.js")).extractFileLocal({ path: "huge.ts", content, mtime: 1 });
+    expect(out!.symbols).toEqual(local!.symbols);
+    expect(out!.refs).toEqual(local!.refs);
+  }, 60000);
 });

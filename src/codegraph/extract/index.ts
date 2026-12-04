@@ -8,7 +8,9 @@
  * concrete symbols happens later in resolve.ts.
  */
 
+import { isMainThread } from "node:worker_threads";
 import { debugUnit, sliceYielder } from "../yield.js";
+import { extractInThread, THREAD_MIN_CHARS } from "./thread-client.js";
 import { createHash } from "node:crypto";
 import type { Tree, Parser } from "web-tree-sitter";
 import { detectLanguage, parserFor, type LanguageId } from "./languages.js";
@@ -255,24 +257,27 @@ async function walkTree(tree: Tree, cb: (node: Node, parents: Array<{ type: stri
   }
 }
 
-/** Parse cap per file, in chars; see extractFile. */
-export const MAX_PARSE_CHARS = 48_000;
-
-/** extract symbols + refs from one source file. */
+/**
+ * Extract symbols + refs from one source file. A large file is one WASM parse
+ * of ~1.5 ms/KB that a yield cannot split, so past THREAD_MIN_CHARS the whole
+ * extraction runs in a long-lived worker thread and only plain data comes back.
+ * The full file is always indexed.
+ */
 export async function extractFile(input: ExtractInput): Promise<Omit<FileRecord, "mtime"> | null> {
+  if (input.content.length >= THREAD_MIN_CHARS && isMainThread) {
+    const out = await extractInThread(input);
+    if (out !== undefined) return out;
+  }
+  return extractFileLocal(input);
+}
+
+/** The extraction itself, on the calling thread (also the worker's entry point). */
+export async function extractFileLocal(input: ExtractInput): Promise<Omit<FileRecord, "mtime"> | null> {
   const lang = detectLanguage(input.path);
   if (lang === "unknown") return null;
   const parser = await parserFor(lang, input.path);
   if (!parser) return null;
-  // One WASM parse is a single synchronous unit (~1.5 ms/KB) a yield cannot split:
-  // a 60 KB file held the loop ~125 ms. Past the cap only the head is parsed
-  // (cut at a line end), so a huge file keeps its first symbols and the loop stays free.
-  let content = input.content;
-  if (content.length > MAX_PARSE_CHARS) {
-    const cut = content.lastIndexOf("\n", MAX_PARSE_CHARS);
-    content = content.slice(0, cut > 0 ? cut : MAX_PARSE_CHARS);
-    process.stderr.write(`codegraph: ${input.path} is ${input.content.length} chars, indexing the first ${content.length} (parse cap)\n`);
-  }
+  const content = input.content;
   const tree = debugUnit(`parse ${input.path}`, content.length, () => parser.parse(content));
   if (!tree) return null;
 
