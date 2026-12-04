@@ -1,0 +1,112 @@
+# Model registry for the weekend eval series (tools/eval/series.sh).
+#
+# Memory estimate: mem_gb is the resident estimate of ONE server instance
+# (weights actually touched + KV + caches; Strata mmaps experts, so it is below
+# the file size). series.sh starts min(instances.default, instances.max)
+# instances, and instances.default is 2 only when 2 * mem_gb <= mem_limit_gb.
+# When 2 * mem_gb exceeds mem_limit_gb the entry has instances 1 and the two
+# eval providers (a/b) share one port. Numbers marked "est" are not measured:
+# replace them with `pai models` memory after the first L0 run.
+#
+# Placeholders in start: {port} {instance} (a|b) {ctx} {name}. Script paths come
+# from ${EVAL_MODELS_DIR} (default $HOME/.cache/pai/eval/models) or $HOME.
+# Every entry serves the alias eval-model (the router providers eval-a/eval-b
+# and the raw yaml providers eval-raw-a/eval-raw-b ask for that model id).
+# strata entries: series.sh derives the config JSON from strata.base with jq
+# (port, log, slot_save_path, native, pack, tokenizer, model_name) into
+# $EVAL_ROOT/strata/<id>-<port>.json; {config} in start is that file.
+
+mem_limit_gb: 128
+alias: eval-model
+
+models:
+  - id: qwen4
+    kind: llama.cpp
+    desc: Qwen4-35B-A3B UD-Q6_K_XL, MTP draft 3
+    start: >-
+      exec env PAI_ALLOW_MODEL_SERVER=1 $HOME/llama.cpp-qwen4/build/bin/llama-server
+      -m $HOME/Strata-data/models/Qwen4-35B-A3B/UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf
+      --port {port} --host 127.0.0.1 --alias eval-model -ngl 99 -c {ctx} --jinja
+      --spec-type draft-mtp --spec-draft-n-max 3
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 -np 1
+    instances: {default: 2, max: 2}
+    ports: [8046, 8047]
+    context: 65536
+    mem_gb: 56            # 52 GB weights + KV at 64k (est)
+    stop: {method: pidfile}
+    health: http://127.0.0.1:{port}/v1/models
+
+  - id: signal-2
+    kind: strata
+    desc: Signal 2 (Flash-Next Gyro-S fine-tune, TQ1_0 noPLE + shared PLE-Q8_0)
+    start: cd $HOME/strata-0223/terminal && exec $HOME/strata/.venv/bin/python serve/server.py --engine strata --config {config} --port {port}
+    strata:
+      base: $HOME/strata-0223/strata-signal-2.json
+      native: $HOME/Strata-data/models/Signal2/Signal-2-Flash-Next-Gyro-S-TQ1_0-noPLE.gguf
+      pack: $HOME/Strata-data/packs/signal2
+    instances: {default: 2, max: 2}
+    ports: [8046, 8047]
+    context: 262144
+    mem_gb: 34            # 28 GB noPLE file + expert cache + conversation cache 12 GB, mmap-experts (est)
+    stop: {method: pidfile}
+    health: http://127.0.0.1:{port}/v1/models
+
+  - id: gyro-s-v3
+    kind: strata
+    desc: Gyro-S v3 (TQ1_0 noPLE + shared PLE-Q8_0)
+    start: cd $HOME/strata-0223/terminal && exec $HOME/strata/.venv/bin/python serve/server.py --engine strata --config {config} --port {port}
+    strata:
+      base: $HOME/strata-0223/strata-gyro-s-v3-8046.json
+      native: $HOME/Strata-data/models/Gyro/S-v3/Qwen3.8-Flash-Next-Gyro-S-TQ1_0-noPLE.gguf
+      pack: $HOME/Strata-data/packs/gyro_s_v3
+    instances: {default: 2, max: 2}
+    ports: [8046, 8047]
+    context: 262144
+    mem_gb: 34            # est, same footprint as signal-2
+    stop: {method: pidfile}
+    health: http://127.0.0.1:{port}/v1/models
+
+  - id: gyro-m
+    kind: strata
+    desc: Gyro-M TQ2_0 noPLE
+    start: cd $HOME/strata-0223/terminal && exec $HOME/strata/.venv/bin/python serve/server.py --engine strata --config {config} --port {port}
+    strata:
+      base: $HOME/strata-0223/strata-gyro-s-v3-8046.json
+      native: $HOME/Strata-data/models/Gyro/M/Qwen3.8-Flash-Next-Gyro-M-TQ2_0-noPLE.gguf
+      pack: $HOME/Strata-data/packs/gyro_m_nople
+    instances: {default: 2, max: 2}
+    ports: [8046, 8047]
+    context: 262144
+    mem_gb: 52            # 37.6 GB noPLE file + caches (est); 2 x 52 = 104 <= 128
+    mem_note: "est, not measured; if 2 instances swap, set instances.default to 1"
+    stop: {method: pidfile}
+    health: http://127.0.0.1:{port}/v1/models
+
+  - id: gyro-l
+    kind: strata
+    desc: Gyro-L TQ3_0 noPLE
+    start: cd $HOME/strata-0223/terminal && exec $HOME/strata/.venv/bin/python serve/server.py --engine strata --config {config} --port {port}
+    strata:
+      base: $HOME/strata-0223/strata-gyro-s-v3-8046.json
+      native: $HOME/Strata-data/models/Gyro/L/Qwen3.8-Flash-Next-Gyro-L-TQ3_0-noPLE.gguf
+      pack: $HOME/Strata-data/packs/gyro_l_nople_fresh
+    instances: {default: 1, max: 1}
+    ports: [8046]
+    context: 262144
+    mem_gb: 70            # 53.9 GB noPLE file + caches (est); 2 x 70 = 140 > 128 -> 1 instance
+    mem_note: "est, not measured; two instances do not fit in 128 GB, so a and b share port 8046"
+    stop: {method: pidfile}
+    health: http://127.0.0.1:{port}/v1/models
+
+  - id: inkling
+    kind: tensorfold
+    desc: Inkling EXL3 on the TensorFold runtime, one server, --parallel 4
+    start: pai models start inkling-exl3
+    instances: {default: 1, max: 1}
+    ports: [8049]         # one server: eval providers a and b both go through it
+    parallel: 4
+    context: 262144
+    mem_gb: 80            # est
+    mem_note: "est, not measured; one server serves both providers (parallel 4)"
+    stop: {method: pai, name: inkling-exl3}
+    health: http://127.0.0.1:{port}/v1/models
