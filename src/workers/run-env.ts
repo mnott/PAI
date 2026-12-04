@@ -357,6 +357,30 @@ export function buildRunEnv(
  * 8k under the 64k cap). An unreadable config keeps a provider's window when
  * it has one, else leaves Claude Code its own default.
  */
+/** `pai worker run --output` sizes → CLAUDE_CODE_MAX_OUTPUT_TOKENS. */
+export const OUTPUT_SIZES: Record<string, number> = { small: 4096, medium: 16384, large: 65536 };
+
+/**
+ * The per-run env of `pai worker run --output / --compact-window`. Explicit run
+ * choices: the caller applies them AFTER the provider env (and into the settings
+ * env, which outranks the process env), so they beat a provider's own value.
+ * Throws on an unknown size or a non-positive-integer window.
+ */
+export function runSizeEnv(output?: string, compactWindow?: number | string): Record<string, string> {
+  const env: Record<string, string> = {};
+  if (output !== undefined) {
+    const tokens = Object.hasOwn(OUTPUT_SIZES, output) ? OUTPUT_SIZES[output] : undefined;
+    if (tokens === undefined) throw new Error(`--output: expected small, medium or large, got "${output}"`);
+    env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(tokens);
+  }
+  if (compactWindow !== undefined) {
+    const n = Number(compactWindow);
+    if (!Number.isInteger(n) || n <= 0) throw new Error(`--compact-window: expected a positive integer (tokens), got "${compactWindow}"`);
+    env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(n);
+  }
+  return env;
+}
+
 /** Claude Code clamps CLAUDE_CODE_AUTO_COMPACT_WINDOW below this up to it and warns; PAI never passes less. */
 export const MIN_COMPACT_WINDOW = 100000;
 

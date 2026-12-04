@@ -15,6 +15,7 @@ import {
   claudeCommand,
   claudeSettingsExtra,
   pinnedSettings,
+  runSizeEnv,
   isLoopbackProvider,
   claudeKeyless,
   routeLoopbackViaRouter,
@@ -197,6 +198,9 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
     }
   }
   const env = buildRunEnv(target.provider, headless, proxyUrl, target.providerName, viaRouter, a.orchestrate, runToken);
+  // --output / --compact-window: explicit per-run choice, beats the provider env (settings env below too)
+  const sizeEnv = runSizeEnv(a.opts?.output, a.opts?.compactWindow);
+  Object.assign(env, sizeEnv);
   // the guard hook locks edits for an L1 (class orchestrate/plan) until a child has failed
   delete env.PAI_WORKER_CLASS;
   if (headless && a.className) env.PAI_WORKER_CLASS = a.className;
@@ -371,7 +375,9 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
   const claudeCmd = claudeCommand(env);
   let cmd: string[] = [...claudeCmd];
   cmd.push(...modelFlagArgs(headless, model, Boolean(parsed.callerModel)));
-  const slimArgs = headless ? slimProfileArgs(logDir, wid, parsed.rest, env, undefined, target.provider, pinnedSettings(env, undefined, claudeSettingsExtra(env)), worktree?.dir ?? cwd, a.className) : [];
+  const basePin = pinnedSettings(env, undefined, claudeSettingsExtra(env));
+  const pinSettings = { ...basePin, env: { ...basePin.env, ...sizeEnv } }; // settings env outranks the process env
+  const slimArgs = headless ? slimProfileArgs(logDir, wid, parsed.rest, env, undefined, target.provider, pinSettings, worktree?.dir ?? cwd, a.className) : [];
   cmd.push(...chromeArgs, ...mcpArgs, ...toolArgs, ...toolsFlag, ...slimArgs, ...restArgs);
   if (headless) {
     cmd.push("--output-format", "stream-json", "--verbose", "--input-format", "stream-json");
