@@ -6,6 +6,7 @@ import type { WorkerProvider } from "./config.js";
 import { computeLocalStatus, NoLocalServerError, resolveLocalProvider } from "./local-provider.js";
 import { isHelperOnly, isWorkerLocalCandidate } from "./local-candidate.js";
 import { localStatusLine } from "./local-status.js";
+import { resolveProviderName } from "./providers.js";
 import { findLocal } from "./policy.js";
 import { routeChoices, configuredLocal } from "./route-table.js";
 
@@ -24,6 +25,15 @@ describe("helper-only providers never serve a local worker", () => {
     expect(isHelperOnly(prov(1), "gyro-l")).toBe(false);
     expect(isWorkerLocalCandidate(prov(1), "apple-fm", [])).toBe(false);
     expect(isWorkerLocalCandidate(prov(1), "gyro-l", [])).toBe(true);
+  });
+
+  it("role: eval is never a local worker target, but an explicit provider name still resolves", async () => {
+    const e = prov(8055, { role: "eval" });
+    expect(isWorkerLocalCandidate(e, "eval-a", [])).toBe(false);
+    await expect(resolveLocalProvider(cfgOf({ "eval-a": e }), dir(), { check: up, yamlPath: join(dir(), "none.yaml") })).rejects.toBeInstanceOf(NoLocalServerError);
+    const st = await computeLocalStatus(cfgOf({ "eval-a": e }), dir(), { check: up, yamlPath: join(dir(), "none.yaml") });
+    expect(localStatusLine(st)).not.toContain("eval-a");
+    expect(resolveProviderName({ providers: { "eval-a": e }, defaultProvider: "eval-a" } as never, "eval-a")).toBe("eval-a");
   });
 
   it("--local with only apple-fm running is refused", async () => {
