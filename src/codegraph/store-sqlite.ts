@@ -10,8 +10,12 @@
 import type { Database } from "better-sqlite3";
 import { CODEGRAPH_SQLITE_SQL, CODE_SUMMARIES_SQLITE_SQL } from "./schema-sqlite.js";
 import { symbolFtsText } from "./fts.js";
+import { debugUnit } from "./yield.js";
+
+/** rows (symbols + refs) per SQLite write transaction of a large file; ~10-30 ms each */
+const WRITE_CHUNK_ROWS = 150;
 import type {
-  CodeGraphStore, CodeFileRow, CodeGraphStats, FileRecord, RefRow,
+  CodeGraphStore, CodeFileRow, CodeGraphStats, FileRecord, RefRecord, RefRow, SymbolRecord,
   ResolvedRefRow, SymbolRow, TripleSpec, TripleRow, SummaryRow,
 } from "./store.js";
 
@@ -129,6 +133,33 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
 
   async upsertFile(repoRoot: string, file: FileRecord): Promise<{ fileId: number; brokenRefIds: number[] }> {
     this.ensure();
+    // a small file is one atomic transaction; a large one is written in bounded
+    // transactions with a yield between, so no single commit holds the daemon loop
+    if (file.symbols.length + file.refs.length <= WRITE_CHUNK_ROWS) {
+      return debugUnit(`write ${file.path}`, file.symbols.length + file.refs.length, () => this.writeFile(repoRoot, file, file.symbols, file.refs).result);
+    }
+    const first = debugUnit(`write ${file.path} chunk`, WRITE_CHUNK_ROWS, () =>
+      // placeholder hash/mtime: a crash between chunks leaves a row the next
+      // index run sees as changed, and the re-upsert replaces it whole
+      this.writeFile(repoRoot, { ...file, contentHash: "", mtime: 0 }, file.symbols.slice(0, WRITE_CHUNK_ROWS), []));
+    const { fileId } = first.result;
+    const symbolIds = first.symbolIds;
+    for (let i = WRITE_CHUNK_ROWS; i < file.symbols.length; i += WRITE_CHUNK_ROWS) {
+      await new Promise<void>((r) => setImmediate(r));
+      const chunk = file.symbols.slice(i, i + WRITE_CHUNK_ROWS);
+      debugUnit(`write ${file.path} chunk`, chunk.length, () => symbolIds.push(...this.insertSymbols(repoRoot, fileId, chunk)));
+    }
+    for (let i = 0; i < file.refs.length; i += WRITE_CHUNK_ROWS) {
+      await new Promise<void>((r) => setImmediate(r));
+      const chunk = file.refs.slice(i, i + WRITE_CHUNK_ROWS);
+      debugUnit(`write ${file.path} chunk`, chunk.length, () => this.insertRefs(repoRoot, fileId, chunk, symbolIds));
+    }
+    this.db.prepare("UPDATE code_files SET content_hash = ?, mtime = ? WHERE id = ?").run(file.contentHash, file.mtime, fileId);
+    return first.result;
+  }
+
+  /** One transaction: replace the file row and insert the given rows. */
+  private writeFile(repoRoot: string, file: FileRecord, symbols: SymbolRecord[], refs: RefRecord[]): { result: { fileId: number; brokenRefIds: number[] }; symbolIds: number[] } {
     const db = this.db;
     return db.transaction(() => {
       const existing = db
@@ -157,31 +188,36 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
         )
         .run(repoRoot, file.path, file.language, file.contentHash, file.mtime, file.size, Date.now());
       const fileId = Number(info.lastInsertRowid);
+      const symbolIds = this.insertSymbols(repoRoot, fileId, symbols);
+      this.insertRefs(repoRoot, fileId, refs, symbolIds);
+      return { result: { fileId, brokenRefIds }, symbolIds };
+    })();
+  }
 
-      const insertSym = db.prepare(
-        `INSERT INTO code_symbols (repo_root, file_id, name, qualified_name, kind, start_line, end_line, signature, exported, search_text, doc)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      );
-      const symbolIds: number[] = [];
-      for (const s of file.symbols) {
-        const r = insertSym.run(
-          repoRoot, fileId, s.name, s.qualifiedName, s.kind, s.startLine, s.endLine,
-          s.signature, s.exported ? 1 : 0, symbolFtsText(s.name, s.qualifiedName, s.signature),
-          s.doc ?? "",
-        );
-        symbolIds.push(Number(r.lastInsertRowid));
-      }
+  private insertSymbols(repoRoot: string, fileId: number, symbols: SymbolRecord[]): number[] {
+    const db = this.db;
+    const insertSym = db.prepare(
+      `INSERT INTO code_symbols (repo_root, file_id, name, qualified_name, kind, start_line, end_line, signature, exported, search_text, doc)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    return db.transaction(() => symbols.map((s) => Number(insertSym.run(
+      repoRoot, fileId, s.name, s.qualifiedName, s.kind, s.startLine, s.endLine,
+      s.signature, s.exported ? 1 : 0, symbolFtsText(s.name, s.qualifiedName, s.signature),
+      s.doc ?? "",
+    ).lastInsertRowid)))();
+  }
 
-      const insertRef = db.prepare(
-        `INSERT INTO code_refs (repo_root, from_file_id, from_symbol_id, to_name, kind, line)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      );
-      for (const ref of file.refs) {
-        const fromSymbolId =
-          ref.fromSymbolIndex != null ? symbolIds[ref.fromSymbolIndex] ?? null : null;
+  private insertRefs(repoRoot: string, fileId: number, refs: RefRecord[], symbolIds: number[]): void {
+    const db = this.db;
+    const insertRef = db.prepare(
+      `INSERT INTO code_refs (repo_root, from_file_id, from_symbol_id, to_name, kind, line)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    );
+    db.transaction(() => {
+      for (const ref of refs) {
+        const fromSymbolId = ref.fromSymbolIndex != null ? symbolIds[ref.fromSymbolIndex] ?? null : null;
         insertRef.run(repoRoot, fileId, fromSymbolId, ref.toName, ref.kind, ref.line);
       }
-      return { fileId, brokenRefIds };
     })();
   }
 
@@ -259,7 +295,7 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
       sql += ` AND cf.path IN (${paths.map(() => "?").join(",")})`;
       params.push(...paths);
     }
-    return (this.db.prepare(`${sql} ORDER BY cr.id`).all(...params) as RefDbRow[]).map(mapRef);
+    return debugUnit("unresolvedRefsInFiles", paths.length, () => (this.db.prepare(`${sql} ORDER BY cr.id`).all(...params) as RefDbRow[]).map(mapRef));
   }
 
   async searchSymbols(repoRoot: string, query: string, limit = 20): Promise<SymbolRow[]> {
@@ -367,7 +403,7 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
   async setRefTargets(pairs: Array<{ refId: number; symbolId: number }>): Promise<void> {
     this.ensure();
     const stmt = this.db.prepare("UPDATE code_refs SET to_symbol_id = ? WHERE id = ?");
-    this.db.transaction(() => { for (const p of pairs) stmt.run(p.symbolId, p.refId); })();
+    debugUnit("setRefTargets", pairs.length, () => this.db.transaction(() => { for (const p of pairs) stmt.run(p.symbolId, p.refId); })());
   }
 
   async unresolvedRefIds(repoRoot: string): Promise<number[]> {
@@ -379,14 +415,16 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
 
   async allSymbols(repoRoot: string): Promise<SymbolRow[]> {
     this.ensure();
-    const rows = this.db
-      .prepare(
-        `SELECT s.*, cf.path AS file FROM code_symbols s
-         JOIN code_files cf ON cf.id = s.file_id
-         WHERE s.repo_root = ? ORDER BY cf.path, s.start_line`
-      )
-      .all(repoRoot) as Array<SymDbRow & { file: string }>;
-    return rows.map(mapSymbol);
+    return debugUnit("allSymbols", 0, () => {
+      const rows = this.db
+        .prepare(
+          `SELECT s.*, cf.path AS file FROM code_symbols s
+           JOIN code_files cf ON cf.id = s.file_id
+           WHERE s.repo_root = ? ORDER BY cf.path, s.start_line`
+        )
+        .all(repoRoot) as Array<SymDbRow & { file: string }>;
+      return rows.map(mapSymbol);
+    });
   }
 
   async stats(repoRoot: string): Promise<CodeGraphStats> {

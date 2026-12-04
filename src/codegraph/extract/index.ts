@@ -8,7 +8,9 @@
  * concrete symbols happens later in resolve.ts.
  */
 
-import { sliceYielder } from "../yield.js";
+import { isMainThread } from "node:worker_threads";
+import { debugUnit, sliceYielder } from "../yield.js";
+import { extractInThread, THREAD_MIN_CHARS } from "./thread-client.js";
 import { createHash } from "node:crypto";
 import type { Tree, Parser } from "web-tree-sitter";
 import { detectLanguage, parserFor, type LanguageId } from "./languages.js";
@@ -255,16 +257,31 @@ async function walkTree(tree: Tree, cb: (node: Node, parents: Array<{ type: stri
   }
 }
 
-/** extract symbols + refs from one source file. */
+/**
+ * Extract symbols + refs from one source file. A large file is one WASM parse
+ * of ~1.5 ms/KB that a yield cannot split, so past THREAD_MIN_CHARS the whole
+ * extraction runs in a long-lived worker thread and only plain data comes back.
+ * The full file is always indexed.
+ */
 export async function extractFile(input: ExtractInput): Promise<Omit<FileRecord, "mtime"> | null> {
+  if (input.content.length >= THREAD_MIN_CHARS && isMainThread) {
+    const out = await extractInThread(input);
+    if (out !== undefined) return out;
+  }
+  return extractFileLocal(input);
+}
+
+/** The extraction itself, on the calling thread (also the worker's entry point). */
+export async function extractFileLocal(input: ExtractInput): Promise<Omit<FileRecord, "mtime"> | null> {
   const lang = detectLanguage(input.path);
   if (lang === "unknown") return null;
   const parser = await parserFor(lang, input.path);
   if (!parser) return null;
-  const tree = parser.parse(input.content);
+  const content = input.content;
+  const tree = debugUnit(`parse ${input.path}`, content.length, () => parser.parse(content));
   if (!tree) return null;
 
-  const source = input.content;
+  const source = content;
   const symbols: SymbolRecord[] = [];
   const refs: RefRecord[] = [];
   // ---- local bindings per symbol -------------------------------------------
