@@ -591,6 +591,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai worker thaw` | Continue one frozen worker |
 | `pai worker usage` | Token totals per provider and model for a set of workers |
 | `pai worker verify` | Check that a worker's changes are already in your checkout |
+| `pai worker view` | Print a worker's transcript as plain items (read model) |
 | `pai worker wait` | Wait for child workers; returns when any finishes or --max elapses |
 | `pai worker wait-file` | Wait for files to appear |
 | `pai worker wait-on` | Wait for a background job to finish |
