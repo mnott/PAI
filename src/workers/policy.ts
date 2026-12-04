@@ -29,7 +29,7 @@ import {
 import { isBenchmarkLabel, isSmokeLabel } from "../daemon/battery-guard.js";
 import { budgetCache } from "./budget.js";
 import { paceNotes } from "./pace.js";
-import { httpModelsCheck, isLocalCandidate, providerHostPort, tierProviderNames } from "./local-provider.js";
+import { httpModelsCheck, isLocalCandidate, isWorkerLocalCandidate, providerHostPort, tierProviderNames } from "./local-provider.js";
 import { providerModelIds } from "../cli/lib/setups.js";
 import { classRoute, entryProvider } from "./route-lists.js";
 import { endpointRegistry, readLiveInstances, type LocalInstance } from "./local-instances.js";
@@ -174,7 +174,7 @@ export async function findLocal(
   const candidates = Object.entries(config.providers)
     .filter(
       ([name, p]) =>
-        (!only || only.includes(name)) && p.engine !== "image" && isLocalProvider(p.baseUrl) && isLocalCandidate(p, name, tiers) && cooldownRemaining(state, name) === 0
+        (!only || only.includes(name)) && p.engine !== "image" && isLocalProvider(p.baseUrl) && isWorkerLocalCandidate(p, name, tiers) && cooldownRemaining(state, name) === 0
     )
     .sort(([a], [b]) => (only ? only.indexOf(a) - only.indexOf(b) : 0));
   if (!candidates.length) return { name: null, why: "no local provider" };

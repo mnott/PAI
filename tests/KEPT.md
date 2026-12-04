@@ -124,3 +124,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/router/cockpit-bridge.test.ts | a | security gate: non-loopback cockpit peers need the token on the VM bridge; default bind stays loopback |
 | src/workers/liveview.test.ts | a | live view read model for PAI#38 |
 | src/router/cockpit-worker-view.test.ts | a | GET /cockpit/worker/<id>/view transport for the live view (PAI#38) |
+| src/workers/local-helper-only.test.ts | a | 2026-12-04: --local routed two implement L2s to the 8k apple-fm helper; guards the helper-only exclusion |
