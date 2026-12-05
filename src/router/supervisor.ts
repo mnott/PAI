@@ -11,6 +11,7 @@ import { connect } from "node:net";
 import { pidAlive } from "../workers/status.js";
 import { routerPort } from "./router.js";
 import { restarterLookup } from "./preflight.js";
+import { SuccessorEnvBroken } from "./restart.js";
 import { LOOPBACK_HOST } from "../utils/loopback.js";
 import { LOCAL_PROBE_TIMEOUT_MS } from "../utils/timeouts.js";
 
@@ -77,7 +78,12 @@ export function startHandover(oldPid: number, timeoutMs = 30000): Promise<number
         return pid;
       }
       const st = readHandoverStatus(oldPid);
-      if (st?.state === "failed") throw new Error(abortedText(st, st.diag ? await restarterLookup(abortedHost(st)) : undefined) ?? `router ${oldPid} kept serving: ${st.reason ?? "successor did not start"} (see ${routerLogFile()})`);
+      if (st?.state === "failed") {
+        const mine = st.diag ? await restarterLookup(abortedHost(st)) : undefined;
+        const text = abortedText(st, mine);
+        if (text && mine === "restarter lookup=ok") throw new SuccessorEnvBroken(text);
+        throw new Error(text ?? `router ${oldPid} kept serving: ${st.reason ?? "successor did not start"} (see ${routerLogFile()})`);
+      }
     }
     throw new Error(`router ${oldPid} did not hand over within ${timeoutMs}ms`);
   })();
