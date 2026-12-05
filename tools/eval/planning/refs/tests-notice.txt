@@ -1,0 +1,5 @@
+Merged work for spec 'tests-notice' (merge commit 37985e37):
+- fix(tests): the test-count notice fires only when the prune plan would drop files
+
+ src/testgov/alarm.ts | 67 +++++++++++++++++++++++++++++++++++++++++++++++++------------------
+ 1 file changed, 49 insertions(+), 18 deletions(-)

@@ -1,0 +1,9 @@
+Merged work for spec 'merge-env-leak' (merge commit c7bf62e6):
+- fix(merge): the gate's test run never inherits merge override flags
+
+ src/workers/merge-env.ts   | 8 ++++++++
+ src/workers/merge-tests.ts | 3 ++-
+ src/workers/smoke-start.ts | 2 ++
+ src/workers/worktree.ts    | 3 ++-
+ test/setup-home-guard.ts   | 6 ++++++
+ 5 files changed, 20 insertions(+), 2 deletions(-)

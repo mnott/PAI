@@ -1,0 +1,7 @@
+Merged work for spec 'eval-not-local' (merge commit 3e60ad67):
+- fix(routing): eval-only providers (role: eval) are never a local worker target
+
+ src/workers/config.ts                 |  8 ++++----
+ src/workers/local-candidate.ts        |  4 ++--
+ src/workers/local-helper-only.test.ts | 10 ++++++++++
+ 3 files changed, 16 insertions(+), 6 deletions(-)

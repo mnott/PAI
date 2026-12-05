@@ -1,0 +1,15 @@
+Merged work for spec 'stall-units' (merge commit 80d9733e):
+- perf(codegraph): split the longest synchronous indexing units so the daemon loop stays responsive
+- perf(codegraph): split the longest synchronous indexing units so the daemon loop stays responsive
+
+ docs/code-graph.md                     |   5 ++++
+ src/codegraph/codegraph.test.ts        |  42 ++++++++++++++++++++++++++++++
+ src/codegraph/extract-thread.ts        |  15 +++++++++++
+ src/codegraph/extract/index.ts         |  25 +++++++++++++++---
+ src/codegraph/extract/thread-client.ts |  76 ++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ src/codegraph/indexer.ts               |   4 +--
+ src/codegraph/resolve.ts               |  17 +++++++++++--
+ src/codegraph/store-sqlite.ts          | 102 ++++++++++++++++++++++++++++++++++++++++++++++++++-----------------------
+ src/codegraph/yield.ts                 |  19 ++++++++++++--
+ tsdown.config.ts                       |   1 +
+ 10 files changed, 264 insertions(+), 42 deletions(-)
