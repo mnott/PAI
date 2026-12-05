@@ -15,6 +15,9 @@ eval-not-local|spec-eval-providers-not-local.md|3e60ad67
 tests-notice|spec-tests-notice-unclearable.md|37985e37
 posttrain-extractor|spec-posttrain-extractor.md|e76e3763'
 mkdir -p "$HERE/specs" "$HERE/refs"
+# bases.json: id -> base commit (first parent of the merge) = the frozen checkout the read-only planning mode explores
+echo "$ROWS" | while IFS='|' read -r id file commit; do printf '%s %s\n' "$id" "$(git rev-parse "$commit^1")"; done \
+  | { printf '{\n'; sep=''; while read -r id sha; do printf '%s "%s": "%s"' "$sep" "$id" "$sha"; sep=$',\n'; done; printf '\n}\n'; } > "$HERE/bases.json"
 san() { sed -E -e 's#/Users/[A-Za-z0-9._-]+/#/home/user/#g' -e 's#/home/[a-z0-9._-]+/#/home/user/#g' \
   -e 's#[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}#<email>#g' -e 's#Capgemini#a client#g' -e 's#Matthias( Nott)?#<operator>#g'; }
 echo "$ROWS" | while IFS='|' read -r id file commit; do
