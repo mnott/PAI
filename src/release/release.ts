@@ -239,12 +239,10 @@ export function planRelease(repo: string, opts: { bump?: string; from?: Step; sk
   const stable = pkg.name ? stableAssetName(pkg.name) : "<name>.tgz";
   const plan = [
     `check: clean tree, branch main`,
-    next === pkg.version
-      ? `bump: ${next} (unchanged: first release at the current version)`
-      : `bump: ${pkg.version} -> ${next} (npm version --no-git-tag-version${sync})`,
+    `bump: ${pkg.version} -> ${next} (npm version --no-git-tag-version${sync})`,
     `build: ${pkg.scripts?.build ? "npm run build" : "(no build script)"}`,
     `test: ${t ? [t.cmd, ...t.args].join(" ") : "(no unit tests)"}`,
-    `commit: git add -A; git commit -m "chore: release ${next}"${next === pkg.version ? " (skipped when nothing changed)" : ""}`,
+    `commit: git add -A; git commit -m "chore: release ${next}"`,
     `tag: v${next}`,
     `push: git push origin main --tags`,
     githubOrigin
@@ -442,7 +440,7 @@ export async function runRelease(opts: ReleaseOptions, deps: ReleaseDeps = {}): 
     // a resume after `tag` releases the tag on HEAD; from build on, the bump is already in package.json
     const tag = resume ? await headTag() : `v${fromIdx > STEPS.indexOf("bump") ? (pkg.version ?? "0.0.0") : bumpVersion(pkg.version ?? "0.0.0", opts.bump ?? "patch")}`;
     const version = tag.slice(1);
-    if (!resume && (await sh("git", ["tag", "--list", tag])).trim()) throw new StepFailed(`tag ${tag} already exists${version === pkg.version ? `; v${version} is the current version and was already released, bump to a new version` : ""}`);
+    if (!resume && (await sh("git", ["tag", "--list", tag])).trim()) throw new StepFailed(`tag ${tag} already exists`);
     state.version = version;
     if (opts.from === "release") throw new StepFailed("release needs the packed files; resume with --from pack");
     if (resume) {
@@ -455,12 +453,9 @@ export async function runRelease(opts: ReleaseOptions, deps: ReleaseDeps = {}): 
       step = "bump";
       state.version = version;
       state.bumped = true;
-      if (version === pkg.version) print(`bump: ${version} (unchanged: first release at the current version)`);
-      else {
-        await sh("npm", ["version", version, "--no-git-tag-version"]);
-        if (existsSync(join(repo, "scripts", "sync-versions.mjs"))) await sh("node", ["scripts/sync-versions.mjs"]);
-        print(`bump: ${pkg.version} -> ${version}`);
-      }
+      await sh("npm", ["version", version, "--no-git-tag-version"]);
+      if (existsSync(join(repo, "scripts", "sync-versions.mjs"))) await sh("node", ["scripts/sync-versions.mjs"]);
+      print(`bump: ${pkg.version} -> ${version}`);
     }
 
     // 3. build — a release of the RUNNING PAI rebuilds dist and restarts the daemons:
@@ -508,12 +503,9 @@ export async function runRelease(opts: ReleaseOptions, deps: ReleaseDeps = {}): 
     if (at("commit")) {
       step = "commit";
       await sh("git", ["add", "-A"]);
-      if ((await run("git", ["diff", "--cached", "--quiet"], { cwd: repo })).code === 0) print(`commit: nothing to commit (tree unchanged)`);
-      else {
-        await sh("git", ["commit", "-m", `chore: release ${version}`]);
-        print(`commit: chore: release ${version}`);
-      }
+      await sh("git", ["commit", "-m", `chore: release ${version}`]);
       state.committed = true;
+      print(`commit: chore: release ${version}`);
     }
 
     // 6. tag
