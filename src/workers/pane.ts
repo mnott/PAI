@@ -374,14 +374,13 @@ function osascript(script: string, args: string[], timeoutMs = osascriptTimeoutM
 }
 
 /** Read-only iTerm listings by script: one osascript per script per TTL, shared by every daemon task and concurrent caller. */
-const LISTING_TTL_MS = 5_000;
 const listingCache = new Map<string, { at: number; value?: { stdout: string; stderr: string }; pending?: Promise<{ stdout: string; stderr: string }> }>();
 
 /** Run a read-only listing script through the shared cache (a failure is never cached). */
 export function osascriptListing(script: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
   const hit = listingCache.get(script);
   if (hit?.pending) return hit.pending;
-  if (hit?.value && Date.now() - hit.at < LISTING_TTL_MS && !args.length) return Promise.resolve(hit.value);
+  if (hit?.value && Date.now() - hit.at < panePolicy().listingMinMs && !args.length) return Promise.resolve(hit.value);
   const entry: NonNullable<typeof hit> = { at: Date.now() };
   listingCache.set(script, entry);
   const p = osascript(script, args).then(
@@ -824,6 +823,36 @@ function run(argv) {
     f.s.close();
     return "closed";
 }`;
+
+// Ends many sessions in one call (one osascript for a whole reaper tick).
+const END_SESSIONS_SCRIPT = `${FIND_SESSION}
+function run(argv) {
+    var app = Application("iTerm2");
+    if (!app.running()) return "";
+    var done = [];
+    argv.forEach(function (id) {
+        try {
+            var f = findSession(app, id);
+            if (f) { f.s.close(); done.push(id); }
+        } catch (e) {}
+    });
+    return done.join(",");
+}`;
+
+/** Close several registered panes with one AppleScript call and drop their entries; returns the ids closed. Only registry sessions are touched. */
+export async function closePanesBatch(logDir: string, wids: string[], run: typeof osascript = osascript): Promise<string[]> {
+  const entries = loadRegistry(logDir).filter((x) => wids.includes(x.worker));
+  if (!entries.length) return [];
+  let closedSessions: string[] = [];
+  try {
+    const out = (await run(END_SESSIONS_SCRIPT, entries.map((e) => e.session))).stdout.trim();
+    closedSessions = out ? out.split(",") : [];
+  } catch {
+    /* iTerm gone: the entries are stale either way */
+  }
+  for (const e of entries) dropEntry(logDir, e, "closePanesBatch", closedSessions.includes(e.session) ? "pane closed" : "pane already gone");
+  return [...new Set(entries.map((e) => e.worker))];
+}
 
 /** The real iTerm / tmux calls, swappable so tests never touch either. */
 export interface PaneOps {

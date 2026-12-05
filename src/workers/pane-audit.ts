@@ -12,9 +12,9 @@
  */
 
 import { execFile } from "node:child_process";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { closePaneForWorker, dropPaneEntry, loadRegistry, openPaneForWorker, osascriptListing, saveEntry, type PaneEntry } from "./pane.js";
+import { closePaneForWorker, closePanesBatch, dropPaneEntry, loadRegistry, openPaneForWorker, osascriptListing, saveEntry, type PaneEntry } from "./pane.js";
 import { readWorkersSection } from "./config.js";
 import { exitFilePath, listRecords, pidAlive, readExit, readRecord, recordPath, type ExitRecord, type LaunchRecord } from "./pane-exec.js";
 import { paneOpenWaiting } from "./pane-open-lock.js";
@@ -24,7 +24,7 @@ import { ledgerPath } from "./paths.js";
 import { appendStopEvent, requestKill } from "./endreason.js";
 import { loadRecentStatusesCached, loadLiveStatusesCached, loadStatus, refreshCachedStatus, isLive, isLiveAsync, isChatPane, ownsPid, ownsPidCached, ownsPidCachedAsync, spawnTimeOf } from "./status.js";
 import { loadPlanStatuses } from "./plan-status.js";
-import { isPaneRunId, loadPaneRunStatuses } from "./pane-run.js";
+import { isPaneRunId, loadPaneRunStatus, loadPaneRunStatuses, paneRunStatusFile } from "./pane-run.js";
 import { isPaiContinuation } from "./run/pane-handles.js";
 import type { Messenger } from "./run-events.js";
 import { panePolicy } from "./pane-policy.js";
@@ -752,6 +752,10 @@ export interface CloseFinishedDeps {
   worker?: (id: string) => { ended: boolean; endedMs: number; owned: boolean } | null;
   kill?: (pid: number, sig: NodeJS.Signals, group: boolean) => void;
   closePane?: (id: string) => Promise<unknown>;
+  /** A pane-run run's end: [ended, endedMs]. */
+  paneRun?: (id: string) => { ended: boolean; endedMs: number } | null;
+  /** Most panes open at once (default panes.maxOpen). */
+  maxOpen?: number;
 }
 
 export interface CloseFinishedResult {
@@ -770,12 +774,18 @@ export async function closeFinishedPanes(logDir: string, d: CloseFinishedDeps = 
   const kill = d.kill ?? killReal;
   const nowMs = now.getTime();
   const seen = new Set<string>();
+  const policy = panePolicy();
+  /** Finished panes still inside their read window, oldest first: the cap closes these early. */
+  const finished: Array<{ id: string; endedMs: number; wrapper?: number }> = [];
+  const toClose: Array<{ id: string; wrapper?: number }> = [];
+  let open = 0;
   for (const e of (d.registry ?? (() => loadRegistry(logDir)))()) {
     if (seen.has(e.worker)) continue;
     seen.add(e.worker);
+    open++;
     const rec = (d.record ?? readRecord)(e.worker);
     let endedMs: number | null = null;
-    let linger = panePolicy().exitLingerSecs;
+    let linger = policy.exitLingerSecs;
     if (rec) {
       if (alive(rec.child)) {
         res.kept.push(e.worker);
@@ -787,27 +797,56 @@ export async function closeFinishedPanes(logDir: string, d: CloseFinishedDeps = 
         continue;
       }
       endedMs = ex.endedMs;
-      linger = panePolicy().exitLingerSecs;
     } else {
       const w = (d.worker ?? ((id: string) => workerEnd(logDir, id)))(e.worker);
-      if (!w || !w.ended || w.owned) {
-        res.kept.push(e.worker);
-        continue;
+      if (w) {
+        if (!w.ended || w.owned) {
+          res.kept.push(e.worker);
+          continue;
+        }
+        endedMs = w.endedMs;
+      } else {
+        // a `pai pane run` run: its follow closes a clean end itself; a failed or lost one stays for the read window
+        const pr = (d.paneRun ?? ((id: string) => paneRunEnd(logDir, id)))(e.worker);
+        if (!pr || !pr.ended) {
+          res.kept.push(e.worker);
+          continue;
+        }
+        endedMs = pr.endedMs;
+        linger = policy.finishedKeepSecs;
       }
-      endedMs = w.endedMs;
-      linger = panePolicy().exitLingerSecs;
     }
     if (!Number.isFinite(endedMs) || nowMs - (endedMs as number) < linger * 1000) {
       res.kept.push(e.worker);
+      finished.push({ id: e.worker, endedMs: endedMs as number, wrapper: rec?.wrapper });
       continue;
     }
-    if (!dryRun) {
-      if (rec?.wrapper && alive(rec.wrapper)) kill(rec.wrapper, "SIGKILL", false);
-      await (d.closePane ?? defaultClose(logDir))(e.worker).catch(() => undefined);
-    }
-    res.closed.push(e.worker);
+    toClose.push({ id: e.worker, wrapper: rec?.wrapper });
   }
+  // over the cap: the oldest finished panes close before their read window is over
+  const cap = d.maxOpen ?? policy.maxOpen;
+  let over = open - toClose.length - cap;
+  for (const f of finished.sort((x, y) => (x.endedMs || 0) - (y.endedMs || 0))) {
+    if (over-- <= 0) break;
+    toClose.push(f);
+    res.kept.splice(res.kept.indexOf(f.id), 1);
+  }
+  if (!dryRun) {
+    for (const c of toClose) if (c.wrapper && alive(c.wrapper)) kill(c.wrapper, "SIGKILL", false);
+    if (d.closePane) for (const c of toClose) await d.closePane(c.id).catch(() => undefined);
+    else await closePanesBatch(logDir, toClose.map((c) => c.id)).catch(() => undefined); // one AppleScript call for the whole tick
+  }
+  res.closed.push(...toClose.map((c) => c.id));
   return res;
+}
+
+function paneRunEnd(logDir: string, id: string): { ended: boolean; endedMs: number } | null {
+  if (!isPaneRunId(id)) return null;
+  const s = loadPaneRunStatus(logDir, id);
+  if (!s) return null;
+  let endedMs = s.startedMs;
+  try { endedMs = statSync(paneRunStatusFile(logDir, id)).mtimeMs; } catch { /* keep the start */ }
+  return { ended: s.state !== "running", endedMs };
 }
 
 function workerEnd(logDir: string, id: string): { ended: boolean; endedMs: number; owned: boolean } | null {

@@ -546,6 +546,13 @@ panes:
   # Pane exec wrapper: seconds the pane stays after its process ended, then
   # closes, whatever the end (a failure stays readable with `pai worker replay <id>`).
   exitLingerSecs: 8
+  # A finished pane (failed/lost run) stays readable this many minutes, then closes.
+  finishedKeepMins: 10
+  # Most PAI panes open at once; past it the oldest finished pane closes first
+  # (panes are always splits of an existing tab, never new windows).
+  maxOpen: 24
+  # iTerm listings (AppleScript) are shared for this many seconds.
+  listingMinSecs: 10
   runPollMs: 250
   runKeepHours: 24
   tailLines: 40

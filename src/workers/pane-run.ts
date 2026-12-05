@@ -240,9 +240,12 @@ export async function followPaneRun(
     if (st && st.state !== "running") {
       endedAt ||= Date.now();
       if (Date.now() - endedAt >= lingerSecs * 1000) {
-        // a clean end closes the pane; a failed or lost run keeps it open showing the failure until the operator
-        // closes it (false: the caller must keep the process, and so the pane, alive)
-        if (st.state !== "done") return false;
+        // a clean end closes the pane; a failed or lost run keeps it readable for finishedKeepSecs, then it closes too
+        // (false: the caller must keep the process, and so the pane, alive)
+        if (st.state !== "done" && Date.now() - endedAt < panePolicy().finishedKeepSecs * 1000) {
+          await new Promise((r) => setTimeout(r, pollMs));
+          continue;
+        }
         await closeOwnPane(env, ops).catch(() => false);
         return true;
       }
