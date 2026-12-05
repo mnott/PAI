@@ -679,6 +679,8 @@ export interface WorkersConfig {
    * fresh conversation instead of --resume (resume-args.ts). Cloud runs are untouched.
    */
   localContextTokens: number;
+  /** Bash results longer than this many characters go to a file under the worker log dir; the model gets a head+tail preview and the path (workers.toolOutputSpillChars; default 4000, 0 = off). */
+  toolOutputSpillChars: number;
   /** Progress-based time budget (workers.timeBudget, time-budget.ts): opening allowance, doubling factor, ceiling in minutes. */
   timeBudget: TimeBudgetConfig;
   /** Minutes a run may queue for a slot before the owner is told (workers.waitAlarmMinutes); default 120. */
@@ -821,6 +823,7 @@ export function defaultWorkersConfig(): WorkersConfig {
     defaultMaxMinutes: num(w.defaultMaxMinutes, 60),
     localHandoffMinutes: num(w.localHandoffMinutes, 0),
     localContextTokens: num(w.localContextTokens, 100000),
+    toolOutputSpillChars: num(w.toolOutputSpillChars, 4000),
     timeBudget: { ...DEFAULT_TIME_BUDGET, ...obj(w.timeBudget) },
     waitAlarmMinutes: num(w.waitAlarmMinutes, 120),
     scanBudgetMs: num(w.scanBudgetMs, 5000),
@@ -1619,6 +1622,13 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     }
     localContextTokens = w.localContextTokens;
   }
+  let toolOutputSpillChars = d.toolOutputSpillChars ?? 4000;
+  if (w.toolOutputSpillChars !== undefined) {
+    if (typeof w.toolOutputSpillChars !== "number" || !Number.isInteger(w.toolOutputSpillChars) || w.toolOutputSpillChars < 0) {
+      bad(".toolOutputSpillChars", "must be a non-negative integer (characters, 0 = off)");
+    }
+    toolOutputSpillChars = w.toolOutputSpillChars;
+  }
   let timeBudget: TimeBudgetConfig = { ...d.timeBudget };
   if (w.timeBudget !== undefined) {
     if (typeof w.timeBudget !== "object" || w.timeBudget === null || Array.isArray(w.timeBudget)) {
@@ -1881,6 +1891,7 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     defaultMaxMinutes,
     localHandoffMinutes,
     localContextTokens,
+    toolOutputSpillChars,
     timeBudget,
     waitAlarmMinutes,
     scanBudgetMs,
@@ -2111,6 +2122,7 @@ export function writeWorkersSection(
         defaultMaxMinutes: workers.defaultMaxMinutes,
         localHandoffMinutes: workers.localHandoffMinutes,
         localContextTokens: workers.localContextTokens,
+        toolOutputSpillChars: workers.toolOutputSpillChars,
         timeBudget: workers.timeBudget,
         waitAlarmMinutes: workers.waitAlarmMinutes,
         scanBudgetMs: workers.scanBudgetMs,

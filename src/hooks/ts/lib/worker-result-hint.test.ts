@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import { bashResultHint, isLocalWorkerProvider, toolResultText, EMPTY_SUCCESS_HINT, SEARCH_MISS_HINT, NO_OUTPUT_SENTINEL } from "./worker-result-hint.js";
+import { buildPreview, spillIfLong, spillThreshold } from "./spill-output.js";
 import type { WorkersConfig } from "../../../workers/config.js";
 
 const cfg = (providers: Record<string, { baseUrl: string }>): WorkersConfig =>
