@@ -43,6 +43,12 @@ export interface PanePolicy {
   lingerSecs: number;
   /** Seconds a pane stays after its process ended, clean or failed (`pai worker replay` shows a failure again). */
   exitLingerSecs: number;
+  /** Seconds a finished pane (failed or lost run, ended worker) stays readable before it closes. */
+  finishedKeepSecs: number;
+  /** Most PAI panes open at once; past it the oldest finished pane closes first. */
+  maxOpen: number;
+  /** Fewest ms between two iTerm listing calls while nothing changes. */
+  listingMinMs: number;
   runPollMs: number;
   runKeepMs: number;
   tailLines: number;
@@ -70,6 +76,9 @@ export function panePolicy(): PanePolicy {
     connectMs: num(s, "connectSecs", 10) * 1000,
     lingerSecs: num(s, "lingerSecs", 5),
     exitLingerSecs: num(s, "exitLingerSecs", 8),
+    finishedKeepSecs: num(s, "finishedKeepMins", 10) * 60,
+    maxOpen: num(s, "maxOpen", 24),
+    listingMinMs: num(s, "listingMinSecs", 10) * 1000,
     runPollMs: num(s, "runPollMs", 250),
     runKeepMs: num(s, "runKeepHours", 24) * 3_600_000,
     tailLines: num(s, "tailLines", 40),
