@@ -19,6 +19,7 @@ import { loadConfig } from "../daemon/config.js";
 import { routerPort } from "../router/router.js";
 import { readWorkersCached, resolveModelCapability, providerKeyPath, resolveProviderKey, type WorkerProvider, ANTHROPIC_NATIVE } from "./config.js";
 import { workersYamlPath } from "./workers-config.js";
+import { workersLogDir } from "./paths.js";
 import { writePinFile } from "./settings-file.js";
 import { loopbackUrl } from "../utils/loopback.js";
 import { isLoopbackHostname } from "../utils/loopback.js";
@@ -220,6 +221,17 @@ export function nativeLaunchEnv(): NodeJS.ProcessEnv {
   return withBunOnPath(withLoginIdentity(env), env.HOME ?? homedir());
 }
 
+/** For the spill-long-output hook: where long Bash output is saved, and from what size (workers.toolOutputSpillChars). */
+function spillEnv(env: NodeJS.ProcessEnv): void {
+  try {
+    const w = readWorkersCached();
+    env.PAI_WORKER_LOG_DIR = workersLogDir(w);
+    env.PAI_TOOL_SPILL_CHARS = String(w.toolOutputSpillChars ?? 4000);
+  } catch {
+    /* the hook falls back to its defaults */
+  }
+}
+
 /**
  * Environment for a run through `provider`. Caller's env minus the Anthropic
  * key. `routerEnabled` routes the run through the local model router instead
@@ -259,6 +271,7 @@ export function buildRunEnv(
     env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
     if (headless) {
       env.PAI_WORKER = "1";
+      spillEnv(env);
       workerShell(env);
       env.PAI_WORKER_PROVIDER = ANTHROPIC_NATIVE;
     } else {
@@ -333,6 +346,7 @@ export function buildRunEnv(
     env.PAI_WORKER = "1";
     // read by the whisper-rules hook: a non-anthropic worker gets no operator rules
     if (providerName) env.PAI_WORKER_PROVIDER = providerName;
+    spillEnv(env);
     // A local model gets the task, not the operator's interactive-session
     // overhead (user+project CLAUDE.md, memory index): it echoed that text
     // instead of working (2026-10-15). The two switches cannot separate user
