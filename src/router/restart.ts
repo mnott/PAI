@@ -25,6 +25,9 @@ export interface RestartResult {
 /** The restart was abandoned on purpose and the old router keeps serving. */
 export class RestartAborted extends Error {}
 
+/** The handover successor could not resolve the upstream, but this (restarting) process can: the old router's inherited environment is broken, not the network. The successor is spawned from here instead. */
+export class SuccessorEnvBroken extends Error {}
+
 export async function restartRouter(d: RestartDeps): Promise<RestartResult> {
   const now = d.now || Date.now;
   const pollMs = d.pollMs || 50;
@@ -38,8 +41,15 @@ export async function restartRouter(d: RestartDeps): Promise<RestartResult> {
 
   // Start the new router first; readyMs counts from here, spawn time included
   const startTime = now();
-  const handed = d.oldPid !== undefined ? d.handover?.(d.oldPid) ?? null : null;
-  const newPid = handed ? await handed : d.spawnNew(d.oldPid);
+  let handed = d.oldPid !== undefined ? d.handover?.(d.oldPid) ?? null : null;
+  let newPid: number | undefined;
+  try {
+    newPid = handed ? await handed : d.spawnNew(d.oldPid);
+  } catch (e) {
+    if (!(e instanceof SuccessorEnvBroken)) throw e;
+    handed = null; // spawn path: the successor inherits this process's working resolver, and still runs its own preflight
+    newPid = d.spawnNew(d.oldPid);
+  }
 
   let oldPid = d.oldPid;
   let signalTime: number | undefined = undefined;
