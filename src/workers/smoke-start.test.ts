@@ -123,7 +123,8 @@ describe("smokeStart", () => {
     expect(r.error).toContain("worker run exited 124");
     expect(r.waitedMs).toBeDefined();
     expect(r.waitedMs! >= 1_900).toBe(true); // the slot wait is attributed to the wait, not the run
-    expect(r.ms).toBeGreaterThanOrEqual(3_000); // the reported run time is the run itself, over the bound
+    // 5 ms tolerance: setTimeout may fire up to ~1 ms early against the integer-ms Date.now() the run time is measured with
+    expect(r.ms).toBeGreaterThanOrEqual(3_000 - 5); // the reported run time is the run itself, over the bound
   }, 30_000);
 
 });
