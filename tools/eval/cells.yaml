@@ -6,49 +6,91 @@
 # An exclude item drops a key from all stats; reason is mandatory.
 
 cells:
-  # deciding series ds-<cand>-r<k>
+  # deciding series ds-<cand>-r<k> (2 lanes; q4 runs at reasoning low)
   - match: 'ds-inksplash-r\d+'
+    candidate: inkling
+    runtime: splash
+    reasoning: default
+    lanes: 2
+    quiet: true
+  - match: 'ds-q4splash-r\d+'
+    candidate: q4
+    runtime: splash
+    reasoning: low
+    lanes: 2
+    quiet: true
+  - match: 'ds-q4omlx-r\d+'
+    candidate: q4
+    runtime: omlx
+    reasoning: low
+    lanes: 2
+    quiet: true
+  - match: 'ds-q4strata-r\d+'
+    candidate: q4
+    runtime: strata
+    reasoning: low
+    lanes: 2
+    quiet: true
+  # overnight full suite fs-* (2 lanes unless stated)
+  - match: 'fs-inksplash-P1'
     candidate: inkling
     runtime: splash
     reasoning: default
     lanes: 1
     quiet: true
-  - match: 'ds-q4splash-r\d+'
-    candidate: q4
+  - match: 'fs-inksplash-P4'
+    candidate: inkling
     runtime: splash
     reasoning: default
-    lanes: 1
+    lanes: 4
     quiet: true
-  - match: 'ds-q4omlx-r\d+'
-    candidate: q4
-    runtime: omlx
+  - match: 'fs-inksplash'
+    candidate: inkling
+    runtime: splash
     reasoning: default
-    lanes: 1
+    lanes: 2
     quiet: true
-  - match: 'ds-q4strata-r\d+'
+  - match: 'fs-q4splash'
+    candidate: q4
+    runtime: splash
+    reasoning: low
+    lanes: 2
+    quiet: true
+  - match: 'fs-q4strata'
     candidate: q4
     runtime: strata
-    reasoning: default
-    lanes: 1
+    reasoning: low
+    lanes: 2
     quiet: true
-  # overnight suite fs-*
-  - match: 'fs-q4splash-(?P<e>low|med|medium|high|off)'
+  - match: 'fs-q4omlx'
+    candidate: q4
+    runtime: omlx
+    reasoning: low
+    lanes: 2
+    quiet: true
+  - match: 'fs-gyrov3'
+    candidate: gyro-s-v3
+    runtime: strata
+    reasoning: none
+    lanes: 2
+    quiet: true
+  - match: 'fs-q4splash-none'
     candidate: q4
     runtime: splash
-    reasoning: '\g<e>'
-    lanes: 1
+    reasoning: none
+    lanes: 2
     quiet: true
-  - match: 'fs-(?P<c>[a-z0-9]+)-P(?P<l>\d+)'
-    candidate: '\g<c>'
-    runtime: '?'
-    reasoning: default
-    lanes: '\g<l>'
+  - match: 'fs-q4splash-medium'
+    candidate: q4
+    runtime: splash
+    reasoning: medium
+    lanes: 2
     quiet: true
-  - match: 'fs-(?P<c>[a-z0-9]+)'
-    candidate: '\g<c>'
-    runtime: '?'
-    reasoning: default
-    lanes: 1
+  - match: 'fs-q4splash-high'
+    candidate: q4
+    runtime: splash
+    reasoning: high
+    lanes: 2
     quiet: true
   # earlier single runs (hard set)
   - key: splash-split
@@ -92,12 +134,12 @@ cells:
 quiet_override:
   - key: ds-q4omlx-r2
     reason: lost ~5 min at the start
-  - key: ds-inksplash-r3
-    reason: frozen tasks
   - key: strata-q4
     reason: frozen 12 min
 
 exclude:
+  - key: ds-inksplash-r3
+    reason: frozen tasks mid-run, 2026-12-04
   - match: 'INVALID-.*'
     reason: marked invalid by the run
   - match: '.*-invalid-.*'
