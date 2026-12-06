@@ -48,6 +48,7 @@ import { buildRunEnv, nativeLaunchEnv, claudeCommand, pinnedSettingsArgs, native
 import { SESSION_PROVIDER_ENV } from "../../workers/session-provider.js";
 import { stripModelVariant } from "../../utils/model-window.js";
 import { printExitDir } from "./exit-dir.js";
+import { backgroundHostFor } from "./bg-session.js";
 import { effectiveSessionConfigForDir } from "../impl/project/session-config.js";
 import type { SessionConfig } from "../impl/project/types.js";
 
@@ -876,6 +877,28 @@ export async function launchInDir(dir: string, name: string, opts: LaunchOpts = 
     extras = sessionLaunchExtras(sessionCfg, baseArgs, false);
   }
 
+  // A session hosted by Claude Code's background daemon cannot be resumed
+  // ("is running in the background"): attach to it in this terminal instead.
+  if (wantResume) {
+    const host = backgroundHostFor(opts.resumableUuid!);
+    if (host) {
+      if (opts.dryRun) {
+        console.log("\n" + chalk.bold("Dry run — session is live in the background, would exec (ATTACH path):") + "\n");
+        console.log(`  argv: claude attach ${host.id}\n`);
+        return;
+      }
+      console.log(chalk.dim(`Session is running in the background (${host.id}): attaching.`));
+      const result = spawnSync("claude", ["attach", host.id], { cwd, stdio: "inherit", env: withEnv(nativeLaunchEnv()) });
+      if (result.error) {
+        console.error(err(`Failed to run claude attach: ${result.error.message}`));
+        process.exitCode = 1;
+        return;
+      }
+      process.exitCode = result.status ?? 0;
+      return;
+    }
+  }
+
   if (opts.dryRun) {
     if (route.engine === "worker") {
       console.log("\n" + chalk.bold("Dry run — would exec (WORKER path):") + "\n");
@@ -971,6 +994,15 @@ export async function launchInDir(dir: string, name: string, opts: LaunchOpts = 
         console.error(err(`Failed to launch claude: ${result.error.message}`));
         process.exitCode = 1;
         return;
+      }
+      if (result.status) {
+        // Reactive guard: the host may have appeared between the check and the resume.
+        const late = backgroundHostFor(opts.resumableUuid!);
+        if (late) {
+          const r2 = spawnSync("claude", ["attach", late.id], { cwd, stdio: "inherit", env: withEnv(nativeLaunchEnv()) });
+          process.exitCode = r2.status ?? 0;
+          return;
+        }
       }
       printExitDir(cwd);
       process.exitCode = result.status ?? 0;

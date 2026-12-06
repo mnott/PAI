@@ -415,3 +415,20 @@ describe("pai session --local plan", () => {
     });
   });
 });
+
+import { parseAgentsJson, findBackgroundHost } from "./bg-session.js";
+
+describe("background session host detection", () => {
+  const json = JSON.stringify([
+    { id: "b206a7a3", sessionId: "b206a7a3-0cff-4da9-b348-9fff22bf97ce", kind: "background", name: "X" },
+    { id: "11111111", sessionId: "11111111-aaaa", kind: "interactive" },
+  ]);
+  it("finds a background host by session id and short-id prefix, ignores interactive", () => {
+    const s = parseAgentsJson(json);
+    expect(s).toHaveLength(1);
+    expect(findBackgroundHost(s, "b206a7a3-0cff-4da9-b348-9fff22bf97ce")?.id).toBe("b206a7a3");
+    expect(findBackgroundHost(s, "b206a7a3-ffff-0000-0000-000000000000")?.id).toBe("b206a7a3");
+    expect(findBackgroundHost(s, "11111111-aaaa")).toBeNull();
+    expect(parseAgentsJson("garbage")).toEqual([]);
+  });
+});
