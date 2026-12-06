@@ -901,6 +901,32 @@ pai worker discard --worktree ~/.cache/pai/some-port --force
 
 See also: `pai worker verify`, `pai worker merge`, `pai worker gc`
 
+### pai worker show-files
+
+List, print or restore the files archived for a finished worker
+
+```
+pai worker show-files ID [PATH] [options]
+```
+
+Reads refs/pai-archive/ID (written by discard, gc and the end-of-run cleanup, which keep uncommitted files and the .pai-scratch deliverables). Without PATH lists the archived files; with PATH prints that file; with --out DIR writes it under DIR.
+
+| Argument | Required | Description |
+|---|---|---|
+| `ID` | yes | Worker id |
+| `PATH` | no | File to print or restore (e.g. .pai-scratch/x.txt) |
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--out DIR` | string | — | Write PATH under DIR instead of printing it |
+
+```sh
+pai worker show-files w-20260101-abc
+pai worker show-files w-20260101-abc .pai-scratch/x.txt --out ./restored
+```
+
+See also: `pai worker discard`, `pai worker gc`
+
 ### pai worker gc
 
 Archive leftover worker worktrees
@@ -2294,6 +2320,7 @@ See also: `pai worker providers`
 | `pai worker verify` | Check that a worker's changes are already in your checkout |
 | `pai worker pending` | Finished workers whose work is not merged yet |
 | `pai worker discard` | Throw away a worker's branch and worktree |
+| `pai worker show-files` | List, print or restore the files archived for a finished worker |
 | `pai worker gc` | Archive leftover worker worktrees |
 | `pai worker keep` | Protect a worktree from gc |
 | `pai worker extend` | Give a worker more time (its progress-based budget) |

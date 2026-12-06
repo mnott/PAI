@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { detectSupervisionEvents } from "./supervision.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
-import { archiveWorktree, copyScratchReports, mergeWorker, worktreePath } from "./worktree.js";
+import { archiveWorktree, copyScratchReports, mergeWorker, showArchivedFiles, worktreePath } from "./worktree.js";
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
@@ -102,6 +102,27 @@ describe("merge keeps a worker's ignored outputs", () => {
     expect(existsSync(join(repo, "node_modules"))).toBe(false);
     expect(res.salvaged.some((l) => l.includes("kept ignored out"))).toBe(true);
     expect(lines.some((l) => l.includes("kept ignored out"))).toBe(true);
+  });
+
+  it("archive keeps gitignored .pai-scratch deliverables retrievable via show-files", () => {
+    const id = "scr1";
+    const { repo, logDir } = setup(id);
+    const dir = worktreePath(logDir, id);
+    saveStatus(logDir, { id, cwd: repo } as WorkerStatus);
+    const exclude = join(git(dir, ["rev-parse", "--git-common-dir"]).replace(/^(?!\/)/, `${dir}/`), "info/exclude");
+    mkdirSync(dirname(exclude), { recursive: true });
+    writeFileSync(exclude, ".pai-scratch/\n", { flag: "a" });
+    mkdirSync(join(dir, ".pai-scratch/kld"), { recursive: true });
+    writeFileSync(join(dir, ".pai-scratch/kld/x.txt"), "deliverable\n");
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    archiveWorktree(logDir, id, dir, `worker/${id}`);
+    err.mockRestore();
+    expect(existsSync(dir)).toBe(false);
+    expect(showArchivedFiles(logDir, id)).toContain(".pai-scratch/kld/x.txt");
+    expect(showArchivedFiles(logDir, id, ".pai-scratch/kld/x.txt")).toBe("deliverable");
+    const out = mkdtempSync(join(tmpdir(), "restore-"));
+    showArchivedFiles(logDir, id, ".pai-scratch/kld/x.txt", out);
+    expect(readFileSync(join(out, ".pai-scratch/kld/x.txt"), "utf8")).toBe("deliverable\n");
   });
 
   it("discard/archive sends a colliding out/ to leftovers", () => {
