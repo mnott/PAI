@@ -164,3 +164,22 @@ describe("gateRestartAfterBuild load note", () => {
     expect(g.line).not.toContain("load5");
   });
 });
+
+describe("checkRestartHealth with a frozen runtime", () => {
+  it("a frozen runtime that was up is skipped; an unfrozen one that dies still fails", async () => {
+    const logs: string[] = [];
+    const d = baseDeps({
+      frozenRuntimes: () => ["inkling-splash"],
+      runtimeUp: async () => false,
+      runtimeAlive: async () => false,
+      log: (l) => logs.push(l),
+    });
+    const ok = await checkRestartHealth(["inkling-splash"], d);
+    expect(ok.ok).toBe(true);
+    expect(logs).toContain("runtime inkling-splash skipped: frozen (pai freeze)");
+    const bad = await checkRestartHealth(["inkling-splash", "other"], d);
+    expect(bad.ok).toBe(false);
+    expect(bad.failures.join(" ")).toContain("runtime other is neither reachable nor busy");
+    expect(bad.failures.join(" ")).not.toContain("inkling-splash");
+  });
+});
