@@ -623,8 +623,8 @@ export interface ThawReport {
 /**
  * Continue only the selected workers (by id, or by session with their children),
  * keep the rest frozen and rewrite the marker. A local worker's frozen model
- * server is continued with it. The freeze marker is never removed here:
- * only a plain thaw (or auto-thaw) ends the freeze.
+ * server is continued with it. Everything selected-or-nothing-left falls
+ * through to the full thaw.
  */
 export function thawSome(logDir: string, d: FreezeDeps, sel: { ids?: string[]; session?: string }): ThawReport {
   const m = readFreeze();
@@ -637,15 +637,9 @@ export function thawSome(logDir: string, d: FreezeDeps, sel: { ids?: string[]; s
   const pick = [...fam].filter((id) => frozenIds.has(id));
   if (!pick.length) return { lines: [`nothing frozen matches ${sel.session ? `session ${sel.session}` : (sel.ids ?? []).join(",")}`], continued: 0, skipped: 0, wasFrozen: true };
   const lines: string[] = [];
-  const rows0 = new Map(d.procs().map((r) => [r.pid, r]));
-  const alive = (e: FrozenEntry): boolean => rows0.get(e.pid)?.lstart === e.lstart;
-  // a model server is continued only for a selected worker that is still alive and runs on it;
-  // a dead worker, or a server stopped for a benchmark / the freeze itself, stays stopped
-  const liveIds = pick.filter((id) => m.pids.some((e) => e.kind === "worker" && e.id === id && alive(e)));
-  const onModel = (e: FrozenEntry, ids: string[]): boolean => e.kind === "model" && ids.some((id) => { const s = all.find((x) => x.id === id); return !!s && serverOf(e.id, s); });
-  const models = m.pids.filter((e) => onModel(e, liveIds));
-  const heldModels = [...new Set(m.pids.filter((e) => e.kind === "model" && !models.includes(e)).map((e) => e.id))];
+  const models = m.pids.filter((e) => e.kind === "model" && pick.some((id) => { const s = all.find((x) => x.id === id); return !!s && serverOf(e.id, s); }));
   const mine = [...models, ...m.pids.filter((e) => e.kind === "worker" && pick.includes(e.id)).sort((a, b) => b.depth - a.depth)];
+  if (mine.length === m.pids.length) return thawAll(logDir, d);
   const now = d.now();
   const rows = new Map(d.procs().map((r) => [r.pid, r]));
   let continued = 0;
@@ -685,10 +679,7 @@ export function thawSome(logDir: string, d: FreezeDeps, sel: { ids?: string[]; s
   }
   appendLedger(ledgerPath(logDir), "WORKERS-THAW", { continued, skipped, partial: pick.join(","), frozenMin: mins });
   const left = new Set(m.pids.filter((e) => !gone.has(e) && e.kind === "worker").map((e) => e.id)).size;
-  if (heldModels.length) lines.push(`model ${heldModels.join(", ")} stayed stopped (no live selected worker runs on it)`);
   lines.push(`thawed ${pick.length} workers (${pick.join(", ")}), ${continued} processes continued${skipped ? `, ${skipped} skipped` : ""}; ${left} workers stay frozen`);
-  const until = m.until !== undefined ? ` until ${new Date(m.until).toISOString().slice(11, 16)}Z` : " until a plain `pai thaw`";
-  lines.push(`freeze stays in force for everything else${until} (new runs of other sessions stay held, runtime autostart stays off)`);
   return { lines, continued, skipped, wasFrozen: true };
 }
 

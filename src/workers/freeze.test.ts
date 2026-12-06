@@ -155,38 +155,6 @@ describe("freeze / thaw", () => {
     expect(frozenSince("L1")).toBeUndefined(); // and supervises the others
   });
 
-  // 2026-12-06: `thaw --session` of a dead worker + its matched model removed the whole marker
-  it("thaw --session keeps the freeze in force: a dead worker's model stays stopped", async () => {
-    const d = deps([{ pid: 300, label: "gyro:8049" }]);
-    d.statuses = () => [st("L1", 100, { provider: "gyro", sessionKey: "S1" })];
-    await freezeAll("/nonexistent-log", "t", 60_000, d, undefined);
-    // only the session's worker and the model remain in the marker; the worker is dead
-    for (const r of ROWS.filter((x) => x.pid >= 100 && x.pid < 300)) dead.add(r.pid);
-    const m = readFreeze()!;
-    writeFileSync(process.env.PAI_FREEZE_FILE!, JSON.stringify({ ...m, scope: undefined, pids: m.pids.filter((e) => e.id === "L1" || e.kind === "model") }));
-    sent = [];
-    const r = thawSome("/nonexistent-log", d, { session: "S1" });
-    expect(isFrozen()).toBe(true);
-    expect(readFreeze()?.pids.some((e) => e.kind === "model")).toBe(true);
-    expect(sent.filter((s) => s.startsWith("SIGCONT"))).toEqual([]);
-    expect(r.lines.join("\n")).toMatch(/model gyro:8049 stayed stopped/);
-    expect(r.lines.join("\n")).toMatch(/freeze stays in force for everything else/);
-  });
-
-  it("thaw --session with a live worker on the model continues it and keeps the marker", async () => {
-    const d = deps([{ pid: 300, label: "gyro:8049" }]);
-    d.statuses = () => [st("L1", 100, { provider: "gyro", sessionKey: "S1" })];
-    await freezeAll("/nonexistent-log", "t", 60_000, d, undefined);
-    const m = readFreeze()!;
-    writeFileSync(process.env.PAI_FREEZE_FILE!, JSON.stringify({ ...m, pids: m.pids.filter((e) => e.id === "L1" || e.kind === "model") }));
-    sent = [];
-    thawSome("/nonexistent-log", d, { session: "S1" });
-    expect(sent).toContain("SIGCONT:300");
-    expect(sent).toContain("SIGCONT:100");
-    expect(readFreeze()).not.toBeNull();
-    expect(isFrozen()).toBe(true);
-  });
-
   it("a global freeze still pauses everything", async () => {
     await freezeAll("/nonexistent-log", "t", 60_000, deps());
     expect(isFrozen()).toBe(true);
@@ -540,9 +508,6 @@ describe("exceptions", () => {
     expect(readFreeze()!.pids.map((e) => e.id)).toEqual(["X", "X"]);
     expect(freezeHold()).toMatch(/frozen/);
     thawSome("/nonexistent-log", deps(), { ids: ["X"] });
-    expect(freezeHold()).toMatch(/frozen/); // a session/ids thaw never ends the freeze
-    expect(readFreeze()!.pids).toEqual([]);
-    thawAll("/nonexistent-log", deps());
     expect(freezeHold()).toBeUndefined();
   });
 
