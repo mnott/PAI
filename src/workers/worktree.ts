@@ -3546,6 +3546,86 @@ export interface ArchiveResult {
   salvaged: string[];
 }
 
+/** Per-file and count caps for scratch files archived with a worktree. */
+const SCRATCH_ARCHIVE_FILE_MAX = 5 * 1024 * 1024;
+const SCRATCH_ARCHIVE_MAX_FILES = 500;
+
+/** Relative paths of regular files under `<dir>/.pai-scratch` worth archiving (no nested clones, dep trees, oversize). */
+export function scratchArchivePaths(dir: string): string[] {
+  const root = join(dir, ".pai-scratch");
+  const found: string[] = [];
+  const walk = (abs: string, rel: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(abs, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (found.length >= SCRATCH_ARCHIVE_MAX_FILES) return;
+      const r = `${rel}/${e.name}`;
+      const a = join(abs, e.name);
+      if (e.isDirectory()) {
+        if (isSkippedDir(e.name) || existsSync(join(a, ".git"))) continue;
+        walk(a, r);
+      } else if (e.isFile()) {
+        try {
+          if (lstatSync(a).size <= SCRATCH_ARCHIVE_FILE_MAX) found.push(r);
+        } catch {
+          // unreadable: skip
+        }
+      }
+    }
+  };
+  walk(root, ".pai-scratch");
+  return found;
+}
+
+/**
+ * Commit the worker's gitignored .pai-scratch files (force-added) on the detached HEAD so the
+ * archive ref keeps them: a no-commit worker hands over its deliverables there, and the tree
+ * removal used to delete them. Returns the archived paths.
+ */
+function archiveScratchFiles(dir: string, label: string): string[] {
+  const paths = scratchArchivePaths(dir);
+  if (!paths.length) return [];
+  git(dir, ["add", "-f", "--", ...paths]);
+  if (!git(dir, ["diff", "--cached", "--name-only"])) return paths; // already in the salvage commit
+  git(dir, ["commit", "-q", "-m", `${label} (scratch files)`]);
+  return paths;
+}
+
+/**
+ * `pai worker show-files <id> [path] [--out dir]`: list the files an archived worker left
+ * (uncommitted, untracked, .pai-scratch) or print/restore one. Lists `git diff` against the
+ * archive's first non-archive ancestor is not needed: it lists every path the archive tip
+ * changed relative to the worker base (status.worktreeBase) or, failing that, its last commit.
+ */
+export function showArchivedFiles(logDir: string, id: string, path?: string, outDir?: string): string {
+  const st = loadStatus(logDir, id);
+  const repoDir = st?.cwd ?? process.cwd();
+  const ref = `refs/pai-archive/${id}`;
+  try {
+    git(repoDir, ["rev-parse", "--verify", "-q", ref]);
+  } catch {
+    throw new Error(`no archive ${ref} in ${repoDir}`);
+  }
+  if (!path) {
+    const base = st?.worktreeBase;
+    const files = base
+      ? git(repoDir, ["diff", "--name-only", base, ref]).split("\n").filter(Boolean)
+      : git(repoDir, ["show", "--pretty=format:", "--name-only", ref]).split("\n").filter(Boolean);
+    return files.length ? files.join("\n") : `archive ${ref} holds no files beyond its base`;
+  }
+  if (!outDir) return git(repoDir, ["show", `${ref}:${path}`]);
+  const dest = join(resolve(outDir), path);
+  mkdirSync(dirname(dest), { recursive: true });
+  const r = spawnSync("git", ["-C", repoDir, "show", `${ref}:${path}`], { maxBuffer: 64 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`cannot read ${path} from ${ref}`);
+  writeFileSync(dest, r.stdout);
+  return `restored ${path} to ${dest}`;
+}
+
 /**
  * The one removal path (gc, discard): check what the worktree carries, archive
  * commits and uncommitted state under refs/pai-archive/<id>, move non-regenerable
@@ -3610,6 +3690,7 @@ export function archiveWorktree(logDir: string, id: string, dir: string, branch:
   } catch {
     hasBranch = false;
   }
+  const scratchKept = archiveScratchFiles(dir, label);
   const tip = git(dir, ["rev-parse", "HEAD"]);
   // never drop a branch whose tip the archive ref would not keep reachable
   if (hasBranch && !isAncestor(repo, `refs/heads/${branch}`, tip)) {
@@ -3624,6 +3705,7 @@ export function archiveWorktree(logDir: string, id: string, dir: string, branch:
   if (knowledge.commits.length || knowledge.dirty.length) {
     notes.push(`archived ${knowledge.commits.length} commit(s), ${knowledge.dirty.length} uncommitted file(s) of worker ${id} in ${target}`);
   }
+  if (scratchKept.length) notes.push(`archived ${scratchKept.length} .pai-scratch file(s) of worker ${id} in ${target}; list/restore: pai worker show-files ${id} [path] [--out <dir>]`);
   for (const m of knowledge.missing) notes.push(`written but missing: ${m} (worker ${id}; see its transcript)`);
   for (const l of notes) console.error(l);
   if (hasBranch && !branchArchived(repo, `refs/heads/${branch}`, [target, `${target}-branch`])) {

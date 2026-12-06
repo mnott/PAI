@@ -60,7 +60,7 @@ import { setMuted } from "../../workers/local-idle.js";
 import { auditPanes, listItermTabs, renderPaneAudit, runningProcs } from "../../workers/pane-audit.js";
 import { loadRegistry } from "../../workers/pane.js";
 import { followPlanLog, planLogTail, planRunEnded } from "../../workers/plan-status.js";
-import { callerMergeTarget, discardWorker, discardWorktree,followSupersedeChain, leftoverWorktrees, mergeWorker, RelatedTestsFailedError, verifyWorker, WorkerRunningError } from "../../workers/worktree.js";
+import { callerMergeTarget, discardWorker, showArchivedFiles, discardWorktree,followSupersedeChain, leftoverWorktrees, mergeWorker, RelatedTestsFailedError, verifyWorker, WorkerRunningError } from "../../workers/worktree.js";
 import { MergeRevertedError } from "../../workers/merge-reverted.js";
 import { formatPending, pendingGate, pendingResults } from "../../workers/pending.js";
 import { clearNotes, formatAnchor, readNotes, reviewAdd, sendReviewNotes } from "../../workers/review-notes.js";
@@ -1454,6 +1454,23 @@ const discardCommand: CommandDef = {
     }),
 };
 
+const showFilesCommand: CommandDef = {
+  name: "show-files",
+  summary: "List, print or restore the files archived for a finished worker",
+  description: "Reads refs/pai-archive/ID (written by discard, gc and the end-of-run cleanup, which keep uncommitted files and the .pai-scratch deliverables). Without PATH lists the archived files; with PATH prints that file; with --out DIR writes it under DIR.",
+  args: [
+    { name: "ID", required: true, summary: "Worker id" },
+    { name: "PATH", required: false, summary: "File to print or restore (e.g. .pai-scratch/x.txt)" },
+  ],
+  options: [{ name: "out", type: "string", value: "DIR", summary: "Write PATH under DIR instead of printing it" }],
+  examples: ["pai worker show-files w-20260101-abc", "pai worker show-files w-20260101-abc .pai-scratch/x.txt --out ./restored"],
+  seeAlso: ["pai worker discard", "pai worker gc"],
+  run: (ctx) =>
+    guard("pai worker show-files", () => {
+      out(showArchivedFiles(logDir(), ctx.args.ID as string, (ctx.args.PATH as string | undefined) || undefined, str(ctx.opts.out) || undefined));
+    }),
+};
+
 const gcCommand: CommandDef = {
   name: "gc",
   summary: "Archive leftover worker worktrees",
@@ -1917,6 +1934,7 @@ export const workerCommand: CommandDef = {
     verifyCommand,
     pendingCommand,
     discardCommand,
+    showFilesCommand,
     gcCommand,
     keepCommand,
     extendCommand,
