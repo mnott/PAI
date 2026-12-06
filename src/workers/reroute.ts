@@ -18,6 +18,7 @@
 
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { cpus, loadavg } from "node:os";
 import { join } from "node:path";
 import { loadScaledBoundMs } from "../hooks/ts/lib/read-stdin.js";
@@ -29,7 +30,8 @@ import { appendLedger } from "./ledger.js";
 import { withCallerPath } from "./caller-env.js";
 import { ledgerPath } from "./paths.js";
 import type { RunOptions } from "./run/types.js";
-import { loadStatus, loadStatuses, saveStatus, type WorkerStatus } from "./status.js";
+import { loadStatus, loadStatuses, nowStamp, saveStatus, type WorkerStatus } from "./status.js";
+import { git, salvageUncommitted, uncommittedPaths } from "./worktree.js";
 import { readLocalOnly } from "./local-only-state.js";
 import { readSchedFile, type SchedSnapshot } from "../router/scheduler.js";
 import { markHandover } from "./run/follow-reroute.js";
@@ -115,8 +117,11 @@ function overdueReason(s: WorkerStatus, nowMs: number, p: ReroutePolicy, sched: 
 
 /**
  * Convergence rule (local runs, write jobs): a run that is armed (convergeStartMin active minutes, or convergeBudgetFraction
- * of its max-minutes budget, whichever comes first) and made no commit and no green test/tsc run for convergeQuietMin
- * active minutes keeps editing without converging: it moves to the cloud. Cloud runs and read-only/findings jobs are exempt.
+ * of its max-minutes budget, whichever comes first) and showed no progress for convergeQuietMin active minutes moves to
+ * the cloud. Progress is any of: a commit or green test/tsc run (convergedAt), a check that executed even red (checkRunAt),
+ * a successful edit/write (progressAt), or a worktree diff that changed (diffChangedAt, measured by the supervision tick).
+ * A run whose uncommitted tree was salvage-committed by the tick (salvagedAt) gets convergeGraceMin more minutes first.
+ * Cloud runs and read-only/findings jobs are exempt.
  */
 function convergenceReason(s: WorkerStatus, nowMs: number, p: ReroutePolicy, pause: { paused?: boolean; pausedAt?: number; pausedMs?: number }): string | null {
   if (s.route?.local !== true || s.readOnly || s.deliverable === "findings") return null;
@@ -125,12 +130,85 @@ function convergenceReason(s: WorkerStatus, nowMs: number, p: ReroutePolicy, pau
   const startMin = p.convergeStartMin ?? DEFAULT_ESCALATE.convergeStartMin;
   const fraction = p.convergeBudgetFraction ?? DEFAULT_ESCALATE.convergeBudgetFraction;
   const quietMin = p.convergeQuietMin ?? DEFAULT_ESCALATE.convergeQuietMin;
+  const graceMin = p.convergeGraceMin ?? DEFAULT_ESCALATE.convergeGraceMin;
   const armAt = s.maxMinutes && s.maxMinutes > 0 ? Math.min(startMin, s.maxMinutes * fraction) : startMin;
   const ran = activeMsOf(s.id, startMs, nowMs, pause) / 60_000;
   if (ran < armAt) return null;
-  const lastMs = Math.max(startMs, stampMs(s.convergedAt) ?? 0);
+  const signals = { commit: s.convergedAt, check: s.checkRunAt, edit: s.progressAt, diff: s.diffChangedAt };
+  const lastMs = Math.max(startMs, ...Object.values(signals).map((v) => stampMs(v) ?? 0));
   const quiet = activeMsOf(s.id, lastMs, nowMs, pause) / 60_000;
-  return quiet >= quietMin ? `${NO_CONVERGENCE} ${Math.floor(quiet)}m without commit or green check` : null;
+  if (quiet < quietMin) return null;
+  const salvMs = stampMs(s.salvagedAt);
+  if (salvMs !== null && salvMs >= lastMs && activeMsOf(s.id, salvMs, nowMs, pause) / 60_000 < graceMin) return null; // grace after the salvage commit
+  const ago = (v: string | undefined): string => {
+    const t = stampMs(v);
+    return t === null ? "never" : `${Math.floor(activeMsOf(s.id, t, nowMs, pause) / 60_000)}m ago`;
+  };
+  return `${NO_CONVERGENCE} ${Math.floor(quiet)}m without commit or green check (last commit/green ${ago(signals.commit)}, check run ${ago(signals.check)}, edit ${ago(signals.edit)}, diff change ${ago(signals.diff)}${salvMs !== null ? `, tree salvaged ${ago(s.salvagedAt)}` : ""})`;
+}
+
+/** Worktree state the supervision tick compares between ticks: a signature of HEAD + uncommitted content, and whether anything is uncommitted. */
+export interface TreeProbe {
+  sig: string;
+  dirty: boolean;
+}
+
+export function probeTreeDefault(dir: string): TreeProbe | null {
+  try {
+    const head = git(dir, ["rev-parse", "HEAD"], 10_000).trim();
+    const paths = uncommittedPaths(dir, 10_000);
+    const diff = git(dir, ["diff", "HEAD"], 10_000);
+    const sig = createHash("sha1").update(head).update("\0").update(paths.join("\n")).update("\0").update(diff).digest("hex");
+    return { sig, dirty: paths.length > 0 };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Supervision pre-pass for a running local write job: record whether its worktree changed since the last tick (diffChangedAt)
+ * and, once the run is quiet past convergeQuietMin with an uncommitted diff, salvage-commit that tree on its branch (salvagedAt)
+ * so the grace period starts and a continuation finds the work committed. Returns the status to judge (the stored one, refreshed).
+ */
+export function refreshConvergenceSignals(
+  s: WorkerStatus,
+  d: Pick<RerouteDeps, "logDir" | "probeTree" | "salvage">,
+  nowMs: number,
+  p: ReroutePolicy
+): WorkerStatus {
+  if (s.state !== "running" || s.route?.local !== true || s.readOnly || s.deliverable === "findings" || !s.worktreeDir) return s;
+  const probe = (d.probeTree ?? probeTreeDefault)(s.worktreeDir);
+  if (!probe) return s;
+  const st = loadStatus(d.logDir, s.id) ?? s;
+  let changed = false;
+  if (st.diffSig !== probe.sig) {
+    // the first look only records the baseline: the clock already starts at the run's start
+    if (st.diffSig !== undefined) st.diffChangedAt = nowStamp(new Date(nowMs));
+    st.diffSig = probe.sig;
+    changed = true;
+  }
+  const pause = { paused: st.paused, pausedAt: st.pausedAt, pausedMs: st.pausedMs };
+  const startMs = stampMs(st.started);
+  if (probe.dirty && startMs !== null) {
+    const quietMin = p.convergeQuietMin ?? DEFAULT_ESCALATE.convergeQuietMin;
+    const lastMs = Math.max(startMs, ...[st.convergedAt, st.checkRunAt, st.progressAt, st.diffChangedAt].map((v) => stampMs(v) ?? 0));
+    const quiet = activeMsOf(st.id, lastMs, nowMs, pause) / 60_000;
+    const salv = stampMs(st.salvagedAt);
+    if (quiet >= quietMin && (salv === null || salv < lastMs)) {
+      try {
+        (d.salvage ?? ((dir, label) => salvageUncommitted(dir, label)))(s.worktreeDir, st.label || st.id);
+        st.salvagedAt = nowStamp(new Date(nowMs));
+        const after = (d.probeTree ?? probeTreeDefault)(s.worktreeDir);
+        if (after) st.diffSig = after.sig; // the salvage commit itself is not progress
+        changed = true;
+        appendLedger(ledgerPath(d.logDir), "WORKER-ESCALATE-SALVAGED", { id: st.id, graceMin: p.convergeGraceMin ?? DEFAULT_ESCALATE.convergeGraceMin });
+      } catch {
+        /* a refused salvage leaves the tree as it is; the reroute proceeds on the old rule */
+      }
+    }
+  }
+  if (changed) saveStatus(d.logDir, st, new Date(nowMs), true);
+  return st;
 }
 
 /** The escalation reason's prefix for a run that edits without converging; the counters in the ledger key on it. */
@@ -237,6 +315,10 @@ export interface RerouteDeps {
   announceMs?: number;
   /** A running job keeps running until its continuation holds a slot on the target (move to a slot-limited provider); finishDeferredMoves stops it then. A queued job is not deferred. */
   deferKill?: boolean;
+  /** Worktree probe for the convergence rule (default: git in the worker's tree). */
+  probeTree?: (dir: string) => TreeProbe | null;
+  /** Commit a quiet local worker's uncommitted tree on its branch (default: salvageUncommitted). */
+  salvage?: (dir: string, label: string) => unknown;
   /** Who asked, for the ledger and the kill reason. */
   by?: string;
   /** Why (escalation reason); absent for an operator's command. */
@@ -719,7 +801,7 @@ export async function escalateOverdue(
     await yieldToLoop(); // one worker per slice: an IPC request waits for one item, not the pass
     // the local-only window blocks automatic cloud moves: an overdue job stays where it is until the window ends (rerouteWorker would refuse it anyway — this keeps its marker clean and the retry honest)
     if (readLocalOnly(nowMs)) continue;
-    const reason = escalationReason(s, nowMs, policy, sched);
+    const reason = escalationReason(s.state === "running" && s.route?.local === true ? refreshConvergenceSignals(s, d, nowMs, policy) : s, nowMs, policy, sched);
     if (!reason) {
       // a stall the session switch holds back stays visible in ps / the cockpit
       const held = s.state === "running" ? escalationHeldNote(s, nowMs, policy, sched) : null;

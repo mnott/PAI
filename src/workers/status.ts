@@ -217,6 +217,13 @@ export interface WorkerStatus {
   lowPower?: boolean;
   /** nowStamp() of the last commit or green test/tsc run (convergence rule, reroute.ts); absent = none yet. */
   convergedAt?: string;
+  /** nowStamp() of the last test/tsc/vitest run that executed, green or not (convergence rule: a run that checks its work is not stuck). */
+  checkRunAt?: string;
+  /** Worktree signature (HEAD + porcelain status + diff hash) as of the last supervision look, and when it last changed (convergence rule, reroute.ts). */
+  diffSig?: string;
+  diffChangedAt?: string;
+  /** The uncommitted tree was salvage-committed on the worker's branch at this stamp; the grace period before a no-convergence reroute runs from it. */
+  salvagedAt?: string;
   /** `turns` at the moment of that progress; escalation counts turns since (reroute.ts stallCalls), not minutes. */
   turnsAtProgress?: number;
   /** Cumulative ms this worker's requests waited in the router's local scheduler queue, as of progressAt (reroute.ts: that wait is not stall time). */

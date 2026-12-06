@@ -597,6 +597,8 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
           // progress clock: a "change" job counts edits/commits; a "findings" job counts any write it makes
           const progressed = !!use && (status.deliverable === "findings" ? isFindingsProgressTool(use.name, use.input) : isProgressTool(use.name, use.input));
           if (use && !failed && use.name === "Bash" && isConvergenceCommand(bashCommand(use.input))) status.convergedAt = nowStamp();
+          // a check that executed (even red) is work in progress, not a stall: the convergence clock reads it
+          if (use && use.name === "Bash" && isConvergenceCommand(bashCommand(use.input))) status.checkRunAt = nowStamp();
           if (use && !failed && (progressed || readOnly || brainstorm)) {
             status.progressAt = nowStamp();
             status.turnsAtProgress = status.turns;

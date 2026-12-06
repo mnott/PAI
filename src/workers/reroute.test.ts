@@ -189,25 +189,66 @@ describe("convergence rule (local runs)", () => {
   const stamp = (ms: number): string => nowStamp(new Date(ms));
   const MIN = 60_000;
   const run = (o: Partial<WorkerStatus>): WorkerStatus =>
-    job({ state: "running", route: { policy: "auto", reason: "x", local: true }, started: stamp(NOW - 40 * MIN), maxMinutes: 120, turns: 30, turnsAtProgress: 29, progressAt: stamp(NOW - MIN), ...o } as never);
+    job({ state: "running", route: { policy: "auto", reason: "x", local: true }, started: stamp(NOW - 40 * MIN), maxMinutes: 120, turns: 30, turnsAtProgress: 29, ...o } as never);
   it("edits without commit past the threshold: escalated with the reason", () => {
-    expect(escalationReason(run({}), NOW, pol(0))).toBe("no convergence: 40m without commit or green check");
+    expect(escalationReason(run({}), NOW, pol(0))).toMatch(/^no convergence: 40m without commit or green check \(/);
   });
   it("a recent commit or green check: not escalated", () => {
     expect(escalationReason(run({ convergedAt: stamp(NOW - 5 * MIN) }), NOW, pol(0))).toBeNull();
   });
   it("an old convergence does not shield a quiet run", () => {
-    expect(escalationReason(run({ convergedAt: stamp(NOW - 20 * MIN) }), NOW, pol(0))).toBe("no convergence: 20m without commit or green check");
+    expect(escalationReason(run({ convergedAt: stamp(NOW - 20 * MIN) }), NOW, pol(0))).toMatch(/^no convergence: 20m without commit or green check \(/);
   });
   it("not armed before 25 min or half the budget", () => {
     expect(escalationReason(run({ started: stamp(NOW - 20 * MIN) }), NOW, pol(0))).toBeNull();
-    expect(escalationReason(run({ started: stamp(NOW - 20 * MIN), maxMinutes: 30 }), NOW, pol(0))).toBe("no convergence: 20m without commit or green check"); // 50% of 30 = 15
+    expect(escalationReason(run({ started: stamp(NOW - 20 * MIN), maxMinutes: 30 }), NOW, pol(0))).toMatch(/^no convergence: 20m without commit or green check \(/); // 50% of 30 = 15
   });
   it("cloud runs are unaffected", () => {
     expect(escalationReason(run({ route: { policy: "auto", reason: "x", local: false } }), NOW, pol(0))).toBeNull();
   });
   it("thresholds are config keys", () => {
     expect(escalationReason(run({}), NOW, { ...pol(0), convergeQuietMin: 60 })).toBeNull();
+  });
+  it("progress signals reset the clock: edit, red check, diff change", () => {
+    expect(escalationReason(run({ progressAt: stamp(NOW - 5 * MIN) }), NOW, pol(0))).toBeNull();
+    expect(escalationReason(run({ checkRunAt: stamp(NOW - 5 * MIN) }), NOW, pol(0))).toBeNull();
+    expect(escalationReason(run({ diffChangedAt: stamp(NOW - 5 * MIN) }), NOW, pol(0))).toBeNull();
+  });
+  it("no signal for the window: escalated, reason names the measured signals", () => {
+    const r = escalationReason(run({ progressAt: stamp(NOW - 20 * MIN), checkRunAt: stamp(NOW - 18 * MIN), diffChangedAt: stamp(NOW - 16 * MIN) }), NOW, pol(0));
+    expect(r).toBe("no convergence: 16m without commit or green check (last commit/green never, check run 18m ago, edit 20m ago, diff change 16m ago)");
+  });
+  it("replay 20261206-114227-11186: edits 11:43, bun test 11:45 and 11:59; judged at 12:08:39", () => {
+    const at = (hms: string): number => Date.parse(`2026-12-06T${hms}`);
+    const w = run({ started: "2026-12-06 11:42:27", maxMinutes: 120, progressAt: "2026-12-06 11:43:15", convergedAt: "2026-12-06 11:48:17", checkRunAt: "2026-12-06 11:59:26" });
+    expect(escalationReason(w, at("12:08:39"), pol(0))).toBeNull(); // old rule: 20m since 11:48 -> escalated
+    expect(escalationReason(w, at("12:15:30"), pol(0))).toMatch(/^no convergence: 16m/); // still escalates when it stays quiet
+  });
+  it("replay 20261206-114228-11781: probe file appeared in the tree 11:59; judged at 12:08:46", () => {
+    const at = (hms: string): number => Date.parse(`2026-12-06T${hms}`);
+    const w = run({ started: "2026-12-06 11:42:28", maxMinutes: 120, diffChangedAt: "2026-12-06 11:59:30" });
+    expect(escalationReason(w, at("12:08:46"), pol(0))).toBeNull();
+    expect(escalationReason(run({ started: "2026-12-06 11:42:28", maxMinutes: 120 }), at("12:08:46"), pol(0))).toMatch(/^no convergence: 26m/); // fixture without any signal still escalates
+  });
+  it("a salvaged tree gets the grace period before the reroute", () => {
+    const w = run({ salvagedAt: stamp(NOW - 2 * MIN) });
+    expect(escalationReason(w, NOW, pol(0))).toBeNull();
+    expect(escalationReason(run({ salvagedAt: stamp(NOW - 4 * MIN) }), NOW, pol(0))).toContain("tree salvaged 4m ago");
+  });
+  it("the tick salvage-commits a quiet dirty tree once, measures diff changes, and the reroute waits out the grace", async () => {
+    saveStatus(dir, run({ id: "w2", worktreeDir: "/wt", promptFile: join(dir, "spec.txt"), model: "m-x", provider: "fakeA" } as never));
+    writeFileSync(join(dir, "spec.txt"), "task");
+    const salvaged: string[] = [];
+    let sig = "a";
+    const deps = { logDir: dir, probeTree: () => ({ sig, dirty: salvaged.length === 0 }), salvage: (d: string) => void salvaged.push(d), resolve: async () => ({ provider: "fakeB", description: "d" }), kill: async () => [], spawn: () => undefined };
+    expect(await escalateOverdue([loadStatus(dir, "w2")!], deps, NOW)).toHaveLength(0); // first look: baseline, salvage commit, grace starts
+    expect(salvaged).toEqual(["/wt"]);
+    expect(loadStatus(dir, "w2")!.salvagedAt).toBeTruthy();
+    expect(await escalateOverdue([loadStatus(dir, "w2")!], deps, NOW + MIN)).toHaveLength(0); // inside the 3 min grace
+    expect(salvaged).toHaveLength(1);
+    const out = await escalateOverdue([loadStatus(dir, "w2")!], deps, NOW + 4 * MIN); // grace over, no diff change
+    expect(out).toHaveLength(1);
+    expect(out[0].reason).toContain("tree salvaged");
   });
   it("the escalation counts per model in the ledger", async () => {
     saveStatus(dir, run({ id: "w1", promptFile: join(dir, "spec.txt"), model: "m-x", provider: "fakeA" } as never));
