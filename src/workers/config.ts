@@ -2521,7 +2521,7 @@ function escalateEnvOverride(name: string, fallback: number): number {
  * machine is not stalled); `lowPower` resolves synchronously from the cached reading —
  * off until the first pmset sample lands.
  */
-export type EscalatePolicy = Pick<EscalateConfig, "queuedMaxMin" | "stallCalls" | "stallFailedCalls"> & Partial<Pick<EscalateConfig, "convergeStartMin" | "convergeBudgetFraction" | "convergeQuietMin">>;
+export type EscalatePolicy = Pick<EscalateConfig, "queuedMaxMin" | "stallCalls" | "stallFailedCalls"> & Partial<Pick<EscalateConfig, "convergeStartMin" | "convergeBudgetFraction" | "convergeQuietMin" | "convergeGraceMin">>;
 
 export function escalationPolicy(
   lowPower: () => boolean = cachedLowPowerActive,
@@ -2529,10 +2529,10 @@ export function escalationPolicy(
 ): EscalatePolicy {
   let base: EscalatePolicy;
   try {
-    const { queuedMaxMin, stallCalls, stallFailedCalls, convergeStartMin, convergeBudgetFraction, convergeQuietMin } = readWorkersSection().workers.escalate;
-    base = { queuedMaxMin, stallCalls, stallFailedCalls, convergeStartMin, convergeBudgetFraction, convergeQuietMin };
+    const { queuedMaxMin, stallCalls, stallFailedCalls, convergeStartMin, convergeBudgetFraction, convergeQuietMin, convergeGraceMin } = readWorkersSection().workers.escalate;
+    base = { queuedMaxMin, stallCalls, stallFailedCalls, convergeStartMin, convergeBudgetFraction, convergeQuietMin, convergeGraceMin };
   } catch {
-    base = { queuedMaxMin: DEFAULT_ESCALATE.queuedMaxMin, stallCalls: DEFAULT_ESCALATE.stallCalls, stallFailedCalls: DEFAULT_ESCALATE.stallFailedCalls, convergeStartMin: DEFAULT_ESCALATE.convergeStartMin, convergeBudgetFraction: DEFAULT_ESCALATE.convergeBudgetFraction, convergeQuietMin: DEFAULT_ESCALATE.convergeQuietMin };
+    base = { queuedMaxMin: DEFAULT_ESCALATE.queuedMaxMin, stallCalls: DEFAULT_ESCALATE.stallCalls, stallFailedCalls: DEFAULT_ESCALATE.stallFailedCalls, convergeStartMin: DEFAULT_ESCALATE.convergeStartMin, convergeBudgetFraction: DEFAULT_ESCALATE.convergeBudgetFraction, convergeQuietMin: DEFAULT_ESCALATE.convergeQuietMin, convergeGraceMin: DEFAULT_ESCALATE.convergeGraceMin };
   }
   base = {
     ...base,
