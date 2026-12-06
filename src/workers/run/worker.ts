@@ -41,6 +41,7 @@ import { taskForProvider } from "../local-contract.js";
 import { resolveLimit } from "../deadline.js";
 import { initialBudgetMinutes } from "../time-budget.js";
 import { stripBrowserArgs } from "../browser-tools.js";
+import { stripServerToolArgs } from "../server-tools.js";
 import { type RunOptions, type ExecuteArgs } from "./types.js";
 import {
   resolveReportFormat,
@@ -324,7 +325,14 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   if (profileModel === "default" && !opts.modelFlag) target.modelAlias = "default";
 
   const noBrowser = opts.browser === undefined ? config.noBrowserByDefault : !opts.browser;
-  const parsed = parseRunnerArgs(noBrowser ? stripBrowserArgs(opts.claudeArgs) : opts.claudeArgs);
+  let claudeArgs = noBrowser ? stripBrowserArgs(opts.claudeArgs) : opts.claudeArgs;
+  // server-side tools (WebSearch) only run on Anthropic's API: a non-native route rejects the request with a 400
+  if (!target.provider.native && target.provider.engine !== "image") {
+    const s = stripServerToolArgs(claudeArgs);
+    claudeArgs = s.args;
+    if (s.removed && !opts.quiet) process.stderr.write(`pai worker: WebSearch removed: ${target.providerName} supports only custom function tools (use WebFetch)\n`);
+  }
+  const parsed = parseRunnerArgs(claudeArgs);
   // The config default is a headless-run guard; an interactive launch is the operator's own session and is
   // limited only by an explicit --max-minutes / --deadline.
   const limit = resolveLimit(opts, parsed.headless ? config.defaultMaxMinutes : 0);
