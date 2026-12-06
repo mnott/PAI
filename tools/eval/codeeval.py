@@ -46,10 +46,30 @@ def extract(text):
     return text if ("def " in text or "class " in text) else ""
 
 
+def hoist_future(code):
+    """Split code into (leading `from __future__` block, rest): __future__ imports must come first in the file,
+    so they go in front of STUB. Only skips shebang/encoding lines, blank lines, comments and a docstring."""
+    try:
+        import ast
+        body = ast.parse(code).body
+    except SyntaxError:
+        return "", code
+    i = 1 if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) and isinstance(body[0].value.value, str) else 0
+    end = i
+    while end < len(body) and isinstance(body[end], ast.ImportFrom) and body[end].module == "__future__":
+        end += 1
+    if end == i:
+        return "", code
+    lines = code.splitlines(keepends=True)
+    pre = "".join(lines[body[i].lineno - 1:body[end - 1].end_lineno])
+    return pre, "".join(lines[:body[i].lineno - 1] + lines[body[end - 1].end_lineno:])
+
+
 def run_tests(code, tests, timeout=10):
+    pre, code = hoist_future(code)
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "t.py")
-        open(p, "w").write(STUB + code + "\n\n" + tests + "\n")
+        open(p, "w").write(pre + STUB + code + "\n\n" + tests + "\n")
         cmd = [sys.executable, "-I", p]
         if shutil.which("sandbox-exec"):
             cmd = ["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"] + cmd
@@ -60,7 +80,25 @@ def run_tests(code, tests, timeout=10):
         return r.returncode == 0, (r.stderr or "").strip().splitlines()[-1:] and r.stderr.strip().splitlines()[-1] or ""
 
 
+def selfcheck():
+    if os.environ.get("CODEEVAL_NO_SANDBOX_EXEC"):  # inside a sandbox sandbox-exec cannot nest: the socket stub alone is checked
+        global shutil
+        shutil = type("S", (), {"which": staticmethod(lambda n: None)})
+    t = "assert f(2) == 4\n"
+    ok, e = run_tests("from __future__ import annotations\ndef f(x: int) -> int:\n    return x * 2\n", t)
+    assert ok, e
+    ok, e = run_tests('"""doc"""\n# c\nfrom __future__ import annotations\nfrom __future__ import division\ndef f(x): return x * 2\n', t)
+    assert ok, e
+    ok, e = run_tests("import socket\ndef f(x):\n    socket.socket()\n    return x * 2\n", t)
+    assert not ok and "network disabled" in e, (ok, e)
+    ok, e = run_tests("from __future__ import annotations\nimport socket\ndef f(x):\n    socket.socket()\n    return x * 2\n", t)
+    assert not ok and "network disabled" in e, (ok, e)
+    print("selfcheck ok")
+
+
 def main():
+    if "--selfcheck" in sys.argv:
+        return selfcheck()
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8035/v1")
     ap.add_argument("--model", default="qwen3.8-flash-next-gyro-m")
