@@ -17,6 +17,8 @@ import { resolveLocalProvider } from "../../workers/local-provider.js";
 import { workersLogDir } from "../../workers/paths.js";
 import { CliError, OPT, type CommandDef } from "../define.js";
 import { colorEnabled, makeStyle, renderTable, suggest, type Style } from "../help.js";
+import { backgroundHostFor } from "../lib/bg-session.js";
+import { spawnSync } from "node:child_process";
 import { buildHarness, dryRunText, execHarness, type Harness } from "../lib/harness.js";
 import { providerHealth, readBudget, type Health } from "../lib/health.js";
 import { probeResume } from "../lib/launch.js";
@@ -238,6 +240,18 @@ export async function startSession(a: StartArgs): Promise<number> {
   assertAvailable(setup.workers, available, retry);
 
   if (resume) {
+    // Hosted by Claude Code's background daemon: claude refuses --resume, so attach.
+    const host = backgroundHostFor(resume.uuid);
+    if (host) {
+      out(`"${name}" is live in the background (${host.id}): attaching.`);
+      if (dryRun) {
+        out(`claude attach ${host.id}`);
+        return 0;
+      }
+      const r = spawnSync("claude", ["attach", host.id], { cwd, stdio: "inherit" });
+      if (r.error) throw new CliError(`claude attach failed: ${r.error.message}`, `claude attach ${host.id}`);
+      return r.status ?? 0;
+    }
     const probe = probeResume(resume.uuid, cwd);
     if (!probe.ok) {
       throw new CliError(
