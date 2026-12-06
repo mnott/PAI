@@ -64,6 +64,9 @@ export const setupCommand: CommandDef = {
       }
       try {
         applySetupFlags(c.opts);
+        if (!setupOptions.yes && !process.stdin.isTTY) {
+          throw new Error("needs a terminal for its questions; use --yes (every question has a flag, see `pai setup --questions`)");
+        }
         await runSetup();
       } catch (e) {
         console.error(chalk.red(`pai setup: ${e instanceof Error ? e.message : String(e)}`));

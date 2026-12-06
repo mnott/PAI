@@ -724,6 +724,16 @@ export function engineIdleFor(snap: SchedSnapshot | null, now: number, ms: numbe
 
 /** Resolves once fewer than `cap` other runs hold a slot on the provider and this run heads the queue; null when it never had to wait. */
 export async function capacityGate(o: CapacityOpts): Promise<CapacityResult | null> {
+  // a live handle until admitted or cancelled: a drained event loop would end the run as an unsettled top-level await
+  const hold = setInterval(() => undefined, 30_000);
+  try {
+    return await capacityGateInner(o);
+  } finally {
+    clearInterval(hold);
+  }
+}
+
+async function capacityGateInner(o: CapacityOpts): Promise<CapacityResult | null> {
   const cfg = capacityOf(o.config);
   const holdReason = () => (o.holdExempt ? undefined : o.holdOf?.());
   let held = holdReason();

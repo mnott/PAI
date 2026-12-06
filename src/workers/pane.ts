@@ -2042,6 +2042,8 @@ export interface PaneSeam {
   verify?: typeof verifyPane;
   hostSelected?: (hostUid: string) => Promise<boolean>;
   daemon?: () => boolean;
+  /** iTerm session of PAI's default worker window for a daemon-hosted caller (default: the operator's frontmost iTerm session). */
+  defaultHost?: () => Promise<string>;
   /** Is the process listing (ps) denied to this process (Seatbelt sandbox)? Default: probe `ps` for EPERM. */
   listingDenied?: () => boolean | Promise<boolean>;
 }
@@ -2092,8 +2094,18 @@ export async function openVerifiedPane(
     term = env.ITERM_SESSION_ID ?? "";
     trustedEnv = true;
   }
+  const daemon = !envUid && !hostUid ? (seam.daemon ?? (() => underBackgroundDaemon()))() : false;
+  if (daemon) {
+    // a daemon-hosted caller has no iTerm host of its own: its pane opens in the default worker window (the
+    // operator's frontmost iTerm session, where L0-started workers show) instead of failing the start
+    const dflt = itermUuid(await (seam.defaultHost ?? frontmostItermSession)().catch(() => ""));
+    if (dflt) {
+      hostUid = dflt;
+      term = dflt;
+      process.stderr.write(`[pai worker] pane: caller runs under Claude's background daemon; opening in the default worker window (iTerm session ${dflt})\n`);
+    }
+  }
   if (!envUid && !hostUid) {
-    const daemon = (seam.daemon ?? (() => underBackgroundDaemon()))();
     const cid = env.CLAUDE_CODE_SESSION_ID ?? "";
     // an iTerm listing that failed (osascript timeout under load) is not "no terminal": say what failed
     const failed = lastHostFailure.match(/session listing failed: [^;]*/)?.[0];
