@@ -17,7 +17,7 @@ import { buildQueueTable, stateBadge, type TableInput, type TableRow } from "./q
 import { setWorkerPriority } from "./engine-control.js";
 import { escalationLine } from "./reroute.js";
 import { paneExecDir } from "./pane-exec.js";
-import { isLive, loadStatusesCached, ownsPidCached, type WorkerStatus } from "./status.js";
+import { isLive, loadLiveStatusesCached, ownsPidCached, type WorkerStatus } from "./status.js";
 import { isLocalProvider, readWorkersSection, type WorkersConfig } from "./config.js";
 import { ownerSessionName } from "./scope.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -211,7 +211,7 @@ export function paneStateWord(
   }
   const caps: Record<string, number | undefined> = {};
   for (const name of Object.keys(cfg.providers)) caps[name] = providerCap(cfg, name);
-  const statuses = loadStatusesCached(logDir, now);
+  const statuses = loadLiveStatusesCached(logDir, now);
   const local = (p: string): boolean => {
     const prov = cfg.providers[p];
     return !!prov && isLocalProvider(prov.baseUrl);
@@ -231,6 +231,9 @@ export function paneStateWord(
   const row = buildQueueTable(input).find((r) => r.id === id);
   return row ? stateBadge(row) : null;
 }
+
+/** How long the pane's state word is reused before the queue table is scanned again. */
+const STATE_WORD_MS = 5000;
 
 /** Visible-width truncation (ANSI sequences count 0); a cut line ends in "…". */
 function fit(text: string, max: number): string {
@@ -272,13 +275,20 @@ export function startPaneBar(d: PaneBarDeps): PaneBar {
   let status: WorkerStatus | null = null;
   // the cockpit's word for this job, re-read every tick from the ONE queue table
   // (status files + queue tickets) — the pane never derives a state on its own
+  let wordCache: { at: number; word: string | null } | null = null;
   const stateWordOf = (logDir: string, id: string): string | null => {
     try {
       if (d.queueRowsOf) {
         const row = d.queueRowsOf(logDir, id, now()).find((r) => r.id === id);
         return row ? stateBadge(row) : null;
       }
-      return paneStateWord(logDir, id, now());
+      // the word comes from a scan of the whole worker log dir (thousands of status files): the 1 s status tick
+      // re-derives it at most every STATE_WORD_MS, not every tick (the scan cost ~40% of a core per pane)
+      const t = now();
+      if (wordCache && t >= wordCache.at && t - wordCache.at < STATE_WORD_MS) return wordCache.word;
+      const word = paneStateWord(logDir, id, t);
+      wordCache = { at: t, word };
+      return word;
     } catch {
       return null; // the row shows without a word this tick rather than failing the bar
     }
