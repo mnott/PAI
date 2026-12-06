@@ -186,6 +186,20 @@ describe("merge gate traps", () => {
     await expect(mergeWorker(logDir, "first", { verifyTests: false, rebuild: false, cliRoot: null, verify: "exit 1" })).rejects.toThrow(/verify failed/);    return git(repo, ["rev-parse", "HEAD"]);
   }
 
+  it("a merged branch whose merge the gate reverted afterwards is re-applied, not reported already merged", async () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "first", { file: "first.txt" });
+    await mergeWorker(logDir, "first", { verifyTests: false, rebuild: false, cliRoot: null });
+    expect(existsSync(join(repo, "first.txt"))).toBe(true);
+    git(repo, ["revert", "-m", "1", "--no-edit", "HEAD"]); // what the smoke-fail gate does after the merge is marked merged
+    expect(existsSync(join(repo, "first.txt"))).toBe(false);
+    const out = await mergeWorker(logDir, "first", { verifyTests: false, rebuild: false, cliRoot: null });
+    expect(out).not.toContain("already merged");
+    expect(existsSync(join(repo, "first.txt"))).toBe(true);
+    // and once re-applied, a further merge is "already merged" again
+    expect(await mergeWorker(logDir, "first", { verifyTests: false, rebuild: false, cliRoot: null })).toContain("already merged");
+  });
+
   it("a branch forked after the revert merges normally, with no reapply", async () => {
     const { repo, logDir } = fixture();
     await revertedFirst(repo, logDir);

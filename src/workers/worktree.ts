@@ -2093,7 +2093,8 @@ async function mergeWorkerInner(
   const verify = opts.verify ?? (live ? configuredMergeVerify() : undefined);
   const st = mustHaveBranch(logDir, id);
   // a live worker is refused above; --force merges and leaves its worktree alone
-  if (st.merged && !live) return `worker ${id}: branch ${st.branch} already merged`;
+  // merged, unless a failed smoke/build gate reverted that merge on the target: then it is re-applied below
+  if (st.merged && !live && !(st.branch && restoreRevertedMergeBranch(st.cwd, id, st.branch))) return `worker ${id}: branch ${st.branch} already merged`;
   // a merge from inside a worker lands on the caller's own branch, never on main
   const callerId = callerWorkerId(process.env);
   const target = opts.targetToplevel !== undefined ? opts.targetToplevel : mergeTargetForCaller(logDir, id, st, process.env);
@@ -2660,6 +2661,28 @@ export function assertStaticScans(cwd: string, from: string, to: string): void {
 }
 
 /** The merge of `branch` in HEAD's history and the revert commit the gate made of it, when both exist; else null. */
+/**
+ * A merged worker whose merge a failed gate reverted afterwards (a smoke-start failure marks the worker merged
+ * and deletes its branch first): recreate the branch at the reverted merge's second parent so the normal reapply
+ * path can bring the change back. True when a reapply is due, false (nothing touched) otherwise.
+ */
+function restoreRevertedMergeBranch(cwd: string, id: string, branch: string): boolean {
+  try {
+    if (spawnSync("git", ["-C", cwd, "rev-parse", "--verify", "-q", `refs/heads/${branch}`]).status === 0) return findRevertedMerge(cwd, branch) !== null;
+    const subjects = git(cwd, ["log", "--first-parent", "--format=%H%x00%s", "HEAD"]).split("\n");
+    const hit = subjects.map((l) => l.split("\0")).find(([, subj]) => subj?.startsWith(`merge worker ${id} (`));
+    if (!hit) return false;
+    const parents = git(cwd, ["rev-list", "--parents", "-n", "1", hit[0]]).split(" ");
+    if (parents.length < 3) return false;
+    git(cwd, ["branch", branch, parents[2]]);
+    if (findRevertedMerge(cwd, branch)) return true;
+    git(cwd, ["branch", "-D", branch]);
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function findRevertedMerge(cwd: string, branch: string): { merge: string; revert: string } | null {
   try {
     const tip = git(cwd, ["rev-parse", branch]);
