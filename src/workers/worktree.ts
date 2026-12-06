@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 import { removeScratch } from "./scratch.js";
 import { ensureNoSpotlightIndex } from "./no-index.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, renameSync, cpSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, renameSync, cpSync, chmodSync, symlinkSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { tmpdir, platform } from "node:os";
 import { isLive, loadStatus, loadStatuses, ownsPid, refreshCachedStatus, saveStatus, statusPids, UNLABELED, type WorkerStatus } from "./status.js";
@@ -3618,12 +3618,29 @@ export function showArchivedFiles(logDir: string, id: string, path?: string, out
     return files.length ? files.join("\n") : `archive ${ref} holds no files beyond its base`;
   }
   if (!outDir) return git(repoDir, ["show", `${ref}:${path}`]);
-  const dest = join(resolve(outDir), path);
-  mkdirSync(dirname(dest), { recursive: true });
-  const r = spawnSync("git", ["-C", repoDir, "show", `${ref}:${path}`], { maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) throw new Error(`cannot read ${path} from ${ref}`);
-  writeFileSync(dest, r.stdout);
-  return `restored ${path} to ${dest}`;
+  const clean = path.replace(/\/+$/, "");
+  const dest = join(resolve(outDir), clean);
+  // ls-tree -r expands a directory into its blobs (a file path lists itself) with the archived mode.
+  const ls = spawnSync("git", ["-C", repoDir, "ls-tree", "-r", "-z", ref, "--", clean], { maxBuffer: 64 * 1024 * 1024 });
+  if (ls.status !== 0 || !ls.stdout.length) throw new Error(`cannot read ${path} from ${ref}`);
+  let n = 0;
+  for (const rec of ls.stdout.toString("utf8").split("\0").filter(Boolean)) {
+    const m = /^(\d+) (\w+) ([0-9a-f]+)\t(.*)$/s.exec(rec);
+    if (!m || m[2] !== "blob") continue; // submodule commits have no content
+    const [, mode, , sha, file] = m;
+    const target = join(resolve(outDir), file);
+    const blob = spawnSync("git", ["-C", repoDir, "cat-file", "blob", sha], { maxBuffer: 256 * 1024 * 1024 });
+    if (blob.status !== 0) throw new Error(`cannot read ${file} from ${ref}`);
+    mkdirSync(dirname(target), { recursive: true });
+    rmSync(target, { force: true });
+    if (mode === "120000") symlinkSync(blob.stdout.toString("utf8"), target);
+    else {
+      writeFileSync(target, blob.stdout);
+      chmodSync(target, mode === "100755" ? 0o755 : 0o644);
+    }
+    n++;
+  }
+  return `restored ${path} (${n} file${n === 1 ? "" : "s"}) to ${dest}`;
 }
 
 /**
