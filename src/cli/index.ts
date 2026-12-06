@@ -27,6 +27,16 @@ if (process.argv[2] !== "worker" && process.argv[2] !== "bench") {
   process.on("SIGTERM", () => quit(143));
 }
 
+// Node exits with 13 when the event loop drains while the top-level await below is pending: say so plainly (with the worker id) instead of its warning.
+let settled = false;
+process.on("exit", (c) => {
+  if (settled || c !== 13) return;
+  const argv = process.argv.slice(2);
+  const wid = process.env.PAI_WORKER_ID || (argv[0] === "worker" ? argv.find((a) => /^\d{8}-\d{6}-\d+$/.test(a)) : undefined);
+  process.stderr.write(`pai: the command ended with work still pending${wid ? ` (worker ${wid})` : ""}: nothing was left to wait on (no terminal for a prompt, or a wait lost its handle). Check \`pai worker ps\`; re-run it.\n`);
+  process.exitCode = 1;
+});
+
 let code = 1;
 try {
   code = await runCli(GROUPS, process.argv.slice(2), defaultIo(), rootCommand);
@@ -34,5 +44,6 @@ try {
   process.stderr.write(`pai: unexpected failure: ${e instanceof Error ? e.message : String(e)}\nNext: re-run with PAI_DEBUG=1 for details.\n`);
   if (process.env.PAI_DEBUG && e instanceof Error) process.stderr.write((e.stack ?? "") + "\n");
 }
+settled = true;
 await drainStdio();
 quit(code);

@@ -232,6 +232,30 @@ describe("openVerifiedPane refusal from a daemon-hosted conversation", () => {
   });
 });
 
+describe("openVerifiedPane for a daemon-hosted caller", () => {
+  it("opens the pane in the default worker window instead of refusing", async () => {
+    const { openVerifiedPane } = await import("./pane.js");
+    const uid = "AAAAAAAA-0000-4000-8000-000000000001";
+    const opened: string[] = [];
+    const out = await openVerifiedPane("/l", {} as never, "w1", "", { CLAUDE_CODE_SESSION_ID: "b206a7a3-0cff-4da9-b348-9fff22bf97ce" } as NodeJS.ProcessEnv, {} as never, {
+      listingDenied: () => false,
+      daemon: () => true,
+      defaultHost: async () => uid,
+      hostSelected: async () => false,
+      split: (async (_l: string, _c: unknown, _w: string, term: string) => {
+        opened.push(term);
+        return { message: "pane opened", session: "S1" };
+      }) as never,
+    });
+    expect(opened).toEqual([uid]);
+    expect(out).toContain("S1");
+  });
+  it("still refuses when there is no default window", async () => {
+    const { openVerifiedPane } = await import("./pane.js");
+    await expect(openVerifiedPane("/l", {} as never, "w1", "", { CLAUDE_CODE_SESSION_ID: "b206a7a3-0" } as NodeJS.ProcessEnv, {} as never, { listingDenied: () => false, daemon: () => true, defaultHost: async () => "" })).rejects.toThrow(/background daemon/);
+  });
+});
+
 describe("an iTerm listing failure is not reported as no terminal", () => {
   it("names the failed listing in the refusal", async () => {
     const { openVerifiedPane } = await import("./pane.js");
