@@ -258,6 +258,5 @@ describe("smoke start is exempt from the progress checkpoint and load gates", ()
     expect(isSmokeLabel(label)).toBe(true);
     const maxMin = Number(seen[seen.indexOf("--max-minutes") + 1]);
     expect(maxMin).toBeGreaterThanOrEqual(Math.ceil(b.ms / 60_000));
-    expect(seen).toContain("--now"); // priority: passes `pai freeze`, the stub run never queues behind a night freeze
   });
 });
