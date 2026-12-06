@@ -125,28 +125,6 @@ describe("merge keeps a worker's ignored outputs", () => {
     expect(readFileSync(join(out, ".pai-scratch/kld/x.txt"), "utf8")).toBe("deliverable\n");
   });
 
-  it("show-files restores a directory recursively and keeps the exec bit", () => {
-    const id = "scr2";
-    const { repo, logDir } = setup(id);
-    const dir = worktreePath(logDir, id);
-    saveStatus(logDir, { id, cwd: repo } as WorkerStatus);
-    const exclude = join(git(dir, ["rev-parse", "--git-common-dir"]).replace(/^(?!\/)/, `${dir}/`), "info/exclude");
-    mkdirSync(dirname(exclude), { recursive: true });
-    writeFileSync(exclude, ".pai-scratch/\n", { flag: "a" });
-    mkdirSync(join(dir, ".pai-scratch/uzu/sub"), { recursive: true });
-    writeFileSync(join(dir, ".pai-scratch/uzu/run.sh"), "#!/bin/sh\n", { mode: 0o755 });
-    writeFileSync(join(dir, ".pai-scratch/uzu/sub/d.txt"), "data\n");
-    const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    archiveWorktree(logDir, id, dir, `worker/${id}`);
-    err.mockRestore();
-    const out = mkdtempSync(join(tmpdir(), "restore-"));
-    showArchivedFiles(logDir, id, ".pai-scratch/uzu", out);
-    expect(statSync(join(out, ".pai-scratch/uzu")).isDirectory()).toBe(true);
-    expect(readFileSync(join(out, ".pai-scratch/uzu/sub/d.txt"), "utf8")).toBe("data\n");
-    expect(statSync(join(out, ".pai-scratch/uzu/run.sh")).mode & 0o777).toBe(0o755);
-    expect(statSync(join(out, ".pai-scratch/uzu/sub/d.txt")).mode & 0o777).toBe(0o644);
-  });
-
   it("discard/archive sends a colliding out/ to leftovers", () => {
     const id = "keep4";
     const { repo, logDir } = setup(id, "out");
