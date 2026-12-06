@@ -437,6 +437,22 @@ describe("rerouteWorker", () => {
   // the old id travels as PAI_RERUN_OF (and, for a starter that cannot take custom env, as PAI_RERUN_OF_FILE)
   // so the new run is marked a PAI continuation (rerunFromEnv), anchors its pane to the old run's terminal and
   // announces its id at once; an unlaunched restart would be stopped by the pane audit.
+  it("defaultSpawn: an origin with now=true starts the continuation with --now, one without does not", async () => {
+    const run = async (now: boolean): Promise<string[]> => {
+      saveStatus(dir, queued({ promptFile: join(dir, "spec.txt"), state: "running", now }));
+      let args: string[] = [];
+      const fakeStart = ((bin: string, a: string[], o: { cwd: string; env: NodeJS.ProcessEnv; outPath: string }) => {
+        args = a;
+        writeFileSync(o.env[RERUN_ID_FILE_ENV]!, "w2");
+        return 4242;
+      }) as typeof import("./reroute.js").spawnSession;
+      await defaultSpawn(dir, fakeStart)({ id: "w1", why: "rerouted", provider: "fakeB", specFile: join(dir, "spec.txt") });
+      return args;
+    };
+    expect(await run(false)).not.toContain("--now");
+    expect(await run(true)).toContain("--now");
+  });
+
   it("defaultSpawn carries the continuation env so the restart launches through the pane launcher", async () => {
     saveStatus(dir, queued({ promptFile: join(dir, "spec.txt"), state: "running", term: "HOST-TERM" }));
     const seen: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];
