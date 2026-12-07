@@ -24,7 +24,8 @@ export interface WaitResult {
   /** The run whose end this result reports: the last continuation when the wait followed a lineage, else `id`. */
   finalId: string;
   label: string;
-  state: WorkerStatus["state"];
+  /** The final run's state; "rerouted" while the asked run was handed over and its continuation is still running (a timed-out wait). */
+  state: WorkerStatus["state"] | "rerouted";
   rc: number | null;
   secs: number | null;
   /** The continuation ids this wait followed to the final run (a rerouted/escalated worker's `fallThroughTo` chain, links of links); absent when nothing was followed. */
@@ -106,6 +107,16 @@ const handedOver = (st: WorkerStatus): boolean =>
 /** How long a hand-over's unannounced continuation is awaited before the origin's own end stands. */
 const LINK_GRACE_MS = 1_500;
 
+/**
+ * How long a stopped origin carrying the `rerouted` marker but no `fallThroughTo` yet is awaited: a running origin is
+ * stopped FIRST and its continuation announces its id afterwards (reroute.ts), so the gap must read as "handed over,
+ * continuation pending", never as the origin's own end (2026-12-07: a killed rc 143 with the old finalId read as failure).
+ */
+const ANNOUNCE_GRACE_MS = 120_000;
+
+/** A terminal origin that was handed over (marker set) whose continuation has not announced itself yet. */
+const awaitingContinuation = (st: WorkerStatus): boolean => !!st.rerouted && !st.continuedBy && !st.fallThroughTo;
+
 function toWaitResult(logDir: string, askedId: string, st: WorkerStatus, pending: boolean): WaitResult {
   // a rerouted/escalated worker's "killed" is the hand-over, not an end: follow its fallThroughTo chain (the
   // continuation's own links too) and report the final run. The JSON keeps the asked id + `followed` so callers
@@ -118,7 +129,7 @@ function toWaitResult(logDir: string, askedId: string, st: WorkerStatus, pending
     id: askedId,
     finalId: cur.id,
     label: cur.label,
-    state: cur.state,
+    state: pending && (followed.length > 0 || awaitingContinuation(cur)) ? "rerouted" : cur.state,
     rc: cur.rc,
     secs: cur.secs,
     ...(followed.length ? { followed } : {}),
@@ -151,10 +162,11 @@ export async function waitWorkers(
   const settled = (id: string, st: WorkerStatus): boolean => {
     const { cur } = followChain(logDir, st);
     if (!TERMINAL.includes(cur.state)) return false;
-    if (!handedOver(cur)) return true;
+    const awaiting = awaitingContinuation(cur);
+    if (!handedOver(cur) && !awaiting) return true;
     const since = danglingSince.get(id) ?? activeNow();
     danglingSince.set(id, since);
-    return activeNow() - since >= LINK_GRACE_MS;
+    return activeNow() - since >= (awaiting ? ANNOUNCE_GRACE_MS : LINK_GRACE_MS);
   };
   // the pre-sleep check: already-finished workers return without waiting
   for (const id of ids) {
