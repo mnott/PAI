@@ -416,7 +416,9 @@ export function setMuted(logDir: string, session: string, muted: boolean): strin
 
 /** The `ps` / cockpit line: "local model: GPU 63% busy · gyro-m 2/4 running, 2 free"; "" with no reading. */
 export function localIdleLine(f: LocalIdleFile | null, now = Date.now()): string {
-  if (!f || now - Date.parse(f.at) > 120_000) return "";
+  if (!f) return "";
+  // a sample older than 2 min is not current (daemon down): show no stale percentage, no stale slots
+  if (now - Date.parse(f.at) > 120_000) return "GPU –";
   // the minute average of the ~5 s instants, not one instant: the AGX read jumps between 0 and ~97 within seconds
   const gpu = f.gpuAvgPct == null ? (f.gpuPct === null ? "GPU –" : `GPU ${Math.round(f.gpuPct)}%`) : `GPU ${Math.round(f.gpuAvgPct)}%`;
   // same accounting as the slot gate: busy = slot holders; paused and waiting are counted apart, and "N waiting" counts not-started jobs only (what the table's waiting rows show); started jobs that hold a ticket to get a slot back appear in their own part. busy + lent = the running rows of the queue table
@@ -427,6 +429,8 @@ export function localIdleLine(f: LocalIdleFile | null, now = Date.now()): string
 export interface LocalIdleDeps {
   sample?: () => Promise<LocalSample>;
   now?: () => number;
+  /** Frozen machine: persist the sample (GPU, SoC temperature) but evaluate nothing, nudge nobody, keep the idle state. */
+  frozen?: boolean;
 }
 
 const daemonState = { current: { idleSince: null, lastNudge: {} } as LocalIdleState };
@@ -437,7 +441,7 @@ export async function localIdleTick(logDir: string, workers: WorkersConfig, msg:
   if (!cfg.enabled) return [];
   const now = (deps.now ?? Date.now)();
   const sample = await (deps.sample ?? (() => takeSample(logDir, workers, now)))();
-  const { state: next, nudges } = evaluate(state.current, sample, cfg, new Set(readMuted(logDir)));
+  const { state: next, nudges } = deps.frozen ? { state: state.current, nudges: [] as Nudge[] } : evaluate(state.current, sample, cfg, new Set(readMuted(logDir)));
   state.current = next;
   const win = gpuStats(sample.at, 60_000);
   const st = socTempState(); // the 30 s pai-sensors sampler's last value + reason, read without spawning anything
