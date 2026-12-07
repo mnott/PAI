@@ -5,6 +5,7 @@
  * exit codes are the ones hooks, prompts, skills and shims already call.
  */
 
+import { ensureOwnPane } from "../self-pane.js";
 import { DEFAULT_MERGE_WINDOW_SEC, announceLeader, closeQueue, joinRepoQueue, mergeNotice, mergedBrief, waitLeaderId } from "../../workers/orchestrate-merge.js";
 import { isDeliverable, DELIVERABLES, type Deliverable } from "../../workers/deliverable.js";
 import { effectiveMode } from "../../workers/mode.js";
@@ -1354,6 +1355,8 @@ const mergeCommand: CommandDef = {
   seeAlso: ["pai worker verify", "pai worker pending", "pai worker discard"],
   run: (ctx) =>
     guard("pai worker pending", async () => {
+      const paneCode = ensureOwnPane(`merge ${String(ctx.args.ID)}`, process.argv.slice(2));
+      if (paneCode !== null) return paneCode;
       let verify = str(ctx.opts.verify);
       if (verify === undefined) {
         const configured = readMergeVerify();

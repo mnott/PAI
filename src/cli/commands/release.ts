@@ -3,6 +3,7 @@
  */
 
 import { resolve } from "node:path";
+import { ensureOwnPane } from "../self-pane.js";
 import { CliError, OPT, type CommandDef } from "../define.js";
 import { parseStep, runRelease } from "../../release/release.js";
 import { formatCompanion, formatUpdate, updateCompanion, updatePackage, UpdateFailed } from "../../release/update.js";
@@ -25,6 +26,10 @@ export const releaseCmd: CommandDef = {
   examples: ["pai release --dry-run", "pai release --from mirror", "pai release --from pack", "pai release --bump minor", "pai release --repo ~/code/app --bump 2.0.0"],
   seeAlso: ["pai update", "pai build mirror-sync"],
   run: async (ctx) => {
+    if (!ctx.dryRun) {
+      const code = ensureOwnPane("pai release", process.argv.slice(2));
+      if (code !== null) return code;
+    }
     let from, skip;
     try {
       from = typeof ctx.opts.from === "string" ? parseStep(ctx.opts.from, "from") : undefined;

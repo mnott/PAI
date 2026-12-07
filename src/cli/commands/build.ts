@@ -20,6 +20,7 @@ import { formatMirror, syncMirrors, MirrorSyncFailed } from "../../builds/mirror
 import { fmtSeenLocal } from "../../utils/fmt-age.js";
 import { inVisiblePane } from "../../workers/pane.js";
 import { runCommandInPane } from "./pane.js";
+import { ensureOwnPane } from "../self-pane.js";
 import { CliError, type CommandDef, type RunContext } from "../define.js";
 import { foreignConfigsOnLiveDb } from "../../storage/foreign-config-guard.js";
 
@@ -112,7 +113,12 @@ const runCmd: CommandDef = {
   passthrough: true,
   examples: ["pai build run -- xcodebuild -scheme App build", "pai build run --kind test -- xcodebuild -scheme App test", "pai build run --full --label release -- tools/build.sh"],
   seeAlso: ["pai build queue", "pai build lock"],
-  run: gate,
+  run: (ctx) => {
+    // started from an interactive session (not a worker, not already in a pane or a build): own pane
+    if (ctx.opts.pane === true || process.env.PAI_BUILD_TICKET || !ctx.rest.length) return gate(ctx);
+    const code = ensureOwnPane(typeof ctx.opts.label === "string" ? ctx.opts.label : `build ${ctx.rest.slice(0, 2).join(" ")}`, process.argv.slice(2));
+    return code === null ? gate(ctx) : code;
+  },
 };
 
 const lockCmd: CommandDef = {
