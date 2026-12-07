@@ -105,7 +105,6 @@ describe("background pane gate: worker verbs run in the background, everything e
     expect(r.stdout).toBe(cmd);
   });
 });
-});
 
 describe("queued child kill", () => {
   const states: Record<string, string> = { q1: "queued", r1: "running" };
