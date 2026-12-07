@@ -369,7 +369,7 @@ export interface PaiDaemonConfig {
   /** Worker settings; `merge` drives conflict auto-resolution in `pai worker merge`. */
   workers?: {
     /** Runaway-load watchdog (src/daemon/load-watch.ts). */
-    loadWatch?: { enabled?: boolean; maxLoadPerCore?: number; minutes?: number; thawMinutes?: number; intervalSecs?: number };
+    loadWatch?: { enabled?: boolean; mode?: "log" | "enforce"; maxLoadPerCore?: number; minutes?: number; thawMinutes?: number; intervalSecs?: number };
     /** Low-priority keeper (src/daemon/low-priority-keeper.ts): exact process names kept at background CPU priority. */
     lowPriority?: { enabled?: boolean; processes?: string[]; intervalSecs?: number };
     merge?: {

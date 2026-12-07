@@ -23,7 +23,7 @@ import { admitResumedWaiters, abortStuckPreemptions, endExpiredWindowNow, resume
 import { auditTick, closeFinishedPanes } from "../../workers/pane-audit.js";
 import { timedTask } from "../slow-task.js";
 import { localIdleTick, startGpuSampler, startSocTempSampler } from "../../workers/local-idle.js";
-import { freshLoadWatchState, liveLoadWatchDeps, loadWatchConfig, loadWatchTick, type LoadWatchState } from "../load-watch.js";
+import { liveLoadWatchDeps, loadWatchConfig, loadWatchTick } from "../load-watch.js";
 import { liveMemoryDeps, reportPreviousPanic, takeMemorySample, MEMORY_TICK_MS } from "../memory-recorder.js";
 import { batteryGuardTick, batteryGuardConfig, batteryPassRefusal, type BatteryGuardConfig } from "../battery-guard.js";
 import { buildsDir, listBuildsSync } from "../../builds/queue.js";
@@ -1102,7 +1102,7 @@ export function startBatteryGuard(cfg: BatteryGuardConfig = batteryGuardConfig(d
 // Load watchdog
 // ---------------------------------------------------------------------------
 
-/** Start the runaway-load watchdog (src/daemon/load-watch.ts): one reading a minute, freeze + alert on sustained overload. */
+/** Start the runaway-load watchdog (src/daemon/load-watch.ts): one reading a minute, log-only (never freezes). */
 export function startLoadWatch(): void {
   let workers: ReturnType<typeof readWorkersSection>["workers"];
   try {
@@ -1111,21 +1111,16 @@ export function startLoadWatch(): void {
     return;
   }
   const cfg = loadWatchConfig((daemonConfig as { workers?: unknown }).workers);
-  // enabled: false still samples in log mode — statistics must never freeze anything (2026-11-28).
-  if (!cfg.enabled && cfg.mode !== "log") {
+  if (!cfg.enabled) {
     process.stderr.write("[pai-daemon] Load watch: disabled (workers.loadWatch.enabled is false)\n");
     return;
   }
-  const deps = liveLoadWatchDeps(workersLogDir(workers), cfg.mode);
-  let state: LoadWatchState = freshLoadWatchState();
+  const deps = liveLoadWatchDeps(workersLogDir(workers));
   let running = false;
   const tick = () => {
     if (running) return;
     running = true;
-    void loadWatchTick(state, cfg, deps)
-      .then((s) => {
-        state = s;
-      })
+    void loadWatchTick(null, cfg, deps)
       .catch((e) => process.stderr.write(`[pai-daemon] Load watch tick error: ${e instanceof Error ? e.message : String(e)}\n`))
       .finally(() => {
         running = false;
@@ -1136,9 +1131,7 @@ export function startLoadWatch(): void {
   if (timer.unref) timer.unref();
   setLoadWatchTimer(timer);
   process.stderr.write(
-    cfg.mode === "log"
-      ? `[pai-daemon] Load watch: log mode — sampling every ${cfg.intervalSecs}s into logs/load.jsonl (no freeze, no alerts)\n`
-      : `[pai-daemon] Load watch: every ${cfg.intervalSecs}s (limit ${cfg.maxLoadPerCore} x cores for ${cfg.minutes} min)\n`
+    `[pai-daemon] Load watch: sampling every ${cfg.intervalSecs}s into logs/load.jsonl (log only — never freezes)\n`
   );
 }
 

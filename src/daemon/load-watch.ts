@@ -1,27 +1,15 @@
 /**
  * load-watch.ts — the daemon's runaway-load watchdog.
  *
- * 2026-11-17/18: 36 leaked busy loops ran at load average 160 from 21:15 to 07:27; the router starved,
- * every worker failed and nobody was told, because the alert path ran through the same starved router.
- * The daemon is a separate process, so it watches the machine itself.
+ * Log-only, permanently (operator 2026-12-07): every intervalSecs the daemon samples the 5-min load average,
+ * one async `ps` (no lsof, no sync spawn), the non-terminal worker count and swap usage, and appends one JSONL
+ * line to <PAI home>/logs/load.jsonl (rotated at 10 MB). It never freezes, pauses, kills or alerts.
  *
- * Every minute: the 5-min load average and one async `ps -Ao pid,ppid,%cpu,etime,command` (no lsof, no sync
- * spawn). When the load stays above workers.loadWatch.maxLoadPerCore x ncpu (default 3) for
- * workers.loadWatch.minutes (default 10) the episode starts:
- *   1. `pai freeze` equivalent (freezeAll: holds worker trees and the local model, kills nothing);
- *   2. suspects are listed: orphans (ppid 1) whose command line points into a worker scratch dir, a worker
- *      worktree or the worker logs dir, and busy shells (sh/bash/zsh, %CPU > 50, ppid 1). Only a suspect tied
- *      to a worker whose status is terminal is killed, by exact pid, ledgered as LOADWATCH-KILL. The rest is
- *      reported, never killed;
- *   3. the operator is told once per episode straight through AIBroker's PAILot channel (not the router);
- *   4. once the load has been back under the threshold for 5 minutes the freeze is thawed.
  * The last reading is kept in <PAI home>/load-watch.json for `pai daemon status`.
- *
- * `ps` has no cwd column and lsof is off limits, so "points into" is judged on the command line.
  */
 
 import { execFile } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { join } from "node:path";
 import { paiHomePath } from "../config/pai-home.js";
@@ -33,35 +21,31 @@ import { providerCap } from "../workers/capacity.js";
 import { parseSwapUsage } from "../router/system.js";
 import type { WorkerStatus } from "../workers/status.js";
 
-export type LoadWatchMode = "enforce" | "log";
-
 export interface LoadWatchConfig {
   enabled: boolean;
-  /**
-   * "enforce" (default): freeze + alert on sustained overload.
-   * "log": sample-only — one JSONL line a minute into <PAI home>/logs/load.jsonl
-   * (load5, cores, worker count, swap); never freezes, pauses or alerts. With
-   * enabled: false the sampler still runs in log mode when mode: log is set.
-   */
-  mode: LoadWatchMode;
-  /** 5-min load per core above which the machine counts as overloaded. Default 3. */
+  /** "log" only — the enforce mode was removed (operator 2026-12-07). An old config value "enforce" logs one line and runs log mode. */
+  mode: "log";
+  /** 5-min load per core above which the machine counts as overloaded (used for the status line and the utilization ledger line). Default 3. */
   maxLoadPerCore: number;
-  /** Minutes the load must stay above before the episode starts. Default 10. */
+  /** Minutes the load must stay above before the episode starts (kept for config compatibility; never used). Default 10. */
   minutes: number;
-  /** Minutes back under the threshold before the thaw. Default 5. */
+  /** Minutes back under the threshold before the thaw (kept for config compatibility; never used). Default 5. */
   thawMinutes: number;
   /** Seconds between readings. Default 60. */
   intervalSecs: number;
 }
 
-export const LOAD_WATCH_DEFAULTS: LoadWatchConfig = { enabled: true, mode: "enforce", maxLoadPerCore: 3, minutes: 10, thawMinutes: 5, intervalSecs: 60 };
+export const LOAD_WATCH_DEFAULTS: LoadWatchConfig = { enabled: true, mode: "log", maxLoadPerCore: 3, minutes: 10, thawMinutes: 5, intervalSecs: 60 };
 
 export function loadWatchConfig(workers: unknown): LoadWatchConfig {
   const b = ((workers as { loadWatch?: Record<string, unknown> } | undefined)?.loadWatch ?? {}) as Record<string, unknown>;
   const num = (k: keyof LoadWatchConfig, d: number): number => (typeof b[k] === "number" && (b[k] as number) > 0 ? (b[k] as number) : d);
+  if (b.mode === "enforce") {
+    process.stderr.write("[pai-daemon] load-watch enforce mode removed (operator 2026-12-07): log only\n");
+  }
   return {
     enabled: typeof b.enabled === "boolean" ? b.enabled : LOAD_WATCH_DEFAULTS.enabled,
-    mode: b.mode === "log" ? "log" : "enforce",
+    mode: "log",
     maxLoadPerCore: num("maxLoadPerCore", LOAD_WATCH_DEFAULTS.maxLoadPerCore),
     minutes: num("minutes", LOAD_WATCH_DEFAULTS.minutes),
     thawMinutes: num("thawMinutes", LOAD_WATCH_DEFAULTS.thawMinutes),
@@ -70,7 +54,7 @@ export function loadWatchConfig(workers: unknown): LoadWatchConfig {
 }
 
 // ---------------------------------------------------------------------------
-// ps parsing and suspect selection (pure)
+// ps parsing (pure)
 // ---------------------------------------------------------------------------
 
 export interface PsRow {
@@ -90,67 +74,6 @@ export function parsePsCpu(text: string): PsRow[] {
   return rows;
 }
 
-export interface Suspect extends PsRow {
-  reason: "orphan-in-worker-path" | "busy-shell";
-  /** The worker id the process is tied to, when its command line names one. */
-  workerId?: string;
-  /** True only when that worker's status is terminal: the one case that is killed. */
-  workerEnded: boolean;
-}
-
-const SHELL = /(^|\/)(sh|bash|zsh)(\s|$)/;
-const SCRATCH = /pai-scratch|\/worktrees\/|\/logs\/workers\//;
-
-export function selectSuspects(rows: PsRow[], statuses: WorkerStatus[], logDir: string, self: number): Suspect[] {
-  const out: Suspect[] = [];
-  for (const r of rows) {
-    if (r.pid === self || r.ppid !== 1) continue;
-    const inPath = SCRATCH.test(r.command) || r.command.includes(logDir);
-    const busyShell = SHELL.test(r.command) && r.cpu > 50;
-    if (!inPath && !busyShell) continue;
-    const tied = statuses.find((s) => s.id && (r.command.includes(s.id) || (s.worktreeDir ? r.command.includes(s.worktreeDir) : false)));
-    out.push({
-      ...r,
-      reason: inPath ? "orphan-in-worker-path" : "busy-shell",
-      workerId: tied?.id,
-      workerEnded: tied !== undefined && isTerminal(tied.state),
-    });
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------------------
-// State machine (pure)
-// ---------------------------------------------------------------------------
-
-export interface LoadWatchState {
-  /** ms the load first went over the threshold in the current run of readings, null = not over. */
-  overSince: number | null;
-  /** ms the load first came back under while an episode is open. */
-  underSince: number | null;
-  episode: boolean;
-  frozenByUs: boolean;
-}
-
-export const freshLoadWatchState = (): LoadWatchState => ({ overSince: null, underSince: null, episode: false, frozenByUs: false });
-
-export type LoadWatchStep = "none" | "start" | "thaw";
-
-/** One reading in; the next state and what to do. */
-export function stepLoadWatch(s: LoadWatchState, load: number, threshold: number, cfg: LoadWatchConfig, now: number): { state: LoadWatchState; step: LoadWatchStep } {
-  const over = load > threshold;
-  if (!s.episode) {
-    if (!over) return { state: { ...s, overSince: null }, step: "none" };
-    const since = s.overSince ?? now;
-    if (now - since >= cfg.minutes * 60_000) return { state: { ...s, overSince: since, episode: true, underSince: null }, step: "start" };
-    return { state: { ...s, overSince: since }, step: "none" };
-  }
-  if (over) return { state: { ...s, underSince: null }, step: "none" };
-  const since = s.underSince ?? now;
-  if (now - since >= cfg.thawMinutes * 60_000) return { state: freshLoadWatchState(), step: "thaw" };
-  return { state: { ...s, underSince: since }, step: "none" };
-}
-
 // ---------------------------------------------------------------------------
 // Tick
 // ---------------------------------------------------------------------------
@@ -164,9 +87,9 @@ export interface LoadWatchReading {
   episode: boolean;
   top: { pid: number; cpu: number; command: string }[];
   lastAction?: string;
-  /** log mode: non-terminal worker count at the sample. */
+  /** Non-terminal worker count at the sample. */
   workers?: number;
-  /** log mode: swap usage in bytes (sysctl vm.swapusage). */
+  /** Swap usage in bytes (sysctl vm.swapusage). */
   swap?: SwapUsage;
 }
 
@@ -184,10 +107,6 @@ export interface LoadWatchDeps {
   statuses: () => WorkerStatus[];
   /** Local slots now: started jobs holding one / the summed cap of the local providers (for the per-minute utilization ledger line). */
   slots?: () => { busy: number; cap: number };
-  freeze: () => Promise<string>;
-  thaw: () => Promise<string>;
-  kill: (pid: number) => void;
-  alert: (text: string) => Promise<void>;
   ledger: (event: string, kv: Record<string, string | number>) => void;
   write: (r: LoadWatchReading) => void;
   now: () => number;
@@ -195,7 +114,7 @@ export interface LoadWatchDeps {
   logDir: string;
 }
 
-export async function loadWatchTick(state: LoadWatchState, cfg: LoadWatchConfig, d: LoadWatchDeps): Promise<LoadWatchState> {
+export async function loadWatchTick(_state: unknown, cfg: LoadWatchConfig, d: LoadWatchDeps): Promise<unknown> {
   const load = d.load5();
   const cores = d.cores();
   const threshold = cfg.maxLoadPerCore * cores;
@@ -207,84 +126,29 @@ export async function loadWatchTick(state: LoadWatchState, cfg: LoadWatchConfig,
     /* a courtesy record */
   }
 
-  // log mode: statistics only — one JSONL line a minute, never a freeze/pause/alert.
-  if (cfg.mode === "log") {
-    let swap: SwapUsage | undefined;
-    try {
-      swap = await d.swap?.();
-    } catch {
-      /* the swap probe is a courtesy */
-    }
-    const workers = d.statuses().filter((s) => !isTerminal(s.state)).length;
-    d.write({ at: new Date(d.now()).toISOString(), load5: load, threshold, cores, over: load > threshold, episode: false, top: [], workers, swap });
-    return state; // the enforce state machine is never touched in log mode
-  }
-
-  const { state: next, step } = stepLoadWatch(state, load, threshold, cfg, d.now());
-  let rows: PsRow[] = [];
+  let swap: SwapUsage | undefined;
   try {
-    rows = await d.ps();
+    swap = await d.swap?.();
   } catch {
-    /* a failed ps leaves the load decision intact */
+    /* the swap probe is a courtesy */
   }
-  const top = [...rows].sort((a, b) => b.cpu - a.cpu).slice(0, 5).map((r) => ({ pid: r.pid, cpu: r.cpu, command: r.command.slice(0, 160) }));
-  const reading: LoadWatchReading = { at: new Date(d.now()).toISOString(), load5: load, threshold, cores, over: load > threshold, episode: next.episode, top };
-
-  if (step === "start") {
-    const suspects = selectSuspects(rows, d.statuses(), d.logDir, d.self);
-    let frozen: string;
-    try {
-      frozen = await d.freeze();
-      next.frozenByUs = true;
-    } catch (e) {
-      frozen = `freeze failed: ${e instanceof Error ? e.message : String(e)}`;
-    }
-    const killed: Suspect[] = [];
-    for (const s of suspects) {
-      if (!s.workerEnded) continue;
-      try {
-        d.kill(s.pid);
-        killed.push(s);
-        d.ledger("LOADWATCH-KILL", { pid: s.pid, worker: s.workerId ?? "?", cmd: s.command.slice(0, 200) });
-      } catch {
-        /* already gone */
-      }
-    }
-    const reported = suspects.filter((s) => !killed.includes(s));
-    const text =
-      `PAI load watchdog: load ${load.toFixed(1)} on ${cores} cores (limit ${threshold}) for ${cfg.minutes} min. ${frozen}. ` +
-      `Killed ${killed.length} orphan(s) of ended workers${killed.length ? ": " + killed.map((s) => `${s.pid} ${s.command.slice(0, 60)}`).join("; ") : ""}. ` +
-      `Not killed, reported ${reported.length}${reported.length ? ": " + reported.slice(0, 5).map((s) => `${s.pid} ${s.command.slice(0, 60)}`).join("; ") : ""}. ` +
-      `Top: ${top.slice(0, 3).map((t) => `${t.pid} ${t.cpu}% ${t.command.slice(0, 50)}`).join("; ")}. Thaws after ${cfg.thawMinutes} min under the limit.`;
-    reading.lastAction = `episode: froze, killed ${killed.length}, reported ${reported.length}`;
-    try {
-      await d.alert(text);
-    } catch {
-      /* the alert is best effort; the ledger and the status file still carry it */
-    }
-  } else if (step === "thaw" && state.frozenByUs) {
-    try {
-      reading.lastAction = `thawed: ${await d.thaw()}`;
-      try {
-        await d.alert(`PAI load watchdog: load ${load.toFixed(1)} is back under ${threshold} for ${cfg.thawMinutes} min; ${reading.lastAction}.`);
-      } catch {
-        /* best effort */
-      }
-    } catch (e) {
-      reading.lastAction = `thaw failed: ${e instanceof Error ? e.message : String(e)}`;
-    }
+  const workers = d.statuses().filter((s) => !isTerminal(s.state)).length;
+  let top: { pid: number; cpu: number; command: string }[] = [];
+  try {
+    const rows = await d.ps();
+    top = [...rows].sort((a, b) => b.cpu - a.cpu).slice(0, 5).map((r) => ({ pid: r.pid, cpu: r.cpu, command: r.command.slice(0, 160) }));
+  } catch {
+    /* a failed ps leaves the sample intact */
   }
-  d.write(reading);
-  return next;
+  d.write({ at: new Date(d.now()).toISOString(), load5: load, threshold, cores, over: load > threshold, episode: false, top, workers, swap });
+  return _state;
 }
 
 // ---------------------------------------------------------------------------
 // Live deps and status file
 // ---------------------------------------------------------------------------
 
-const readingFile = (): string => paiHomePath("load-watch.json");
-
-/** log mode: the JSONL sample file under <PAI home>/logs/, rotated at 10 MB. */
+/** The JSONL sample file under <PAI home>/logs/, rotated at 10 MB. */
 export const LOAD_LOG_MAX_BYTES = 10 * 1024 * 1024;
 
 export function loadLogPath(): string {
@@ -308,7 +172,10 @@ export function appendLoadLog(path: string, r: LoadWatchReading, maxBytes = LOAD
 
 export function readLoadWatch(): LoadWatchReading | null {
   try {
-    return JSON.parse(readFileSync(readingFile(), "utf8")) as LoadWatchReading;
+    const text = readFileSync(loadLogPath(), "utf8").trim();
+    if (!text) return null;
+    const last = text.split("\n").pop();
+    return last ? (JSON.parse(last) as LoadWatchReading) : null;
   } catch {
     return null;
   }
@@ -337,7 +204,7 @@ function swapAsync(): Promise<SwapUsage | undefined> {
   });
 }
 
-export function liveLoadWatchDeps(logDir: string, mode: LoadWatchMode = "enforce"): LoadWatchDeps {
+export function liveLoadWatchDeps(logDir: string, _mode?: string): LoadWatchDeps {
   return {
     load5: () => loadavg()[1],
     cores: () => cpus().length,
@@ -355,43 +222,12 @@ export function liveLoadWatchDeps(logDir: string, mode: LoadWatchMode = "enforce
       }
       return { busy, cap };
     },
-    freeze: async () => {
-      const { freezeAll, realFreezeDeps } = await import("../workers/freeze.js");
-      const r = await freezeAll(logDir, "load-watch", undefined, realFreezeDeps());
-      return `Froze all workers (${r.total} processes held, nothing killed)`;
-    },
-    thaw: async () => {
-      const { thawAll, realFreezeDeps } = await import("../workers/freeze.js");
-      const r = thawAll(logDir, realFreezeDeps());
-      return `${r.continued} continued`;
-    },
-    kill: (pid) => process.kill(pid, "SIGKILL"),
-    alert: async (text) => {
-      // PAI's operator-notification path (run-events aibrokerMessenger.toPailot): the PAILot rate/dedup guard, then
-      // AIBroker's socket `pailot_send` with an 8 s timeout. No router, no session in the path.
-      const { guardedPailot } = await import("../workers/pailot-guard.js");
-      await guardedPailot(logDir, text, async (t) => {
-        try {
-          const { callAiBroker } = await import("../cli/lib/aibroker-client.js");
-          await callAiBroker("pailot_send", { text: t }, 8_000);
-          return true;
-        } catch {
-          return false;
-        }
-      });
-    },
     ledger: (event, kv) => appendLedger(ledgerPath(logDir), event, kv),
-    // enforce mode keeps the single status file; log mode appends the rotating JSONL sample log.
     write: (r) => {
       try {
-        if (mode === "log") {
-          appendLoadLog(loadLogPath(), r);
-          return;
-        }
-        mkdirSync(join(readingFile(), ".."), { recursive: true });
-        writeFileSync(readingFile(), JSON.stringify(r), "utf8");
+        appendLoadLog(loadLogPath(), r);
       } catch {
-        /* the status file / sample log is a courtesy */
+        /* the sample log is a courtesy */
       }
     },
     now: () => Date.now(),
