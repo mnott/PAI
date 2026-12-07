@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { escalationMessage, rerunFromEnv, defaultSpawn, endContinuedOrigins, escalationReason, escalationHeldNote, providerPinned, escalateOverdue, rerouteWorker, taskText, fullTaskText, ID_FILE_ENV, RERUN_ID_FILE_ENV, RERUN_OF_ENV, RERUN_OF_FILE_ENV, URGENT_QUEUED_MIN, type ReroutePolicy, type SpawnSpec } from "./reroute.js";
+import { appendHandoff } from "./handoff.js";
 import { loadStatus, nowStamp, saveStatus, type WorkerStatus } from "./status.js";
 import { getProfile, lastProfileWriteLogError, profilesPath, setProfileLedger, updateProfile, nextClockTime } from "./session-profile-store.js";
 import { namesTarget, resolveWorkers } from "./session-profile.js";
@@ -272,6 +273,22 @@ describe("escalationReason", () => {
 });
 
 describe("rerouteWorker", () => {
+  // APPS/PAI#46: notes the origin received were missing from the continuation's prompt
+  it("the continuation prompt carries every note the origin received, after the spec", async () => {
+    saveStatus(dir, queued({ promptFile: join(dir, "spec.txt"), state: "running" }));
+    appendHandoff(dir, { from: "c1", to: "w1", kind: "question", text: "inbox entry one" });
+    writeFileSync(join(dir, "w1.notes.jsonl"), JSON.stringify({ text: "said note A" }) + "\n" + JSON.stringify({ text: "said note B" }) + "\n", "utf8");
+    const r = await rerouteWorker("w1", "cloud", {
+      logDir: dir,
+      resolve: async () => ({ provider: "fakeB", description: "fake fakeB" }),
+      kill: async () => [],
+      spawn: (_s: SpawnSpec) => undefined,
+    });
+    const p = readFileSync(r.specFile, "utf8");
+    expect(p.indexOf("do the thing")).toBeLessThan(p.indexOf("said note A"));
+    for (const t of ["said note A", "said note B", "inbox entry one", "notes from the orchestrator/operator"]) expect(p).toContain(t);
+  });
+
   it("marks a queued run with the hand-over reason before it is stopped (the caller's follower reads it)", async () => {
     saveStatus(dir, queued({ promptFile: join(dir, "spec.txt") }));
     const seen: Array<string | undefined> = [];

@@ -154,6 +154,42 @@ export function appendToQueuedSpec(logDir: string, id: string, text: string): st
  * A queued worker (waiting for a slot) gets the text appended to its stored spec instead.
  */
 export function sayToWorker(logDir: string, id: string, text: string, timeoutMs = 4000): Promise<string> {
+  const sent = sayToLiveWorker(logDir, id, text, timeoutMs);
+  // every note a live worker was told is kept (<id>.notes.jsonl): a reroute carries them into the continuation's prompt
+  return sent.then((r) => {
+    if (loadStatus(logDir, id)?.state !== "queued") recordNote(logDir, id, text);
+    return r;
+  });
+}
+
+/** Where the operator's notes to a worker are kept: <logDir>/<id>.notes.jsonl. */
+export const notesPath = (logDir: string, id: string): string => join(logDir, `${id}.notes.jsonl`);
+
+function recordNote(logDir: string, id: string, text: string): void {
+  try {
+    appendFileSync(notesPath(logDir, id), JSON.stringify({ text, _ts: new Date().toISOString() }) + "\n", "utf8");
+  } catch {
+    /* a note that cannot be kept is still delivered */
+  }
+}
+
+/** The notes said to a worker, oldest first; damaged lines skip. */
+export function readNotes(logDir: string, id: string): string[] {
+  const p = notesPath(logDir, id);
+  if (!existsSync(p)) return [];
+  const out: string[] = [];
+  for (const line of readFileSync(p, "utf8").split("\n")) {
+    try {
+      const t = (JSON.parse(line) as { text?: unknown }).text;
+      if (typeof t === "string" && t.trim()) out.push(t);
+    } catch {
+      /* skip */
+    }
+  }
+  return out;
+}
+
+function sayToLiveWorker(logDir: string, id: string, text: string, timeoutMs: number): Promise<string> {
   const status = loadStatus(logDir, id);
   if (!status) {
     return Promise.reject(new Error(`no worker named "${id}"`));
