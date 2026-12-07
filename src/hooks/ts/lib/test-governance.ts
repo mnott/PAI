@@ -34,9 +34,10 @@
  * hook entry (pre-tool-use/test-file-governance.ts) only does stdin I/O.
  */
 
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ensureScratchExcluded, isGitRepo } from "../../../workers/worktree.js";
 import { isTestPath as auditIsTestPath } from "../../../testgov/audit.js";
 import { parseKept } from "../../../testgov/kept.js";
@@ -314,6 +315,43 @@ function interpreterScriptTexts(command: string, readFile: (path: string) => str
   return out;
 }
 
+/** Markers of an operation in progress that replays existing content (rebase, merge, cherry-pick, revert). */
+const IN_PROGRESS = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+
+function git(cwd: string, args: string[]): string | null {
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+  } catch {
+    return null;
+  }
+}
+
+/** True when a rebase/merge/cherry-pick/revert is in progress in the repo at `cwd` (worktrees included). */
+function gitOpInProgress(cwd: string): boolean {
+  const out = git(cwd, ["rev-parse", "--git-dir"])?.trim();
+  if (!out) return false;
+  const dir = isAbsolute(out) ? out : join(cwd, out);
+  return IN_PROGRESS.some((m) => existsSync(join(dir, m)));
+}
+
+/** A command that copies from git history or moves tracked files: `git show <rev>:<path>`, `git checkout <rev> -- <path>`, `git mv`. */
+const HISTORY_COPY = /\bgit\s+(?:-C\s+\S+\s+)?(?:show\s+(?:-\S+\s+)*[^\s:]+:\S+|checkout\s+\S+\s+--\s|mv\s)/;
+
+/** True when HEAD already tracks a test file with this basename (the write is a move). */
+function basenameInHead(abs: string, cwd: string): boolean {
+  const list = git(cwd, ["ls-tree", "-r", "--name-only", "HEAD"]);
+  if (!list) return false;
+  const name = basename(abs);
+  return list.split("\n").some((f) => basename(f) === name);
+}
+
+/** A write of a missing test file that relocates existing content is not a new test. */
+function isRelocation(abs: string, cwd: string, command?: string): boolean {
+  if (command && HISTORY_COPY.test(command)) return true;
+  const dir = existsSync(dirname(abs)) ? dirname(abs) : cwd;
+  return gitOpInProgress(dir) || gitOpInProgress(cwd) || basenameInHead(abs, existsSync(cwd) ? cwd : dir);
+}
+
 /** Why this Bash command creates a new test file outside scratch, or null. */
 export function bashCreatesNewTest(command: string, cwd: string): string | null {
   const vars = simpleAssignments(command);
@@ -324,7 +362,7 @@ export function bashCreatesNewTest(command: string, cwd: string): string | null 
     const base = t.startsWith("/") || t.startsWith("$") || t.startsWith("~") ? t : join(here, t);
     if (!looksLikeTest(base)) return false;
     lastTarget = base; // the hint list walks from the resolved target
-    return !promoted(base, here); // a KEPT.md-promoted path is not an unkept new test
+    return !promoted(base, here) && !isRelocation(base, here, command); // a KEPT.md-promoted path is not an unkept new test
   };
   // the resolved target of the last accepted `consider` call, for the hint list
   let lastTarget = "";
@@ -445,6 +483,7 @@ export function decideTestGovernance(input: TestGovernanceInput): TestGovernance
   if (isScratchPath(abs) || isTmpPath(abs) || outsideGovernedRepos(abs)) return { decision: "allow" };
   if (existsSync(abs)) return { decision: "allow" }; // an edit of an existing test file
   if (promoted(abs, input.cwd)) return { decision: "allow" };
+  if (isRelocation(abs, input.cwd)) return { decision: "allow" }; // rebase/merge in progress, or a move of a tracked test
   return { decision: "deny", reason: denyText(abs, input.cwd) };
 }
 
