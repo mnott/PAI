@@ -16,9 +16,18 @@ export const BACKGROUND_DENY_MESSAGE = "Background commands run in a visible pan
 const ALLOWED: string[][] = [["pane", "run"], ["worker", "run"], ["worker", "resume"], ["plan", "run"], ["build", "run"], ["build", "lock"]];
 const isAssignment = (w: string): boolean => /^[A-Za-z_]\w*=/.test(w);
 
+/** A setup step before the real command: cd, mkdir, touch, chmod, zsh/bash/sh -n, printf/echo/cat writing a file, bare env assignments. */
+function isSetup(s: { words: string[]; redirects: string[] }): boolean {
+  const w = s.words;
+  if (w.every(isAssignment)) return true;
+  if (["cd", "mkdir", "touch", "chmod", "export", "true"].includes(w[0])) return true;
+  if (["zsh", "bash", "sh"].includes(w[0]) && w[1] === "-n") return true;
+  return ["printf", "echo", "cat"].includes(w[0]) && s.redirects.length > 0;
+}
+
 function allowedStart(command: string): boolean {
   const segs = parseCommand(command);
-  const first = segs.find((s) => s.words.length && s.words[0] !== "cd");
+  const first = segs.find((s) => s.words.length && !isSetup(s));
   if (!first) return false;
   let i = 0;
   while (i < first.words.length && isAssignment(first.words[i])) i++;
@@ -27,6 +36,25 @@ function allowedStart(command: string): boolean {
   if (w[0] === "aibroker" && w[1] === "mailbox" && w[2] === "wait") return true;
   if (w[0] !== "pai" && !/(^|\/)pai$/.test(w[0] ?? "")) return false;
   return ALLOWED.some(([a, b]) => w[1] === a && w[2] === b);
+}
+
+/** Single-quote `s` for a shell. */
+const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The pane-wrapped form of a background command that is not an allowed start, or null when it
+ * needs no rewrite (foreground, worker, already an allowed start).
+ */
+export function backgroundRewrite(
+  input: { run_in_background?: unknown; command?: unknown; description?: unknown } | undefined,
+  env: Record<string, string | undefined>
+): string | null {
+  if (env.PAI_WORKER === "1") return null;
+  if (input?.run_in_background !== true || typeof input.command !== "string") return null;
+  if (allowedStart(input.command)) return null;
+  const raw = typeof input.description === "string" && input.description.trim() ? input.description : input.command;
+  const label = raw.replace(/\s+/g, " ").trim().slice(0, 60).replace(/["$`\\]/g, "");
+  return `pai pane run --label "${label}" -- zsh -c ${shQuote(input.command)}`;
 }
 
 export function backgroundReason(
