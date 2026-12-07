@@ -128,6 +128,8 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
   // a gate that already ran (gateStart) rewrote `started` at the slot grant;
   // keep that stamp so the deadline and ps age count from the grant
   const gated = a.gated ? loadStatus(logDir, wid) : null;
+  // a reroute continuation belongs to the origin's parent session: the detached restart has no session of its own
+  const inherited = a.fallThroughOf ? loadStatus(logDir, a.fallThroughOf) : null;
   const started = gated && Number.isFinite(Date.parse(gated.started.replace(" ", "T")))
     ? new Date(Date.parse(gated.started.replace(" ", "T")))
     : new Date();
@@ -169,8 +171,8 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     ...(trailerApplied ? { promptTrailer: true } : {}),
     ...(preamble ? { preamble: { path: preamble.path, hash: preamble.hash } } : {}),
     ...(addendum ? { contractAddendum: { path: addendum.path, sha: addendum.sha } } : {}),
-    ...(session ? { session } : {}),
-    ...(sessionKey ? { sessionKey } : {}),
+    ...(inherited?.session || session ? { session: inherited?.session ?? session } : {}),
+    ...(inherited?.sessionKey || sessionKey ? { sessionKey: inherited?.sessionKey ?? sessionKey } : {}),
     ...(spawnerSession ? { spawnerSession } : {}),
     // no window seed: contextWindow comes from the init event only, and the
     // meter stays hidden until one is announced (never a guessed default)

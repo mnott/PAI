@@ -311,7 +311,7 @@ describe("worker wait follows rerouted workers", () => {
     const rc0 = await runWait(wd, ["o1"], { max: 2 }, (l) => lines.push(l), () => {});
     expect(rc0).toBe(3); // still running: the hand-over is not an end
     const j0 = JSON.parse(lines[0]!) as Record<string, unknown>;
-    expect(j0.state).toBe("running"); // the continuation's state, under the asked id
+    expect(j0.state).toBe("rerouted"); // handed over, continuation still running (finalId = the continuation)
     expect(j0.followed).toEqual(["c1"]);
     expect(j0.ok).toBeUndefined();
     // the continuation finishes mid-wait: the next call reports its result
