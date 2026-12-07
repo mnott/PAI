@@ -691,6 +691,7 @@ describe("operator goals travel to continuations", () => {
     const run = { claudeArgs: ["-p", "task"] } as never as import("./run/types.js").RunOptions;
     rerunFromEnv(run, dir, { [RERUN_OF_ENV]: "w1" });
     expect(run._priorIds).toEqual(["w1"]);
+    expect(run._route).toEqual({ policy: "auto", reason: "rerouted (rerouted)", local: false });
     expect(promptOf(carryGoals(dir, run.claudeArgs, run._priorIds))).toContain(`${H}\n1. [12:00] use the cache`);
   });
   it("a fall-through continuation gets the goals of the run it repeats", () => {
