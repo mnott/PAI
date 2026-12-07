@@ -810,6 +810,8 @@ export function startWorkerSupervisor(): void {
     if (isFrozen()) return;
     void once("pane-audit", () => auditTick(dir, runMessenger(dir))).catch(() => undefined);
     void once("pane-close-finished", () => closeFinishedPanes(dir)).catch(() => undefined);
+    // out-of-pane processes of an interactive session: adopted into a pane once, one alert, never killed
+    void once("orphan-audit", async () => (await import("../../workers/orphan-audit.js")).runOrphanAudit(dir)).catch(() => undefined);
     // workers paused by a --now run that is gone (killed, crashed) go on again; a --now run still queued 60 s after pausing them never took their slots — the watchdog gives them back (PREEMPT-ABORT) so the queue cannot deadlock
     void once("preempt-sweep", async () => { endExpiredWindowNow(dir); abortStuckPreemptions(dir); resumeOrphaned(dir); for (const id of admitResumedWaiters(dir)) process.stderr.write(`[pai-daemon] Queue: resumed ${id} (slot free)\n`); }).catch(() => undefined);
   }, 30_000);

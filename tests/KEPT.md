@@ -129,3 +129,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/router/restart.test.ts | a | regression: handover successor with broken inherited resolver falls back to restarter spawn |
 | src/workers/dispatch-guard.test.ts | a | vague L2 spec from L0 must go to orchestrate, never directly to the local model (2026-12-07 five escalated runs) |
 | src/builds/mirror-sync.test.ts | a | each mirror-sync failure path must print its reason (silent exit 1 regression) |
+| src/workers/orphan-audit.test.ts | a | out-of-pane children of an interactive session (a build, a script) ran unseen for hours; the audit adopts each once into a pane, alerts once, never kills, and spares MCP servers, mailbox waits, workers and pane children |
