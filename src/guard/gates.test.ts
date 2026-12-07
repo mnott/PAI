@@ -97,6 +97,28 @@ describe("background pane gate: worker verbs run in the background, everything e
     const d = decidePreGates({ tool: "Bash", input: { command: "sleep 5", run_in_background: true }, cwd: "/w/tree", env: { PAI_WORKER: "1" } }, { bash: { localAnswer: () => "" } });
     expect(d?.updatedInput).toBeUndefined();
   });
+  it("wraps a background pai build run / build lock into a pane run with a label", () => {
+    const d = bg("pai build run -- x.sh");
+    expect(d?.action).toBe("allow");
+    expect(d?.updatedInput?.command).toBe(`pai pane run --label "pai build run -- x.sh" -- zsh -c 'pai build run -- x.sh'`);
+    expect(bg("pai build lock -- y")?.updatedInput?.command).toContain("pai pane run --label");
+    const e = decidePreGates({ tool: "Bash", input: { command: "pai build run -- x.sh", description: "release", run_in_background: true }, cwd: "/w/tree", env: {} }, { bash: { localAnswer: () => "" } });
+    expect(e?.updatedInput?.command).toContain('--label "release" --');
+  });
+  it("evidence command (env prefix + pipe to tail) round-trips through zsh -c", () => {
+    const cmd = "VOICEINK_DEVELOPER_IDENTITY='Dev (ABC)' pai build run -- scripts/release.sh --notes release-notes/2.2.2.html --allow-dirty 2>&1 | tail -40";
+    const out = bg(cmd)?.updatedInput?.command as string;
+    expect(out.startsWith("pai pane run --label ")).toBe(true);
+    const m = out.match(/-- zsh -c (.*)$/s)!;
+    const r = spawnSync("zsh", ["-c", `printf %s ${m[1]}`], { encoding: "utf8" });
+    expect(r.stdout).toBe(cmd);
+  });
+  it("leaves foreground build run and worker sessions unchanged", () => {
+    const fg = decidePreGates({ tool: "Bash", input: { command: "pai build run -- x.sh" }, cwd: "/w/tree", env: {} }, { bash: { localAnswer: () => "" } });
+    expect(fg?.updatedInput).toBeUndefined();
+    const w = decidePreGates({ tool: "Bash", input: { command: "pai build run -- x.sh", run_in_background: true }, cwd: "/w/tree", env: { PAI_WORKER: "1" } }, { bash: { localAnswer: () => "" } });
+    expect(w?.updatedInput).toBeUndefined();
+  });
   it("wrapped command with single quotes round-trips through zsh -c", () => {
     const cmd = `echo 'it'"'"'s' && echo "a b"`;
     const out = bg(cmd)?.updatedInput?.command as string;
