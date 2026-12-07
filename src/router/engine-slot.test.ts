@@ -510,6 +510,26 @@ describe("stable prompt prefix for local requests", () => {
     expect(r.ok && r.up.body.toString()).not.toContain("context:");
   });
 
+  it("an image in a tool_result is replaced by a note for a no-vision provider; a vision provider keeps it", async () => {
+    const { prepare } = await import("./router.js");
+    const raw = Buffer.from(JSON.stringify({
+      model: "gyro-m",
+      max_tokens: 10,
+      messages: [
+        { role: "user", content: "look" },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }] }, { type: "image", source: { type: "base64", media_type: "image/png", data: "BBBB" } }] },
+      ],
+    }));
+    const prov = (vision?: boolean) => ({ gyro: { enabled: true, protocol: "anthropic", baseUrl: "http://127.0.0.1:9", keyFile: null, models: { default: "gyro-m" }, ...(vision !== undefined ? { vision } : {}) } }) as unknown as Parameters<typeof prepare>[3];
+    const off = prepare("/v1/messages", {}, raw, prov(), "https://api.anthropic.com");
+    const offBody = off.ok ? off.up.body.toString() : "";
+    expect(offBody).not.toContain('"image"');
+    expect(offBody).not.toContain("AAAA");
+    expect(offBody).toContain("[image omitted: gyro serves this model without vision");
+    const on = prepare("/v1/messages", {}, raw, prov(true), "https://api.anthropic.com");
+    expect(on.ok && on.up.body.toString()).toContain('"type":"image"');
+  });
+
   it("a local request without temperature is forwarded with 0.7 (no greedy loops)", async () => {
     const seen: Array<Record<string, unknown>> = [];
     const t = await rig((q, res) => {

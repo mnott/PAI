@@ -139,6 +139,8 @@ export interface WorkerProvider {
    * `toolParsing`.
    */
   toolParsing?: "engine" | "router";
+  /** Accepts image blocks. Unset: a non-local provider does, a local engine is assumed not to, and the router replaces images by a text note. workers.yaml `vision: true` marks a vision-capable local model. */
+  vision?: boolean;
   /** Extra environment variables for runs through this provider (string values). */
   env: Record<string, string>;
   note?: string;
@@ -1202,6 +1204,7 @@ export function parseProvider(name: string, raw: unknown): WorkerProvider {
     ...(str(p.quotaProbe) ? { quotaProbe: str(p.quotaProbe) } : {}),
     ...(p.workerModel === "fast" ? { workerModel: "fast" as const } : {}),
     ...(p.toolParsing === "router" ? { toolParsing: "router" as const } : {}),
+    ...(typeof p.vision === "boolean" ? { vision: p.vision } : {}),
     ...(quotaSkipAt !== undefined ? { quotaSkipAt } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(thinking !== undefined ? { thinking } : {}),
