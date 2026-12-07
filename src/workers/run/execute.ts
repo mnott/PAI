@@ -235,6 +235,7 @@ async function executeCliEngineRun(a: CodexArgs | OpencodeArgs, spec: CliEngineR
   const term = (restart && a.fallThroughOf ? loadStatus(logDir, a.fallThroughOf)?.term : undefined) || (await resolveHostSession()).term;
   const paneVerified = await requireVisiblePane(logDir, config, wid, term, systemWaiver, false, ledgerPath(logDir), restart);
   const session = resolveSession(term);
+  const originSt = restart && a.fallThroughOf ? loadStatus(logDir, a.fallThroughOf) : null;
   const spawnerSession = resolveSpawnerSession(logDir, cwd, process.env);
 
   let worktree: WorktreeInfo | null = null;
@@ -277,7 +278,8 @@ async function executeCliEngineRun(a: CodexArgs | OpencodeArgs, spec: CliEngineR
     // CLI engines take instructions through the prompt, not the AG2 contract flag
     reportFormat: "json",
     ...(a.className ? { className: a.className } : {}),
-    ...(session ? { session } : {}),
+    ...(originSt?.session || session ? { session: originSt?.session ?? session } : {}),
+    ...(originSt?.sessionKey ? { sessionKey: originSt.sessionKey } : {}),
     ...(spawnerSession ? { spawnerSession } : {}),
     // a CLI engine has no init event of its own: the synthetic one below
     // announces an explicitly configured window (never a guessed default)
