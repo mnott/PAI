@@ -6,10 +6,6 @@ const wrap = row0(150, 100);
 function row0(pid: number, ppid: number): ProcRow {
   return { pid, ppid, etime: 9000, tty: "ttys001", command: "/bin/zsh -c source /h/.claude/shell-snapshots/s.sh && eval 'x'" };
 }
-const wrap = row0(150, 100);
-function row0(pid: number, ppid: number): ProcRow {
-  return { pid, ppid, etime: 9000, tty: "ttys001", command: "/bin/zsh -c source /h/.claude/shell-snapshots/s.sh && eval 'x'" };
-}
 const row = (pid: number, ppid: number, etime: number, command: string, tty = "ttys001"): ProcRow => ({ pid, ppid, etime, tty, command });
 
 function world(table: ProcRow[], panes: string[] = ["ttys099"]) {
@@ -63,36 +59,6 @@ describe("orphanTick", () => {
   it("spares the idle shell and the snapshot wrapper but judges the wrapper's child", async () => {
     const w = world([claude, row(200, 100, 900, "-zsh"), row(201, 100, 900, "/bin/zsh -c source /h/.claude/shell-snapshots/s.sh && eval 'x'"), row(202, 201, 900, "sleep 999")]);
     expect(await orphanTick(w.d, newOrphanState())).toEqual([202]);
-  });
-  it.each([
-    "bun /h/Scribe/src/index.ts",
-    "node /h/Teams/dist/index.js serve",
-    "npm exec @doist/todoist-ai",
-    "node /h/clickr/dist/index.js",
-    "node /h/Devon/dist/index.js serve",
-    "node /h/Hook/dist/index.js",
-    "node /h/browsr/dist/index.js",
-  ])("never adopts an MCP server child of claude: %s", async (cmd) => {
-    const w = world([claude, row(200, 100, 900, cmd), row(201, 200, 900, "node helper.js")]);
-    expect(await orphanTick(w.d, newOrphanState())).toEqual([]);
-    expect(w.openPane).not.toHaveBeenCalled();
-  });
-  it("adopts a job under the Bash wrapper older than 60 s", async () => {
-    const w = world([claude, wrap, row(200, 150, 61, "node long.js")]);
-    expect(await orphanTick(w.d, newOrphanState())).toEqual([200]);
-  });
-  it("never adopts a live pai pane run or what is under it", async () => {
-    const w = world([claude, wrap, row(200, 150, 900, "pai pane run --label merge -- zsh -c pai worker merge"), row(201, 200, 900, "git merge x")]);
-    expect(await orphanTick(w.d, newOrphanState())).toEqual([]);
-  });
-  it("alerts only and marks handled when the pane cannot open", async () => {
-    const w = world([claude, wrap, row(200, 150, 900, "node long.js")]);
-    w.openPane.mockRejectedValue(new Error("no pane: neither TMUX nor ITERM_SESSION_ID is set"));
-    const st = newOrphanState();
-    expect(await orphanTick(w.d, st)).toEqual([200]);
-    expect(await orphanTick(w.d, st)).toEqual([]);
-    expect(w.toSession).toHaveBeenCalledTimes(1);
-    expect((w.toSession.mock.calls[0] as unknown[])[1]).toContain("not adopted");
   });
   it.each([
     "bun /h/Scribe/src/index.ts",
