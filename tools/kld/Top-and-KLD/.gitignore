@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.safetensors
+*.pt
+*.npy
+*.npz
+*.bin
+*.jsonl
+.env
+out/
+report*.json
