@@ -797,3 +797,54 @@ describe("L2 stranded by a merged L1", () => {
     expect(c.lines.join("\n")).toContain("1 children not merged: l2");
   });
 });
+
+describe("merge lock per repo (APPS/PAI#45)", () => {
+  const o = { verifyTests: false, rebuild: false, cliRoot: null, lockPollMs: 20 } as const;
+  const lockOf = (repo: string): string => join(repo, ".git", "pai-merge.lock");
+
+  it("a second merge waits until the first releases", async () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "m-one");
+    // held by a live pid (this process stands in for the first merge)
+    writeFileSync(lockOf(repo), JSON.stringify({ pid: process.pid, id: "first", started: Date.now() }));
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((l: unknown) => { lines.push(String(l)); });
+    let done = false;
+    const p = mergeWorker(logDir, "m-one", { ...o }).then((r) => { done = true; return r; });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(done).toBe(false);
+    expect(git(repo, ["rev-list", "--count", "HEAD"])).toBe("1");
+    rmSync(lockOf(repo));
+    expect(await p).toContain("merged worker/m-one");
+    spy.mockRestore();
+    expect(lines.filter((l) => l.startsWith("waiting for merge first (pid "))).toHaveLength(1);
+    expect(existsSync(lockOf(repo))).toBe(false); // released
+  });
+
+  it("a stale lock (dead pid) is taken over", async () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "m-stale");
+    writeFileSync(lockOf(repo), JSON.stringify({ pid: DEAD_PID, id: "gone", started: Date.now() - 60_000 }));
+    expect(await mergeWorker(logDir, "m-stale", { ...o, lockTimeoutMs: 2000 })).toContain("merged worker/m-stale");
+    expect(existsSync(lockOf(repo))).toBe(false);
+  });
+
+  it("a lock in another repo does not make this merge wait", async () => {
+    const a = fixture();
+    const b = fixture();
+    makeWorker(a.repo, a.logDir, "m-other");
+    writeFileSync(lockOf(b.repo), JSON.stringify({ pid: process.pid, id: "elsewhere", started: Date.now() }));
+    expect(await mergeWorker(a.logDir, "m-other", { ...o, lockTimeoutMs: 500 })).toContain("merged worker/m-other");
+    expect(existsSync(lockOf(b.repo))).toBe(true); // untouched
+  });
+
+  it("times out when the holder stays alive", async () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "m-timeout");
+    writeFileSync(lockOf(repo), JSON.stringify({ pid: process.pid, id: "stuck", started: Date.now() }));
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    await expect(mergeWorker(logDir, "m-timeout", { ...o, lockTimeoutMs: 150 })).rejects.toThrow(/timed out waiting for merge stuck/);
+    spy.mockRestore();
+    expect(existsSync(lockOf(repo))).toBe(true);
+  });
+});
