@@ -43,6 +43,7 @@ import { startDaemonRestartWatch } from "../daemon/daemon-restart.js";
 import { latestMergeGateLog, parseGateFailure, saveMergeGateLog } from "./gate-log.js";
 import { summarizeGateFailure } from "./helper-uses.js";
 import type { SmokeStartResult } from "./smoke-start.js";
+import { acquireMergeLock } from "./merge-lock.js";
 import { asMergeReverted, mergeRevertedLine, MergeRevertedError } from "./merge-reverted.js";
 import { recordGitIdentity, restoreGitIdentity } from "./git-identity.js";
 import { parseKept } from "../testgov/kept.js";
@@ -2086,7 +2087,7 @@ function branchContentLanded(cwd: string, branch: string, base: string | undefin
 async function mergeWorkerInner(
   logDir: string,
   id: string,
-  opts: { noCommit?: boolean; verify?: string; force?: boolean; merge?: MergeSettings; verifyTests?: boolean; rebuild?: boolean; build?: BuildRunner; restartVerify?: RestartVerifier; restartGate?: RestartGate; revertMergeCommits?: (cwd: string, oldHead: string) => string; cliRoot?: string | null; targetToplevel?: string | null; install?: DepInstaller; smoke?: SmokeRunner; journalDir?: string; swiftBuild?: SwiftBuildRunner } = {}
+  opts: { noCommit?: boolean; verify?: string; force?: boolean; merge?: MergeSettings; verifyTests?: boolean; rebuild?: boolean; build?: BuildRunner; restartVerify?: RestartVerifier; restartGate?: RestartGate; revertMergeCommits?: (cwd: string, oldHead: string) => string; cliRoot?: string | null; targetToplevel?: string | null; install?: DepInstaller; smoke?: SmokeRunner; journalDir?: string; swiftBuild?: SwiftBuildRunner; lockTimeoutMs?: number; lockPollMs?: number } = {}
 ): Promise<string> {
   const live = opts.force ? liveWorker(logDir, id) : assertWorkerEnded(logDir, id);
   // --force on a live worker: still run the configured verify gate unless the caller opted out
@@ -2399,6 +2400,15 @@ export async function mergeWorker(logDir: string, id: string, opts: Parameters<t
   const st0 = loadStatus(logDir, id);
   const dir = st0?.worktreeDir;
   const mark = !!dir && !opts.noCommit && !opts.force && !isSlotWorktree(dir);
+  // one merge per target checkout at a time: the gate runs the suite in it (APPS/PAI#45)
+  let lockCwd: string | null = opts.targetToplevel ?? null;
+  if (!lockCwd && st0 && ownedTree(st0)) {
+    try { lockCwd = mergeTargetForCaller(logDir, id, st0, process.env); } catch { lockCwd = null; }
+  }
+  lockCwd ??= st0?.cwd ?? null;
+  const releaseLock = lockCwd && existsSync(lockCwd)
+    ? await acquireMergeLock(lockCwd, id, { timeoutMs: opts.lockTimeoutMs ?? ((opts.merge ?? mergeSettings()).verifyTimeoutSec + 300) * 1000, pollMs: opts.lockPollMs })
+    : () => {};
   try {
     const merged = await mergeWorkerInner(logDir, id, opts);
     // the merge landed: one journal line for the month (never fails the merge it records)
@@ -2414,6 +2424,7 @@ export async function mergeWorker(logDir: string, id: string, opts: Parameters<t
     if (reverted) throw reverted; // its message already ends with the MERGE REVERTED line: never re-wrapped, it stays last exactly once
     throw e;
   } finally {
+    releaseLock();
     if (mark && existsSync(dir!) && keepMarker(dir!)?.startsWith(MERGE_KEEP)) rmSync(join(dir!, KEEP_FILE), { force: true });
   }
 }
