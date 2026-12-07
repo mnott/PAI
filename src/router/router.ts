@@ -192,11 +192,12 @@ export function stripThinking(body: Record<string, unknown>): Record<string, unk
 }
 
 /**
- * Replace every image block (user content and inside tool_result content, whole history) by a text note, for a
- * provider whose model serves without vision: a server answers 400 to any image block, and a continuation replays it.
+ * Replace every image or document block (user content and inside tool_result content, whole history) by a text note,
+ * for a provider whose model serves without vision: a server answers 400 to any such block, and a continuation replays it.
  */
 export function stripImages(body: Record<string, unknown>, provider: string): Record<string, unknown> {
-  const note = { type: "text", text: `[image omitted: ${provider} serves this model without vision; read the file as text instead (pdftotext, file, identify)]` };
+  const imageNote = { type: "text", text: `[image omitted: ${provider} serves this model without vision; read the file as text instead (pdftotext, file, identify)]` };
+  const documentNote = { type: "text", text: `[PDF omitted: ${provider} serves this model without vision; read it as text instead (pdftotext -layout <file>)]` };
   let changed = false;
   const fix = (blocks: unknown[]): unknown[] =>
     blocks.map((b) => {
@@ -204,7 +205,11 @@ export function stripImages(body: Record<string, unknown>, provider: string): Re
       const blk = b as { type?: string; content?: unknown };
       if (blk.type === "image") {
         changed = true;
-        return note;
+        return imageNote;
+      }
+      if (blk.type === "document") {
+        changed = true;
+        return documentNote;
       }
       if (blk.type === "tool_result" && Array.isArray(blk.content)) return { ...blk, content: fix(blk.content) };
       return b;
