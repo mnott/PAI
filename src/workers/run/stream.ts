@@ -98,21 +98,9 @@ export function bashCommand(input: unknown): string {
   return "";
 }
 
-/** A scratch location: never repo progress (.pai-scratch anywhere, /tmp, the OS temp dirs). */
-export function isScratchPath(p: string): boolean {
-  return /(?:^|\/)\.pai-scratch(?:\/|$)/.test(p) || /^(?:\/private)?\/(?:tmp|var\/folders)\//.test(p);
-}
-
-/**
- * A tool call that counts as progress for the stall escalation: an Edit/Write/NotebookEdit of a file outside scratch
- * dirs, or a git commit. A Bash command never counts by its first word (mkdir/touch of scratch, cd, ls, grep chains).
- */
+/** A tool call that counts as progress for the stall escalation: an edit, a write or a git commit. */
 export function isProgressTool(name: string, input: unknown): boolean {
-  if (name === "Edit" || name === "Write" || name === "MultiEdit" || name === "NotebookEdit") {
-    const i = (typeof input === "object" && input !== null ? input : {}) as { file_path?: unknown; notebook_path?: unknown };
-    const path = typeof i.file_path === "string" ? i.file_path : typeof i.notebook_path === "string" ? i.notebook_path : "";
-    return !(path && isScratchPath(path));
-  }
+  if (name === "Edit" || name === "Write" || name === "MultiEdit" || name === "NotebookEdit") return true;
   return name === "Bash" && /\bgit\s+(?:-C\s+\S+\s+)?commit\b/.test(bashCommand(input));
 }
 
@@ -127,7 +115,7 @@ export function isConvergenceCommand(command: string): boolean {
  * script is not a write — the script's own output only counts through these.
  */
 export function bashWrites(command: string): boolean {
-  return />>?/.test(command) || /\btee\b/.test(command) || /\bgit\s+(?:-C\s+\S+\s+)?commit\b/.test(command) || /\b(?:cp|mv)\b/.test(command);
+  return />>?/.test(command) || /\btee\b/.test(command) || /\bgit\s+(?:-C\s+\S+\s+)?commit\b/.test(command) || /\b(?:mkdir|cp|mv|touch)\b/.test(command);
 }
 
 /**
