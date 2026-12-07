@@ -225,10 +225,8 @@ export function liveLoadWatchDeps(logDir: string, _mode?: string): LoadWatchDeps
     write: (r) => {
       try {
         appendLoadLog(loadLogPath(), r);
-        mkdirSync(join(readingFile(), ".."), { recursive: true });
-        writeFileSync(readingFile(), JSON.stringify(r), "utf8");
       } catch {
-        /* the status file / sample log is a courtesy */
+        /* the sample log is a courtesy */
       }
     },
     now: () => Date.now(),
