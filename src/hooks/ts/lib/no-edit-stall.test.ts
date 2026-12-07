@@ -10,6 +10,8 @@ import { activeAntipattern, resetAntipatternCache, shippedAntipattern } from "./
 import { loadLoopState, logHookError, loopStateFile, saveLoopState } from "./loop-guard-state.js";
 import { announcesAction, announcedActionDecision } from "../../../workers/run/announced-action.js";
 import { paramsForModel, perModelEntry } from "./antipattern-lifecycle.js";
+import { claimsRunning, stopDecision } from "./claimed-running.js";
+import type { WorkerStatus } from "../../../workers/status.js";
 
 const yamlDoc = parse(readFileSync("antipatterns/tool-loop/no-edit-stall.yaml", "utf8"));
 const params = yamlDoc.detector.params as Record<string, unknown>;

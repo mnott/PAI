@@ -42,6 +42,43 @@ export const SHIPPED_ANTIPATTERNS: Record<string, unknown>[] = [
     "source": "final-text/announced-no-action.yaml"
   },
   {
+    "id": "claimed-running",
+    "layer": "behaviour",
+    "status": "stable",
+    "mode": "enforce",
+    "version": 1,
+    "created": "2026-12-07",
+    "category": "final-text",
+    "detector": {
+      "kind": "claimed-running",
+      "params": {
+        "max_chars": 4000,
+        "claim": "is running|now running|running as a worker|in progress|underway|building|waiting for (the )?(worker|build|test)|läuft|laeuft|ist gestartet",
+        "worker_id": "\\d{8}-\\d{6}-\\d+"
+      }
+    },
+    "action": "continue",
+    "message": "You wrote that work is running, but nothing of this session runs. Say that exactly, or start what you claimed.",
+    "tests": {
+      "match": [
+        "The fix is now running as a worker while I prepare the release.",
+        "Der Build läuft."
+      ],
+      "no_match": [
+        "The build finished and all tests pass.",
+        "Done."
+      ]
+    },
+    "provenance": {
+      "date": "2026-12-07",
+      "model": "operator",
+      "observed": "L0 said the fix is running while worker was queued",
+      "ref": "voiceink-2026-12-07"
+    },
+    "proxy": "monitor",
+    "source": "final-text/claimed-running.yaml"
+  },
+  {
     "id": "unparsed-tool-call",
     "layer": "behaviour",
     "status": "stable",
