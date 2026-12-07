@@ -67,6 +67,7 @@ import { executeUhpRun } from "./execute-uhp.js";
 import { carryGoals } from "../note-delivery.js";
 import { applyModeToConfig } from "../mode.js";
 import { gatekeeperSession, localOnlyStartCheck } from "../local-only.js";
+import { guardLocalDispatch } from "../dispatch-guard.js";
 import { parseHarnessFlag, resolveHarnessProvider } from "../uhp.js";
 
 /** A spec file's text for the topic pick; unreadable = no brief, never a thrown start. */
@@ -260,6 +261,26 @@ export async function runWorker(opts: RunOptions): Promise<number> {
       route = routed.route;
       providerFlag = routed.providerFlag ?? undefined;
       if (providerFlag) providerWhy = `routing policy: ${route.policy}`;
+    }
+  }
+  // dispatch guard (dispatch-guard.ts): a vague spec from L0 never lands on a local L2 directly; it starts as orchestrate (L1, cloud)
+  {
+    const guard = guardLocalDispatch({
+      opts, config, env: process.env, headless: parseRunnerArgs(opts.claudeArgs).headless, readFile: safeReadText,
+      route, providerFlag, className: routeClassOf(opts),
+    });
+    if (guard && !opts.quiet) process.stderr.write(`pai worker: ${guard.note}\n`);
+    if (guard?.kind === "reroute") {
+      opts = { ...opts, className: "orchestrate", orchestrate: true };
+      route = undefined;
+      providerFlag = opts.providerFlag;
+      providerWhy = opts.providerFlag ? "flag: --provider" : undefined;
+      const rerouted = await routeRun(config, logDir, { ...opts, className: "orchestrate", ...(frozenModelCloud ? { cloud: true } : {}) });
+      if (rerouted) {
+        route = rerouted.route;
+        providerFlag = rerouted.providerFlag ?? undefined;
+        if (providerFlag) providerWhy = `routing policy: ${route.policy}`;
+      }
     }
   }
 
