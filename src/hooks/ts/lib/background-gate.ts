@@ -42,6 +42,18 @@ function allowedStart(command: string): boolean {
 /** Single-quote `s` for a shell. */
 const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
+/** A foreground command that detaches work: trailing `&`, or a nohup / setsid / disown command. Returns the command without the trailing `&`, else null. */
+function detachedForm(command: string): string | null {
+  const trailing = /[^&\s]\s*&\s*$/.test(command);
+  const words = parseCommand(command).some((s) => {
+    let i = 0;
+    while (i < s.words.length && isAssignment(s.words[i])) i++;
+    return ["nohup", "setsid", "disown"].includes(s.words[i] ?? "");
+  });
+  if (!trailing && !words) return null;
+  return trailing ? command.replace(/\s*&\s*$/, "") : command;
+}
+
 /**
  * The pane-wrapped form of a background command that is not an allowed start, or null when it
  * needs no rewrite (foreground, worker, already an allowed start).
@@ -51,11 +63,18 @@ export function backgroundRewrite(
   env: Record<string, string | undefined>
 ): string | null {
   if (env.PAI_WORKER === "1") return null;
-  if (input?.run_in_background !== true || typeof input.command !== "string") return null;
+  if (typeof input?.command !== "string") return null;
   if (allowedStart(input.command)) return null;
-  const raw = typeof input.description === "string" && input.description.trim() ? input.description : input.command;
+  let command = input.command;
+  if (input.run_in_background !== true) {
+    // foreground detaching tricks get the same pane as an explicit background call
+    const d = detachedForm(command);
+    if (d === null) return null;
+    command = d;
+  }
+  const raw = typeof input.description === "string" && input.description.trim() ? input.description : command;
   const label = raw.replace(/\s+/g, " ").trim().slice(0, 60).replace(/["$`\\]/g, "");
-  return `pai pane run --label "${label}" -- zsh -c ${shQuote(input.command)}`;
+  return `pai pane run --label "${label}" -- zsh -c ${shQuote(command)}`;
 }
 
 export function backgroundReason(

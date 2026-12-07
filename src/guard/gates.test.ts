@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ensureOwnPane } from "../cli/self-pane.js";
 import { spawnSync } from "node:child_process";
 import { decideSleepPollGate } from "../hooks/ts/lib/sleep-poll-gate.js";
 import { decideSamplerGate } from "../hooks/ts/lib/sampler-gate.js";
@@ -92,6 +93,16 @@ describe("background pane gate: worker verbs run in the background, everything e
   it("leaves setup steps before an allowed pane run unchanged", () => {
     expect(bg("zsh -n a.sh && pai pane run --label x -- zsh a.sh")).toBeNull();
     expect(bg("cd /w && printf 'a' > a.sh && mkdir -p d && FOO=1 pai pane run --label x -- zsh a.sh")).toBeNull();
+  });
+  it("wraps foreground detaching tricks (trailing &, nohup, setsid) into a pane; workers untouched", () => {
+    const fg = (command: string, env: Record<string, string> = {}) => decidePreGates({ tool: "Bash", input: { command }, cwd: "/w/tree", env }, { bash: { localAnswer: () => "" } });
+    const a = fg("sleep 300 &");
+    expect(a?.updatedInput?.command).toBe(`pai pane run --label "sleep 300" -- zsh -c 'sleep 300'`);
+    expect(a?.updatedInput?.run_in_background).toBe(true);
+    expect(fg("nohup x.sh")?.updatedInput?.command).toContain("pai pane run");
+    expect(fg("setsid y")?.updatedInput?.run_in_background).toBe(true);
+    expect(fg("echo a && echo b")?.updatedInput).toBeUndefined();
+    expect(fg("sleep 300 &", { PAI_WORKER: "1" })?.updatedInput).toBeUndefined();
   });
   it("leaves worker sessions untouched", () => {
     const d = decidePreGates({ tool: "Bash", input: { command: "sleep 5", run_in_background: true }, cwd: "/w/tree", env: { PAI_WORKER: "1" } }, { bash: { localAnswer: () => "" } });
@@ -429,5 +440,23 @@ describe("host simulator guard", () => {
     const d = decidePreGates({ tool: "Bash", input: { command: "open -a Simulator" }, cwd: "/w", env: {} }, { bash: { localAnswer: () => "x" } } as never);
     expect(d?.action).toBe("deny");
     expect(d?.message).toContain("vmac run");
+  });
+});
+
+
+describe("ensureOwnPane", () => {
+  const run = (env: Record<string, string>) => {
+    const calls: string[][] = [];
+    const code = ensureOwnPane("L", ["build", "run", "--", "x"], env, (c, a) => (calls.push([c, ...a]), 7), () => {});
+    return { code, calls };
+  };
+  it("interactive re-execs inside pane run and returns its code", () => {
+    const r = run({});
+    expect(r.code).toBe(7);
+    expect(r.calls).toEqual([["pai", "pane", "run", "--label", "L", "--", "pai", "build", "run", "--", "x"]]);
+  });
+  it("worker and already-in-pane do not re-exec", () => {
+    expect(run({ PAI_WORKER: "1" })).toEqual({ code: null, calls: [] });
+    expect(run({ PAI_PANE_RUN: "1" })).toEqual({ code: null, calls: [] });
   });
 });
