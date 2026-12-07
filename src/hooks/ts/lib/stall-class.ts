@@ -22,6 +22,10 @@ export function isCodeChangingClass(cls: string | undefined): boolean {
  * The deliverable a run works to: the declared value (--deliverable / PAI_WORKER_DELIVERABLE) when it is one,
  * otherwise the class gate's default — code-changing classes work to a commit, everything else to a report.
  */
-export function effectiveDeliverable(declared: unknown, className: string | undefined): Deliverable {
-  return parseDeliverable(declared) ?? (isCodeChangingClass(className) ? "change" : "findings");
+export function effectiveDeliverable(declared: unknown, className: string | undefined, explicit = false): Deliverable {
+  const d = parseDeliverable(declared);
+  // safety net: a code-changing class keeps the change-job stall rule unless the operator asked for findings
+  // with an explicit --deliverable (an inherited or stale "findings" must not exempt an implement worker)
+  if (d === "findings" && !explicit && isCodeChangingClass(className)) return "change";
+  return d ?? (isCodeChangingClass(className) ? "change" : "findings");
 }

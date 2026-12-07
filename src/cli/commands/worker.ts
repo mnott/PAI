@@ -253,6 +253,7 @@ export function buildRunPlan(ctx: RunContext): RunPlan {
       allowTests: o["allow-tests"] === true ? true : undefined,
       allowDbWrites: o["allow-db-writes"] === true ? true : undefined,
       deliverable: o.deliverable === undefined ? undefined : deliverableOf(o.deliverable),
+      deliverableExplicit: o.deliverable === undefined ? undefined : true,
       codeGraph: o["code-graph"] === undefined ? undefined : codeGraphOf(o["code-graph"]),
       sandboxFlag: o.sandbox === true ? true : undefined,
       // internal: repeatable --prune-file is passed only by `pai tests prune --apply` (src/testgov/prune.ts)
@@ -587,6 +588,7 @@ const resumeCommand: CommandDef = {
         ...(process.env[HOST_TERM_ENV] ? { _hostTerm: process.env[HOST_TERM_ENV] } : {}),
         // the resumed run keeps the old run's deliverable: without it the class gate reads "findings" and the convergence rule exempts it
         ...(old.deliverable ? { deliverable: old.deliverable } : {}),
+        ...(old.deliverableExplicit ? { deliverableExplicit: true } : {}),
         // the code-graph decision follows the job too, so an A/B arm keeps its brief across a resume
         ...(old.codeGraph ? { codeGraph: old.codeGraph } : {}),
         approvedBy: str(ctx.opts["approved-by"]),
