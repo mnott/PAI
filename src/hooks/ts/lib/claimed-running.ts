@@ -38,8 +38,19 @@ export function claimsRunning(text: string | undefined): boolean {
   if (!t) return false;
   const p = params();
   if (p.max_chars && t.length > p.max_chars) return false;
-  return new RegExp(p.claim, "i").test(t);
+  const re = new RegExp(p.claim, "ig");
+  for (const sentence of t.split(/(?<=[.!?])\s+|\n+/)) {
+    if (ENDED.test(sentence)) continue;
+    for (const m of sentence.matchAll(re)) {
+      if (!NEGATION.test(sentence.slice(0, m.index))) return true;
+    }
+  }
+  return false;
 }
+
+/** Words before a claim that negate it, and words that say the thing has ended. */
+const NEGATION = /\b(nothing|no|not|none|nichts|kein\w*|nicht)\b|n't\b/i;
+const ENDED = /\b(finished|done|released)\b/i;
 
 const hhmm = (s: string | undefined): string => {
   const d = new Date(s ?? "");
