@@ -8,7 +8,7 @@ import { capacityGate, sessionScopeKey, currentBuildId, providerCap, instanceUp,
 import { setWorkerPaused } from "./engine-control.js";
 import { finishDeferredMoves, rerouteWorker } from "./reroute.js";
 import { requeueStaleWaiters } from "./stale-requeue.js";
-import { localIdleLine } from "./local-idle.js";
+import { localIdleLine, localIdleTick, readLocalIdle, type LocalSample } from "./local-idle.js";
 import { filterBySession, sortBySession, buildQueueTable, plainWording, readTaskText, renderQueueTable, stateBadge, taskSummary, type TableInput } from "./queue-table.js";
 import type { SchedSnapshot } from "../router/scheduler.js";
 import { runGlobalDeep, runRowAction, runSessionAction } from "./queue-ops.js";
@@ -1027,5 +1027,26 @@ describe("worker lines name the serving instance with its runtime label", () => 
     // no lastInstance: the old rendering stays
     const w0 = { id: "w4", provider: "signal-2", model: "signal-2-flash-next-gyro-s", state: "running", cwd: "/x" } as unknown as WorkerStatus;
     expect(providerTag(w0, c, null, undefined, rt)).toBe("[signal-2]");
+  });
+});
+
+describe("local-idle during a freeze", () => {
+  it("a frozen tick writes the GPU sample and sends no nudge; a stale file reads GPU –", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lidle-"));
+    const sent: string[] = [];
+    const msg = { lastError: "", send: async (...a: unknown[]) => { sent.push(String(a)); return true; } } as never;
+    const wcfg = { localIdle: { enabled: true, gpuBelowPct: 5, minutes: 0, backoffMinutes: 0 } } as unknown as WorkersConfig;
+    const sample: LocalSample = { at: QNOW, gpuPct: 92, providers: [{ provider: "p", cap: 4, workers: [{ id: "w1", activity: "build" }], queued: 0 }] } as never;
+    const state = { current: { idleSince: 123, lastNudge: {} } };
+    const out = await localIdleTick(dir, wcfg, msg, { sample: async () => sample, now: () => QNOW, frozen: true }, state);
+    expect(out).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(state.current.idleSince).toBe(123);
+    const f = readLocalIdle(dir)!;
+    expect(f.gpuPct).toBe(92);
+    expect(f.at).toBe(new Date(QNOW).toISOString());
+    expect(localIdleLine(f, QNOW + 60_000)).toContain("GPU 92%");
+    expect(localIdleLine(f, QNOW + 121_000)).toBe("GPU –");
+    rmSync(dir, { recursive: true, force: true });
   });
 });

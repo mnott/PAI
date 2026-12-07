@@ -826,9 +826,10 @@ export function startWorkerSupervisor(): void {
 
   // the local model must not idle while its workers build: sampled every 30 s, one nudge per backoff
   const localIdle = setInterval(() => {
-    if (isFrozen()) return;
+    // frozen: still persist the GPU/temperature sample (benchmarks run during a freeze), no nudges
+    const frozen = isFrozen();
     const w = readWorkersSection().workers;
-    void once("local-idle", () => localIdleTick(workersLogDir(w), w, runMessenger(workersLogDir(w)))).catch(() => undefined);
+    void once("local-idle", () => localIdleTick(workersLogDir(w), w, runMessenger(workersLogDir(w)), { frozen })).catch(() => undefined);
   }, 30_000);
   localIdle.unref();
 
