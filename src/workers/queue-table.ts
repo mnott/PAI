@@ -311,6 +311,9 @@ function replacedIds(live: WorkerStatus[]): Set<string> {
   return out;
 }
 
+/** A started job holding a queue ticket: ps shows it as "in line" (running, but waiting for its slot). */
+export const inLineForSlot = (s: Pick<WorkerStatus, "state" | "paused" | "restarting" | "id">, ticket: { has(id: string): boolean }): boolean => s.state === "running" && !s.paused && !s.restarting && ticket.has(s.id);
+
 export function buildQueueTable(i: TableInput): TableRow[] {
   const stMs = (s: WorkerStatus): number => {
     const t = Date.parse((s.started ?? "").replace(" ", "T"));
@@ -355,7 +358,7 @@ export function buildQueueTable(i: TableInput): TableRow[] {
     return started >= cap + extraMax ? `the limit of started jobs on ${provider} is reached (${started} of ${cap} slots + ${extraMax} over)` : undefined;
   };
   // a started job (running, not parked, not restarting) that holds a queue ticket lent its slot during a long tool run and waits to take one back: it RUNS, it is not a waiting job
-  const startedWaiting = (s: WorkerStatus): boolean => s.state === "running" && !s.paused && !s.restarting && ticket.has(s.id);
+  const startedWaiting = (s: WorkerStatus): boolean => inLineForSlot(s, ticket);
   const live = i.statuses.filter((s) => deepIds.has(s.id) || s.state === "running" || s.state === "queued" || ticket.has(s.id));
   const gone = replacedIds(live);
   const summaryOf = (s: WorkerStatus): string | undefined => {

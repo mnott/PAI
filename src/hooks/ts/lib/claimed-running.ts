@@ -8,6 +8,8 @@ import { dispositionOf } from "./antipattern-lifecycle.js";
 import { isWorkerSession } from "./worker-session.js";
 import { loadStatuses, type WorkerStatus } from "../../../workers/status.js";
 import { workerInScope, scopeKey } from "../../../workers/scope.js";
+import { inLineForSlot } from "../../../workers/queue-table.js";
+import { queueRows } from "../../../workers/capacity.js";
 import { loadRegistry } from "../../../workers/pane.js";
 
 interface Params {
@@ -33,35 +35,37 @@ const hhmm = (s: string | undefined): string => {
 };
 
 /** The block message for a claim the live state does not back, or null (no claim, or the claim holds). */
-export function claimedRunningMessage(text: string, workers: WorkerStatus[], panes: { worker: string }[], now = Date.now()): string | null {
-  void now;
+export function claimedRunningMessage(text: string, workers: WorkerStatus[], panes: { worker: string }[], tickets: Set<string> = new Set()): string | null {
   if (!claimsRunning(text)) return null;
   const p = params();
-  const running = workers.filter((w) => w.state === "running");
-  const queued = workers.filter((w) => w.state === "queued");
+  // queued = waiting for a slot: state "queued", or running with a queue ticket (the "in line" row of pai worker ps)
+  const isQueued = (w: WorkerStatus): boolean => w.state === "queued" || inLineForSlot(w, tickets);
+  const running = workers.filter((w) => w.state === "running" && !isQueued(w));
+  const queued = workers.filter(isQueued);
   const named = (text.match(new RegExp(p.worker_id, "g")) ?? []).map((id) => workers.find((w) => w.id === id)).find((w) => w);
   const tail = "Say that exactly, or start what you claimed.";
   if (named) {
-    if (named.state === "running") return null;
-    if (named.state === "queued") {
+    if (isQueued(named)) {
       const rest = running.length ? "" : " and nothing of this session runs";
       return `You wrote that work is running, but ${named.id} is queued (in line, ${named.turns ?? 0} turns)${rest}. ${tail}`;
     }
+    if (named.state === "running") return null;
     return `You wrote that work is running, but ${named.id} ${named.state} (ended rc=${named.rc ?? "?"} at ${hhmm(named.updated)}): read its result and act.`;
   }
   if (running.length) return null;
   const byId = new Map(workers.map((w) => [w.id, w]));
-  if (panes.some((pn) => byId.get(pn.worker)?.state === "running")) return null;
+  if (panes.some((pn) => (byId.get(pn.worker)?.state === "running" && !isQueued(byId.get(pn.worker)!)))) return null;
   if (queued.length) return `You wrote that work is running, but ${queued.map((w) => w.id).join(", ")} ${queued.length > 1 ? "are" : "is"} queued and nothing of this session runs. ${tail}`;
   return `You wrote that work is running, but nothing of this session runs (no running worker, no open pane). ${tail}`;
 }
 
 /** This session's worker statuses and open panes; null when they cannot be read (the hook then passes). */
-export function liveStateForSession(logDir: string, term: string): { workers: WorkerStatus[]; panes: { worker: string }[] } | null {
+export function liveStateForSession(logDir: string, term: string): { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string> } | null {
   try {
     const workers = loadStatuses(logDir).filter((w) => workerInScope(w, term));
     const panes = loadRegistry(logDir, scopeKey(term));
-    return { workers, panes };
+    const tickets = new Set(queueRows(logDir, {}, undefined, workers).map((q) => q.id));
+    return { workers, panes, tickets };
   } catch {
     return null;
   }
@@ -91,7 +95,7 @@ export function stopDecision(
   logDir: string,
   stopHookActive: boolean,
   env: NodeJS.ProcessEnv = process.env,
-  live: (logDir: string, term: string) => { workers: WorkerStatus[]; panes: { worker: string }[] } | null = liveStateForSession,
+  live: (logDir: string, term: string) => { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string> } | null = liveStateForSession,
 ): { decision: "block"; reason: string } | null {
   if (stopHookActive || isWorkerSession(env)) return null;
   try {
@@ -101,7 +105,7 @@ export function stopDecision(
     if (dispositionOf(ap, text, env) !== "enforce") return null;
     const state = live(logDir, term);
     if (!state) return null;
-    const reason = claimedRunningMessage(text, state.workers, state.panes);
+    const reason = claimedRunningMessage(text, state.workers, state.panes, state.tickets);
     return reason ? { decision: "block", reason } : null;
   } catch {
     return null;
