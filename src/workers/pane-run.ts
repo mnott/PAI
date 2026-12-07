@@ -36,6 +36,9 @@ export interface PaneRunStatus {
   session?: string;
   /** The command line as started (`$ <command>` in the run's log): lets the queue match a waiter to the job it waits on. */
   command?: string;
+  /** The caller's iTerm session id (ITERM_SESSION_ID) and Claude session, when known: scope of the Stop check. */
+  term?: string;
+  spawnerSession?: string;
 }
 
 /** The worker id a `pai pane run` command waits on: its first `pai worker wait[-on] <id>` argument (none = not a waiter). */
@@ -296,6 +299,8 @@ export async function runInPane(o: PaneRunOptions): Promise<number> {
     startedMs: Date.now(),
     state: "running",
     log: logFile,
+    ...(env.ITERM_SESSION_ID ? { term: env.ITERM_SESSION_ID } : {}),
+    ...(env.CLAUDE_CODE_SESSION_ID ? { spawnerSession: env.CLAUDE_CODE_SESSION_ID } : {}),
     ...((env.PAI_SESSION_NAME || env.AIBROKER_SESSION_NAME || env.AIBROKER_SESSION) ? { session: env.PAI_SESSION_NAME || env.AIBROKER_SESSION_NAME || env.AIBROKER_SESSION } : {}),
   };
   const commandLine = o.command.join(" ");
