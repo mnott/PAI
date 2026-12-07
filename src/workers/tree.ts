@@ -101,13 +101,13 @@ export function assertChildAllowed(
  * A reroute restart is spawned detached from the daemon, so it does NOT inherit
  * PAI_WORKER_ID: without a fallback its first status write (queued included)
  * would carry parent=null and the reaper could never see who supervises it.
- * RERUN_OF_ENV names the run it continues (rerunFromEnv deletes its own copy,
- * but this runs before that): the restart inherits that run's parent.
+ * RERUN_OF_ENV names the run it continues (rerunFromEnv deletes its own copy
+ * before the run starts, so the run passes its `_restartOf` as `rerunOf`): the restart inherits that run's parent.
  */
-export function launchParent(explicit: string | undefined, env: NodeJS.ProcessEnv = process.env, logDir?: string): string | null {
+export function launchParent(explicit: string | undefined, env: NodeJS.ProcessEnv = process.env, logDir?: string, rerunOf?: string): string | null {
   const direct = explicit ?? parentFromEnv(env);
   if (direct) return direct;
-  const of = env[RERUN_OF_ENV];
+  const of = env[RERUN_OF_ENV] ?? rerunOf; // rerunFromEnv already deleted the env copy by the time a run starts: its _restartOf carries the id
   if (of && logDir) return loadStatus(logDir, of)?.parent ?? null;
   return null;
 }
