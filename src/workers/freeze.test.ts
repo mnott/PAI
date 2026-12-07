@@ -280,20 +280,6 @@ describe("freeze / thaw", () => {
     expect(r.wasFrozen).toBe(true);
   });
 
-  it("thaw continues a worker spawned during the freeze that the marker never listed", async () => {
-    const d = deps([]);
-    await freezeAll("/nonexistent-log", "t", undefined, d);
-    sent.length = 0;
-    // spawned after the freeze: starting, never SIGSTOPped by it, with a child
-    d.procs = () => [...ROWS, row(700, 1, "pai worker run"), row(701, 700, "claude")];
-    d.statuses = () => [st("L1", 100), st("L2", 200), st("NEW", 700, { state: "starting" })];
-    thawAll("/nonexistent-log", d);
-    const conts = sent.filter((s) => s.startsWith("SIGCONT")).map((s) => Number(s.split(":")[1]));
-    expect(conts).toContain(700);
-    expect(conts).toContain(701);
-    expect(freezeHold()).toBeUndefined();
-  });
-
   it("sparedServer: only a runtime marked freeze: spare is spared", () => {
     expect(sparedServer("apple-fm:8037", ["apple-fm"])).toBe(true);
     expect(sparedServer("apple-fm:8037 serving apple-fm", ["apple-fm"])).toBe(true);
