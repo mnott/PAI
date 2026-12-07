@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 
 import { isWorkerSession, isDaemonLlmSession } from "../lib/worker-session.js";
+import { stopDecision } from "../lib/claimed-running.js";
+import { workersLogDir } from "../../../workers/paths.js";
+import { readWorkersSection } from "../../../workers/config.js";
 import { setTabTitle } from "../lib/tab-title.js";
 import { readFileSync, existsSync, unlinkSync } from 'fs';
 import { join, basename, dirname } from 'path';
@@ -564,6 +567,18 @@ async function main() {
   }
 
   const lines = transcript.trim().split('\n');
+
+  // L0 said work is running while nothing of this session runs: block once with the real state.
+  try {
+    const logDir = workersLogDir(readWorkersSection().workers);
+    const d = stopDecision(lines, process.env.ITERM_SESSION_ID ?? '', logDir, stopHookActive);
+    if (d) {
+      console.log(JSON.stringify(d));
+      return;
+    }
+  } catch {
+    /* fail open */
+  }
 
   // ---------------------------------------------------------------------------
   // Mid-session auto-save check

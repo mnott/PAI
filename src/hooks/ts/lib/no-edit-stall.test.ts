@@ -10,6 +10,8 @@ import { activeAntipattern, resetAntipatternCache, shippedAntipattern } from "./
 import { loadLoopState, logHookError, loopStateFile, saveLoopState } from "./loop-guard-state.js";
 import { announcesAction, announcedActionDecision } from "../../../workers/run/announced-action.js";
 import { paramsForModel, perModelEntry } from "./antipattern-lifecycle.js";
+import { claimsRunning, stopDecision } from "./claimed-running.js";
+import type { WorkerStatus } from "../../../workers/status.js";
 
 const yamlDoc = parse(readFileSync("antipatterns/tool-loop/no-edit-stall.yaml", "utf8"));
 const params = yamlDoc.detector.params as Record<string, unknown>;
@@ -752,5 +754,39 @@ describe("wait on a build, test or child is progress", () => {
     const calls: Call[] = [rd(0), rd(1)];
     for (let i = 0; i < 60; i++) calls.push(["Bash", "tools/build.sh x --wait"]);
     expect(run(calls).some((s) => s.deny)).toBe(false);
+  });
+});
+
+describe("claimed-running Stop check", () => {
+  const W = (id: string, o: Partial<WorkerStatus> = {}): WorkerStatus => ({ id, pid: 1, label: "x", state: "running", turns: 3, started: "2026-12-07 10:00:00", updated: "2026-12-07 10:05:00", ...o }) as WorkerStatus;
+  const say = (t: string): string[] => [JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: t }] } })];
+  const CLAIM = "The fix is now running as a worker.";
+  const dec = (text: string, workers: WorkerStatus[], tickets: string[] = [], active = false, env: NodeJS.ProcessEnv = {}) =>
+    stopDecision(say(text), "t", "/nonexistent", active, env, () => ({ workers, panes: [], tickets: new Set(tickets) }));
+
+  it("claim and nothing live blocks", () => {
+    expect(dec(CLAIM, [])?.reason).toContain("nothing of this session runs");
+  });
+  it("claim naming a worker in line (running, 0 turns, ticket) blocks naming queued", () => {
+    const id = "20261207-165443-59453";
+    const r = dec(`${CLAIM} ${id}`, [W(id, { turns: 0 })], [id]);
+    expect(r?.reason).toContain("queued");
+    expect(r?.reason).toContain(id);
+  });
+  it("claim with a worker running with turns passes", () => {
+    expect(dec(CLAIM, [W("20261207-100000-1")])).toBeNull();
+  });
+  it("claim naming a worker that failed blocks naming the rc", () => {
+    const id = "20261207-100000-2";
+    expect(dec(`${CLAIM} ${id}`, [W(id, { state: "failed", rc: 1 })])?.reason).toContain("rc=1");
+  });
+  it("no claim passes", () => {
+    expect(dec("The build finished and all tests pass.", [])).toBeNull();
+  });
+  it("worker session passes", () => {
+    expect(dec(CLAIM, [], [], false, { PAI_WORKER: "1" })).toBeNull();
+  });
+  it("second stop (stop_hook_active) passes", () => {
+    expect(dec(CLAIM, [], [], true)).toBeNull();
   });
 });

@@ -93,6 +93,17 @@ const PARAM_CHECKS: Record<string, (p: Record<string, unknown>) => string | null
     }
     return null;
   },
+  "claimed-running": (p) => {
+    if (typeof p.claim !== "string" || typeof p.worker_id !== "string" || (p.max_chars !== undefined && !num(p.max_chars))) return "needs claim and worker_id (regex strings); max_chars optional number";
+    for (const r of [p.claim, p.worker_id]) {
+      try {
+        new RegExp(r);
+      } catch {
+        return `invalid regex ${r}`;
+      }
+    }
+    return null;
+  },
   "missing-path": () => null,
   "hook-source-read": () => null,
   "spec-paths": (p) => (p.max_tokens === undefined || num(p.max_tokens) ? null : "max_tokens must be a number"),
