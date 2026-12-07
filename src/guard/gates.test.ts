@@ -451,12 +451,15 @@ describe("ensureOwnPane", () => {
     return { code, calls };
   };
   it("interactive re-execs inside pane run and returns its code", () => {
-    const r = run({});
+    const r = run({ CLAUDECODE: "1" });
     expect(r.code).toBe(7);
     expect(r.calls).toEqual([["pai", "pane", "run", "--label", "L", "--", "pai", "build", "run", "--", "x"]]);
   });
   it("worker and already-in-pane do not re-exec", () => {
-    expect(run({ PAI_WORKER: "1" })).toEqual({ code: null, calls: [] });
-    expect(run({ PAI_PANE_RUN: "1" })).toEqual({ code: null, calls: [] });
+    expect(run({ CLAUDECODE: "1", PAI_WORKER: "1" })).toEqual({ code: null, calls: [] });
+    expect(run({ CLAUDECODE: "1", PAI_PANE_RUN: "1" })).toEqual({ code: null, calls: [] });
+  });
+  it("no Claude session (launchd, cron, daemon, terminal) does not re-exec", () => {
+    expect(run({})).toEqual({ code: null, calls: [] });
   });
 });

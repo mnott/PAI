@@ -16,6 +16,7 @@ const realExec: SelfPaneExec = (cmd, args) => spawnSync(cmd, args, { stdio: "inh
 
 /** True when this process was started by an interactive session outside any pane. */
 export function needsOwnPane(env: Record<string, string | undefined>): boolean {
+  if (!env.CLAUDECODE) return false; // launchd, cron, daemon, hooks, plain terminals run in place
   if (env.PAI_WORKER === "1" || env.PAI_NO_SELF_PANE === "1") return false;
   if (env[PANE_RUN_ENV] === "1" || env[PANE_EXEC_ENV]) return false;
   return true;
