@@ -252,3 +252,53 @@ describe("proxy end-to-end: loop-guard stop writes the capture", () => {
     }
   });
 });
+
+describe("proxy: no-vision loopback provider", () => {
+  it("replaces image blocks (also inside tool_result) before translation; vision:true keeps them", async () => {
+    const seen: string[] = [];
+    const fake = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        seen.push(body);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { content: "ok" } }] }));
+      });
+    });
+    await new Promise<void>((r) => fake.listen(0, "127.0.0.1", () => r()));
+    const baseUrl = `http://127.0.0.1:${(fake.address() as { port: number }).port}`;
+    const img = { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } };
+    const req = {
+      model: "m",
+      max_tokens: 10,
+      messages: [
+        { role: "user", content: [{ type: "text", text: "look" }, img] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [img] }] },
+      ],
+    };
+    const dir = tempDir();
+    const resolve: ProviderResolver = () => ({
+      local: provider(baseUrl),
+      seeing: { ...provider(baseUrl), vision: true } as WorkerProvider,
+    });
+    const server = createProxyServer({ resolveProvider: resolve, captureLogDir: dir });
+    const port = await listenProxy(server, 0);
+    try {
+      for (const name of ["local", "seeing"]) {
+        const res = await fetch(`http://127.0.0.1:${port}/${name}/v1/messages`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(req),
+        });
+        expect(res.status).toBe(200);
+      }
+      expect(seen[0]).not.toContain("AAAA");
+      expect(seen[0]).toContain("image omitted");
+      expect(seen[1]).not.toContain("image omitted");
+    } finally {
+      server.close();
+      fake.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

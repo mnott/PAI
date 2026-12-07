@@ -28,7 +28,8 @@ import {
   OpenAiStreamTranslator,
   type AnthropicRequest,
 } from "./translate.js";
-import { LOOPBACK_HOST } from "../../utils/loopback.js";
+import { LOOPBACK_HOST, isLoopbackUrl } from "../../utils/loopback.js";
+import { stripImages } from "../../router/router.js";
 import { loadConfig } from "../../daemon/config.js";
 import {
   GUARD_MAX_BYTES,
@@ -169,8 +170,13 @@ async function handleMessages(
     return;
   }
 
+  // no vision: a loopback provider unless workers.yaml says `vision: true`; a remote one unless `vision: false`
+  const base = provider.baseUrl ?? provider.upstreamUrl;
+  const noVision = !(provider.vision ?? !isLoopbackUrl(base ?? ""));
+  const strippedBody = noVision ? stripImages(reqBody as Record<string, unknown>, providerName) : reqBody;
+
   const model = provider.models.default;
-  const openaiBody = anthropicToOpenAi(reqBody, model, provider.sampling);
+  const openaiBody = anthropicToOpenAi(strippedBody as AnthropicRequest, model, provider.sampling);
   opts.onUpstreamRequest?.(`${provider.upstreamUrl}/chat/completions`, openaiBody);
 
   // loop capture: the run id Claude Code carries (metadata.user_id = session id);
