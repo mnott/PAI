@@ -115,7 +115,7 @@ export function longestTimeoutSecs(command: string): number {
 const L0_FOREGROUND_LIMIT_SECS = 120;
 const L0_LONG_FOREGROUND_REASON =
   "L0 never runs a long command in the foreground (it blocks the operator's session): " +
-  "run it with run_in_background: true (the harness notifies when it exits), or hand it to a worker";
+  "run it with run_in_background: true (it will be wrapped into a pane automatically; the harness notifies when it exits), or hand it to a worker";
 
 /**
  * A headless worker (`claude -p`) has no re-invocation: ending its turn ends

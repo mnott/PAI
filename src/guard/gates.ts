@@ -18,7 +18,7 @@ import { modelServerReason } from "../hooks/ts/lib/model-server-guard.js";
 import { hostSimulatorReason } from "../hooks/ts/lib/host-simulator-guard.js";
 import { apiKeySetMatch, API_KEY_SET_REASON } from "../hooks/ts/lib/api-key-gate.js";
 import { headlessReason } from "../hooks/ts/lib/headless-gate.js";
-import { backgroundReason } from "../hooks/ts/lib/background-gate.js";
+import { backgroundReason, backgroundRewrite } from "../hooks/ts/lib/background-gate.js";
 import { decideSleepPollGate } from "../hooks/ts/lib/sleep-poll-gate.js";
 import { decideSamplerGate } from "../hooks/ts/lib/sampler-gate.js";
 import { raiseWaitTimeout } from "../hooks/ts/lib/wait-timeout.js";
@@ -155,7 +155,7 @@ export function decidePreGates(c: Call, g: GateSet): Decision | null {
   }
   let memoNote: string | undefined;
   if (g.bash) {
-    const ti = c.input as { run_in_background?: boolean; command?: string; timeout?: number } | undefined;
+    const ti = c.input as { run_in_background?: boolean; command?: string; description?: string; timeout?: number } | undefined;
     // a plain build invocation is routed through the queue instead of denied
     const buildRewrite = isBash && typeof ti?.command === "string" && ti.command === (command ?? ti.command) ? buildGateRewrite(ti.command, c.cwd) : null;
     const why = !isBash
@@ -166,7 +166,7 @@ export function decidePreGates(c: Call, g: GateSet): Decision | null {
           headlessReason(command ?? ti.command, c.env, c.cwd) ??
           modelServerReason(command ?? ti.command, c.env, g.bash.localAnswer()) ??
           hostSimulatorReason(command ?? ti.command, c.env)
-        : null) ?? backgroundReason(ti, c.env);
+        : null);
     if (why) return deny(why, "bash-gate");
     if (isBash && typeof ti?.command === "string") {
       const m = memoryBashRules(command ?? ti.command, c.env, c.cwd);
@@ -177,6 +177,8 @@ export function decidePreGates(c: Call, g: GateSet): Decision | null {
     if (sp.decision === "deny") return deny(sp.reason, "sleep-poll-gate");
     const sg = decideSamplerGate({ tool_name: c.tool, tool_input: ti });
     if (sg.decision === "deny") return deny(sg.reason, "sampler-gate");
+    const bgWrap = isBash ? backgroundRewrite(ti, c.env) : null;
+    if (bgWrap) return { action: "allow", updatedInput: { ...ti, command: bgWrap }, message: "background command wrapped into a pane: " + bgWrap.slice(0, 120) };
     if (buildRewrite) return { action: "allow", updatedInput: { ...ti, command: buildRewrite.command }, message: [buildRewrite.note, memoNote].filter(Boolean).join("; ") };
     if (c.env.PAI_WORKER !== "1") {
       const raised = raiseWaitTimeout(ti);

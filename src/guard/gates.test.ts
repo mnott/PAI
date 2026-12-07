@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
 import { decideSleepPollGate } from "../hooks/ts/lib/sleep-poll-gate.js";
 import { decideSamplerGate } from "../hooks/ts/lib/sampler-gate.js";
 import { decidePreGates, decideWorkerGate } from "./gates.js";
@@ -80,9 +81,28 @@ describe("background pane gate: worker verbs run in the background, everything e
     expect(d?.message).toContain("a resume with text starts a new worker");
     expect(bg("pai pane run -- pai worker run -p x")?.action).toBe("deny");
   });
-  it("still requires a pane for unrelated background commands", () => {
-    expect(bg("sleep 5; echo x")?.action).toBe("deny");
-    expect(bg("nohup sh go.sh &")?.action).toBe("deny"); // a plain background job still needs a pane
+  it("wraps unrelated background commands into a pane instead of denying", () => {
+    const d = bg("sleep 5; echo x");
+    expect(d?.action).toBe("allow");
+    expect(d?.updatedInput?.command).toBe(`pai pane run --label "sleep 5; echo x" -- zsh -c 'sleep 5; echo x'`);
+    expect(d?.updatedInput?.run_in_background).toBe(true);
+    const e = decidePreGates({ tool: "Bash", input: { command: "make all", description: "build it", run_in_background: true }, cwd: "/w/tree", env: {} }, { bash: { localAnswer: () => "" } });
+    expect(e?.updatedInput?.command).toContain('--label "build it" --');
+  });
+  it("leaves setup steps before an allowed pane run unchanged", () => {
+    expect(bg("zsh -n a.sh && pai pane run --label x -- zsh a.sh")).toBeNull();
+    expect(bg("cd /w && printf 'a' > a.sh && mkdir -p d && FOO=1 pai pane run --label x -- zsh a.sh")).toBeNull();
+  });
+  it("leaves worker sessions untouched", () => {
+    const d = decidePreGates({ tool: "Bash", input: { command: "sleep 5", run_in_background: true }, cwd: "/w/tree", env: { PAI_WORKER: "1" } }, { bash: { localAnswer: () => "" } });
+    expect(d?.updatedInput).toBeUndefined();
+  });
+  it("wrapped command with single quotes round-trips through zsh -c", () => {
+    const cmd = `echo 'it'"'"'s' && echo "a b"`;
+    const out = bg(cmd)?.updatedInput?.command as string;
+    const m = out.match(/-- zsh -c (.*)$/s)!;
+    const r = spawnSync("zsh", ["-c", `printf %s ${m[1]}`], { encoding: "utf8" });
+    expect(r.stdout).toBe(cmd);
   });
 });
 
