@@ -14,6 +14,8 @@ import {
   RESTART_HEALTH_WINDOW_MS,
   RESTART_HEALTH_WINDOW_MAX_MS,
   restartHealthWindowMs,
+  runtimesUpBefore,
+  type UpBeforeProbes,
   type RestartGateDeps,
   type RestartHealthDeps,
 } from "./restart-health.js";
@@ -183,3 +185,52 @@ describe("checkRestartHealth with a frozen runtime", () => {
     expect(bad.failures.join(" ")).not.toContain("inkling-splash");
   });
 });
+
+describe("runtimesUpBefore demand set", () => {
+  const probes = (over: Partial<UpBeforeProbes> = {}): UpBeforeProbes => ({ up: async () => false, portAccepts: async () => false, stopped: () => false, ...over });
+  const names = () => ["inkling-splash"];
+  it("a down runtime with queued work is not demanded (scheduler entries never make it alive)", async () => {
+    expect(await runtimesUpBefore(probes(), names)).toEqual([]);
+  });
+  it("a runtime stopped by `pai models stop` is not demanded even if it answers", async () => {
+    expect(await runtimesUpBefore(probes({ stopped: () => true, up: async () => true }), names)).toEqual([]);
+  });
+  it("an up runtime is demanded; a busy one (port accepts) too", async () => {
+    expect(await runtimesUpBefore(probes({ up: async () => true }), names)).toEqual(["inkling-splash"]);
+    expect(await runtimesUpBefore(probes({ portAccepts: async () => true }), names)).toEqual(["inkling-splash"]);
+  });
+});
+
+describe("gateRestartAfterBuild rollback target", () => {
+  const gate = (over: Partial<RestartGateDeps> = {}): RestartGateDeps => {
+    let healthy = false;
+    return {
+      ...baseDeps({ daemonStatusOk: async () => healthy, daemonStatusSlowOk: async () => healthy }),
+      savePrev: () => true,
+      restoreDist: () => true,
+      forceRestart: () => {
+        healthy = true;
+        return true;
+      },
+      ledger: () => {},
+      ...over,
+    };
+  };
+  it("a failed gate rebuilds from main; the release rollback is not touched", async () => {
+    let restored = false;
+    const g = await gateRestartAfterBuild("/tmp/dist", gate({ revertAndRebuild: () => true, restoreDist: () => ((restored = true), true) }), { prevKept: true, runtimesUpBefore: [] });
+    expect(g.ok).toBe(false);
+    expect(g.rolledBack).toBe(true);
+    expect(g.restoredFrom).toBe("main");
+    expect(g.line).toContain("rebuilt from main");
+    expect(restored).toBe(false);
+  });
+  it("release rollback only when the rebuild from main fails, and the line says so", async () => {
+    let restored = false;
+    const g = await gateRestartAfterBuild("/tmp/dist", gate({ revertAndRebuild: () => false, restoreDist: () => ((restored = true), true) }), { prevKept: true, runtimesUpBefore: [] });
+    expect(restored).toBe(true);
+    expect(g.restoredFrom).toBe("release");
+    expect(g.line).toContain("LAST RESORT");
+  });
+});
+
