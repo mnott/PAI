@@ -3,7 +3,46 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-\nconst MIN = 60_000;
+import { appendLoadLog, liveLoadWatchDeps, LOAD_WATCH_DEFAULTS, loadWatchConfig, loadWatchTick, type LoadWatchConfig, type LoadWatchDeps, type PsRow } from "./load-watch.js";
+import { runRuntimeOp, runtimeStopLine, userToolEnv, type RuntimeOpDeps } from "../workers/model-runtimes.js";
+import {
+  lowPriorityConfig,
+  lowPriorityKeeperTick,
+  lowPriorityStatusLine,
+  freshKeeperState,
+  type KeeperDeps,
+} from "./low-priority-keeper.js";
+import {
+  acquireRun,
+  beginPass,
+  endPass,
+  inFlightPass,
+  readFinishedRun,
+  readRun,
+  runStateFile,
+} from "../memory/run-state.js";
+import {
+  AUTOSTART_MAX_FAILURES,
+  AUTOSTART_RETRY_MS,
+  STOPPED_REMINDER_MS,
+  autostartBusyRuntimes,
+  autostartDownInfo,
+  freshAutostartStates,
+  isAlreadyUp,
+  runtimeAutostartConfig,
+  runtimeAutostartTick,
+  schedulerInflightFor,
+  type AutostartDeps,
+} from "./runtime-autostart.js";
+import { DOWN_CONFIRM_MS, localBusyHint, localDownHint, localStatusLine, type LocalStatus } from "../workers/local-status.js";
+import type { SchedSnapshot } from "../router/scheduler.js";
+import { freeMemoryGb, DEFAULT_RESERVE_GB, type MemoryDeps } from "../workers/local-memory.js";
+import { parseVmStat } from "../router/system.js";
+import type { WorkerStatus } from "../workers/status.js";
+import type { LocalTier } from "../workers/local-tiers.js";
+
+const cfg = loadWatchConfig(undefined);
+const MIN = 60_000;
 
 const st = (id: string, state: string): WorkerStatus => ({ id, state } as unknown as WorkerStatus);
 const row = (pid: number, ppid: number, cpu: number, command: string): PsRow => ({ pid, ppid, cpu, etime: "01:00", command });
@@ -110,7 +149,7 @@ describe("log-only tick", () => {
 describe("no automatic freeze path", () => {
   it("greps the src tree for freezeAll( / thawAll( calls and fails if a new automatic caller appears", () => {
     const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
-    const out = execFileSync("grep", ["-rn", "-E", "freezeAll\(|thawAll\(", "src", "--include=*.ts"], { encoding: "utf8", cwd: process.cwd() });
+    const out = execFileSync("grep", ["-rn", "-E", "freezeAll\\(|thawAll\\(", "src", "--include=*.ts"], { encoding: "utf8", cwd: process.cwd() });
     const allowed = [
       /^src\/cli\/commands\/freeze\.ts/, // `pai freeze` / `pai thaw` CLI
       /^src\/daemon-mcp\/index\.ts/, // MCP workers_freeze / workers_thaw tools

@@ -45,6 +45,10 @@ const isPaneExec = (c: string): boolean => /\bpane\s+exec\b/.test(c);
 const isPaneProc = (c: string): boolean => /\bpane\s+(run|exec)\b/.test(c);
 /** The Claude Code Bash-tool wrapper shell: the only door through which a session's jobs start. */
 const isBashWrapper = (c: string): boolean => /\b(zsh|bash|sh)\b.*\s-c\b.*shell-snapshots?|shell-snapshots?.*\beval\b/i.test(c);
+/** A live `pai pane run|exec`: it IS a pane; it and everything under it is never an orphan. */
+const isPaneProc = (c: string): boolean => /\bpane\s+(run|exec)\b/.test(c);
+/** The Claude Code Bash-tool wrapper shell: the only door through which a session's jobs start. */
+const isBashWrapper = (c: string): boolean => /\b(zsh|bash|sh)\b.*\s-c\b.*shell-snapshots?|shell-snapshots?.*\beval\b/i.test(c);
 /** A bare interactive shell: no -c, no script. */
 const isIdleShell = (c: string): boolean => {
   const t = c.trim().split(/\s+/);
@@ -110,6 +114,8 @@ export function findOrphans(table: ProcRow[], panes: Set<string>, isWorker: (c: 
     if (isWorker(c.claude, byPid)) continue;
     // in a pane: a pane-exec wrapper above, or a pane tty
     if (c.chain.some((x) => isPaneProc(x.command) || (x.tty && x.tty !== "??" && paneTty.has(ttyKey(x.tty))))) continue;
+    // root rule: only a process below a Bash-tool shell is a job; direct children of claude (MCP servers, hooks, LSPs) and their subtrees never are
+    if (!c.chain.slice(1).some((x) => isBashWrapper(x.command))) continue;
     // root rule: only a process below a Bash-tool shell is a job; direct children of claude (MCP servers, hooks, LSPs) and their subtrees never are
     if (!c.chain.slice(1).some((x) => isBashWrapper(x.command))) continue;
     // infrastructure above: whole subtree skipped
@@ -199,6 +205,7 @@ export async function realOrphanDeps(logDir: string): Promise<OrphanDeps> {
     },
     cwdOf: async (pid) => (await run("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"]).catch(() => "")).split("\n").find((l) => l.startsWith("n"))?.slice(1),
     openPane: async (command, label, cwd) => {
+      if (!process.env["TMUX"] && !process.env["ITERM_SESSION_ID"]) throw new Error("no pane: neither TMUX nor ITERM_SESSION_ID is set");
       if (!process.env["TMUX"] && !process.env["ITERM_SESSION_ID"]) throw new Error("no pane: neither TMUX nor ITERM_SESSION_ID is set");
       void runCommandInPane(command, label, cwd).catch(() => undefined); // follows until the command ends
       return label;
