@@ -10,7 +10,9 @@ import { activeAntipattern, resetAntipatternCache, shippedAntipattern } from "./
 import { loadLoopState, logHookError, loopStateFile, saveLoopState } from "./loop-guard-state.js";
 import { announcesAction, announcedActionDecision } from "../../../workers/run/announced-action.js";
 import { paramsForModel, perModelEntry } from "./antipattern-lifecycle.js";
-import { claimsRunning, stopDecision } from "./claimed-running.js";
+import { claimsRunning, stopDecision, livePaneRuns } from "./claimed-running.js";
+import { writePaneRunStatus } from "../../../workers/pane-run.js";
+import { nowStamp } from "../../../workers/status.js";
 import type { WorkerStatus } from "../../../workers/status.js";
 
 const yamlDoc = parse(readFileSync("antipatterns/tool-loop/no-edit-stall.yaml", "utf8"));
@@ -788,5 +790,27 @@ describe("claimed-running Stop check", () => {
   });
   it("second stop (stop_hook_active) passes", () => {
     expect(dec(CLAIM, [], [], true)).toBeNull();
+  });
+});
+
+describe("claimed-running: pai pane run jobs of this session", () => {
+  const say = (t: string): string[] => [JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: t }] } })];
+  const CLAIM = "A pane is now running the last step.";
+  const TERM = "w0t0p0:AAAA-1111";
+  const mk = (pid: number, term = TERM): string => {
+    const dir = mkdtempSync(join(tmpdir(), "cr-"));
+    writePaneRunStatus(dir, { kind: "pane", id: "pane-1-abcd", label: "x", cwd: "/", pid, started: nowStamp(), startedMs: Date.now(), state: "running", log: "/x.log", term });
+    return dir;
+  };
+  it("live job of this session: claim passes", () => {
+    const dir = mk(process.pid);
+    expect(stopDecision(say(CLAIM), TERM, dir, false, {}, (d, t) => ({ workers: [], panes: livePaneRuns(d, t).map((r) => ({ worker: r.id })), tickets: new Set() }))).toBeNull();
+  });
+  it("job whose pid is gone: claim blocks", () => {
+    const dir = mk(2147483000);
+    expect(stopDecision(say(CLAIM), TERM, dir, false, {}, (d, t) => ({ workers: [], panes: livePaneRuns(d, t).map((r) => ({ worker: r.id })), tickets: new Set() }))?.reason).toContain("nothing of this session runs");
+  });
+  it("job of another terminal does not count", () => {
+    expect(livePaneRuns(mk(process.pid, "w0t1p0:BBBB-2222"), TERM)).toEqual([]);
   });
 });

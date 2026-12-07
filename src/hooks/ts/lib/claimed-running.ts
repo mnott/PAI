@@ -7,10 +7,22 @@ import { activeAntipattern } from "./antipatterns.js";
 import { dispositionOf } from "./antipattern-lifecycle.js";
 import { isWorkerSession } from "./worker-session.js";
 import { loadStatuses, type WorkerStatus } from "../../../workers/status.js";
-import { workerInScope, scopeKey } from "../../../workers/scope.js";
+import { workerInScope, scopeKey, itermUuid, itermForClaudeSession } from "../../../workers/scope.js";
 import { inLineForSlot } from "../../../workers/queue-table.js";
 import { queueRows } from "../../../workers/capacity.js";
 import { loadRegistry } from "../../../workers/pane.js";
+import { loadPaneRunStatuses, type PaneRunStatus } from "../../../workers/pane-run.js";
+
+/** This session's `pai pane run` jobs whose process still runs (their pid is alive and owns the run). */
+export function livePaneRuns(logDir: string, term: string): PaneRunStatus[] {
+  const uuid = itermUuid(term);
+  if (!uuid) return [];
+  return loadPaneRunStatuses(logDir).filter((r) => {
+    if (r.state !== "running") return false;
+    if (r.term && itermUuid(r.term) === uuid) return true;
+    return !!r.spawnerSession && itermForClaudeSession(logDir, r.spawnerSession) === uuid;
+  });
+}
 
 interface Params {
   claim: string;
@@ -54,6 +66,7 @@ export function claimedRunningMessage(text: string, workers: WorkerStatus[], pan
   }
   if (running.length) return null;
   const byId = new Map(workers.map((w) => [w.id, w]));
+  if (panes.some((pn) => pn.worker.startsWith("pane-") && !byId.has(pn.worker))) return null; // a live pane-run job
   if (panes.some((pn) => (byId.get(pn.worker)?.state === "running" && !isQueued(byId.get(pn.worker)!)))) return null;
   if (queued.length) return `You wrote that work is running, but ${queued.map((w) => w.id).join(", ")} ${queued.length > 1 ? "are" : "is"} queued and nothing of this session runs. ${tail}`;
   return `You wrote that work is running, but nothing of this session runs (no running worker, no open pane). ${tail}`;
@@ -63,8 +76,10 @@ export function claimedRunningMessage(text: string, workers: WorkerStatus[], pan
 export function liveStateForSession(logDir: string, term: string): { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string> } | null {
   try {
     const workers = loadStatuses(logDir).filter((w) => workerInScope(w, term));
-    const panes = loadRegistry(logDir, scopeKey(term));
+    const panes: { worker: string }[] = [...loadRegistry(logDir, scopeKey(term))];
     const tickets = new Set(queueRows(logDir, {}, undefined, workers).map((q) => q.id));
+    // a live `pai pane run` job of this session is running work too
+    for (const r of livePaneRuns(logDir, term)) panes.push({ worker: r.id });
     return { workers, panes, tickets };
   } catch {
     return null;
