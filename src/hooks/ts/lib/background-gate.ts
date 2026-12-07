@@ -5,7 +5,8 @@
  * run_in_background: true is denied unless its command starts (after leading `cd`s and env
  * assignments) with `pai pane run`, `pai worker run`, `pai worker resume` (a resume with text starts
  * a new worker, which opens its own pane, exactly like run), `pai plan run` (the plan has its own
- * pane), or `pai build run` / `pai build lock`. Foreground calls and workers (who have a pane) are
+ * pane). `pai build run` / `pai build lock` are NOT allowed starts: they have no pane of their own, so
+ * they are wrapped into `pai pane run` like any other long command. Foreground calls and workers (who have a pane) are
  * not touched. Pure: the hook entry passes the tool input and the environment.
  */
 
@@ -13,7 +14,7 @@ import { parseCommand } from "./worker-guard.js";
 
 export const BACKGROUND_DENY_MESSAGE = "Background commands run in a visible pane: `pai pane run --label <what> -- <command>`.";
 
-const ALLOWED: string[][] = [["pane", "run"], ["worker", "run"], ["worker", "resume"], ["plan", "run"], ["build", "run"], ["build", "lock"]];
+const ALLOWED: string[][] = [["pane", "run"], ["worker", "run"], ["worker", "resume"], ["plan", "run"]];
 const isAssignment = (w: string): boolean => /^[A-Za-z_]\w*=/.test(w);
 
 /** A setup step before the real command: cd, mkdir, touch, chmod, zsh/bash/sh -n, printf/echo/cat writing a file, bare env assignments. */
