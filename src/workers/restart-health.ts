@@ -44,10 +44,11 @@ import { resolveDaemonPid, LAUNCHD_LABEL, currentUid } from "../daemon/daemon-pi
 import { PaiClient } from "../daemon/ipc-client.js";
 import { routerPort } from "../router/router.js";
 import { routerRunningPid } from "../router/supervisor.js";
-import { readRuntimeCommands, readyIsUrl, liveRuntimeOpDeps } from "./model-runtimes.js";
+import { paiHomeDir } from "../config/pai-home.js";
+import { readRuntimeCommands, readyIsUrl, liveRuntimeOpDeps, isRuntimeStopped } from "./model-runtimes.js";
 import { readLocalConfig, healthUrl, type LocalTier } from "./local-tiers.js";
 import { workersYamlPath } from "./workers-config.js";
-import { runtimeAutostartConfig, liveRuntimeAlive } from "../daemon/runtime-autostart.js";
+import { runtimeAutostartConfig, liveRuntimeAlive, liveRuntimePortAccepts } from "../daemon/runtime-autostart.js";
 import { originFromEnv, aibrokerMessenger } from "./run-events.js";
 
 /** The health check waits at most this long for each component to answer, at or below the load limit. */
@@ -245,30 +246,48 @@ async function liveRuntimeUp(name: string): Promise<boolean> {
   return readyIsUrl(cmd.ready) ? liveRuntimeOpDeps.getUrl(cmd.ready) : (await liveRuntimeOpDeps.runCmd(cmd.ready)) === 0;
 }
 
+export interface UpBeforeProbes {
+  up: (name: string) => Promise<boolean>;
+  portAccepts: (name: string) => Promise<boolean>;
+  stopped: (name: string) => boolean;
+}
+const liveUpBeforeProbes: UpBeforeProbes = {
+  up: liveRuntimeUp,
+  portAccepts: liveRuntimePortAccepts,
+  stopped: (name) => isRuntimeStopped(paiHomeDir(), name),
+};
+
 /**
  * The runtimes that were UP before the restart — the set the check must find up or busy after it.
  * Probed once, before anything restarts (a restarted daemon does not know what was up before): a runtime
  * answers its readiness now, or is alive and working (its port accepts, or requests are in flight) —
- * busy is not down; a truly down autostart runtime is starting anyway and joins the demanded set.
+ * busy is not down. Alive is the process only (the port accepts a connection now): queued or in-flight
+ * scheduler entries never make a runtime alive, and a runtime stopped on purpose (`pai models stop`) is never demanded.
  */
-export async function runtimesUpBefore(): Promise<string[]> {
+export async function runtimesUpBefore(probes: UpBeforeProbes = liveUpBeforeProbes, names?: () => string[]): Promise<string[]> {
   let tiers: LocalTier[] = [];
   try {
     tiers = Object.values(readLocalConfig(workersYamlPath()).tiers);
   } catch {
     /* no readable local_tiers: the runtimes block alone decides */
   }
-  const cfg = runtimeAutostartConfig(readRuntimeCommands(), tiers);
-  if (!cfg.enabled) return [];
+  let list: string[];
+  if (names) list = names();
+  else {
+    const cfg = runtimeAutostartConfig(readRuntimeCommands(), tiers);
+    if (!cfg.enabled) return [];
+    list = Object.keys(cfg.runtimes);
+  }
   const out: string[] = [];
-  for (const name of Object.keys(cfg.runtimes)) {
+  for (const name of list) {
     try {
-      if (await liveRuntimeUp(name)) {
+      if (probes.stopped(name)) continue; // stopped on purpose: never demanded
+      if (await probes.up(name)) {
         out.push(name);
         continue;
       }
-      // busy is not down: alive (port accepts, scheduler in flight) while readiness is slow means it was up and working
-      if (await liveRuntimeAlive(name)) out.push(name);
+      // busy is not down: the port accepts while readiness is slow means it was up and working
+      if (await probes.portAccepts(name)) out.push(name);
     } catch {
       /* unreadable runtime: nothing to demand of it */
     }
@@ -404,6 +423,8 @@ export interface RestartGateDeps extends RestartHealthDeps {
   notify?: (text: string) => Promise<void>;
   /** The runtimes that were up before the restart, probed BEFORE anything restarted. Default: {@link runtimesUpBefore}. */
   runtimesUpBefore?: () => Promise<string[]>;
+  /** Revert the failed merge in git and rebuild dist from main (the state before it); true when the rebuild succeeded. Throws/false: the release-tag rollback is the last resort. */
+  revertAndRebuild?: () => boolean;
 }
 
 export interface GateResult {
@@ -412,6 +433,8 @@ export interface GateResult {
   line: string;
   rolledBack?: boolean;
   failures?: string[];
+  /** How the machine was restored: main without the merge, or the last release (dist.prev). */
+  restoredFrom?: "main" | "release";
 }
 
 /**
@@ -454,7 +477,16 @@ export async function gateRestartAfterBuild(distDir: string, d: RestartGateDeps,
     return { ok: true, line };
   }
   const what = first.failures.join("; ");
-  const rolled = d.restoreDist(distDir);
+  let rebuilt = false;
+  if (d.revertAndRebuild) {
+    try {
+      rebuilt = d.revertAndRebuild();
+    } catch {
+      rebuilt = false;
+    }
+  }
+  // last resort: the rebuild from main failed, so dist.prev (the last release) goes back
+  const rolled = rebuilt || d.restoreDist(distDir);
   let recheck = { ok: !rolled, failures: first.failures as string[] };
   if (rolled) {
     // the old build is back on disk: make the daemon run it and prove the machine serves again
@@ -467,14 +499,19 @@ export async function gateRestartAfterBuild(distDir: string, d: RestartGateDeps,
     recheck = { ok: second.ok, failures: second.failures };
   }
   const version = buildVersion(dirname(distDir));
-  const line = `restart failed health check${loadNote}: ${what}; rolled back to ${version}${recheck.ok ? " — daemon and router answer on it" : ` — WARNING: the rollback did not come up either (${recheck.failures.join("; ")}); run \`pai daemon restart\``}`;
-  d.ledger("RESTART-HEALTH", { result: "rolled-back", reason: what.slice(0, 300), rolled_back: String(rolled), to: version, recheck_ok: String(recheck.ok) });
+  const restoredText = rebuilt
+    ? `rebuilt from main without this merge (v${version.replace(/^v/, "")} on disk)`
+    : d.revertAndRebuild
+      ? `rebuild from main failed, LAST RESORT: rolled back to the last release ${version}`
+      : `rolled back to ${version}`;
+  const line = `restart failed health check${loadNote}: ${what}; ${restoredText}${recheck.ok ? " — daemon and router answer on it" : ` — WARNING: the rollback did not come up either (${recheck.failures.join("; ")}); run \`pai daemon restart\``}`;
+  d.ledger("RESTART-HEALTH", { result: "rolled-back", reason: what.slice(0, 300), rolled_back: String(rolled), restored_from: rebuilt ? "main" : "release", to: version, recheck_ok: String(recheck.ok) });
   try {
     await d.notify?.(line);
   } catch {
     /* the notice is best effort; the ledger line stands */
   }
-  return { ok: false, line, rolledBack: rolled, failures: first.failures };
+  return { ok: false, line, rolledBack: rolled, failures: first.failures, restoredFrom: rebuilt ? "main" : "release" };
 }
 
 /** The live gate deps over the real machine. */

@@ -2430,9 +2430,9 @@ export type RestartVerifier = () => { restarted: boolean; forced: boolean; detai
 export type RestartGate = (logDir: string, distDir: string) => Promise<{ ok: boolean; line: string; rolledBack?: boolean; failures?: string[] } | null>;
 
 /** The live gate AFTER the build, with dist.prev and the up-runtimes already recorded by prepareRestartGate. */
-const gatePrepared: (logDir: string, distDir: string, prepared: { prevKept: boolean; runtimesUpBefore: string[] }) => ReturnType<RestartGate> = async (logDir, distDir, prepared) => {
+const gatePrepared: (logDir: string, distDir: string, prepared: { prevKept: boolean; runtimesUpBefore: string[] }, revertAndRebuild?: () => boolean) => ReturnType<RestartGate> = async (logDir, distDir, prepared, revertAndRebuild) => {
   const { gateRestartAfterBuild, liveRestartGateDeps } = await import("./restart-health.js");
-  return gateRestartAfterBuild(distDir, liveRestartGateDeps(logDir), prepared);
+  return gateRestartAfterBuild(distDir, { ...liveRestartGateDeps(logDir), revertAndRebuild }, prepared);
 };
 
 /** Environment keys a build needs; everything else (tokens, API keys) stays out. */
@@ -2556,7 +2556,14 @@ async function rebuildDist(
     // the full gate: health-check the restarted daemons, roll dist back and revert this merge on a failure
     // (night 2026-11-17/18: restarts left the daemons unable to come up and the night was lost)
     try {
-      const g = opts.restartGate !== undefined ? await opts.restartGate(logDir, distDir) : await gatePrepared(logDir, distDir, prepared ?? { prevKept: false, runtimesUpBefore: [] });
+      // a failed gate reverts this merge and rebuilds dist from main (the state before it); the release-tag rollback is the last resort
+      let gateReverted = false;
+      const revertAndRebuild = (): boolean => {
+        (opts.revertMergeCommits ?? revertMerge)(target, oldHead);
+        gateReverted = true;
+        return (opts.build ?? defaultBuild)(target).ok;
+      };
+      const g = opts.restartGate !== undefined ? await opts.restartGate(logDir, distDir) : await gatePrepared(logDir, distDir, prepared ?? { prevKept: false, runtimesUpBefore: [] }, revertAndRebuild);
       if (g === null || g.ok) {
         return g === null ? line : `${line}\n${g.line}`;
       }
@@ -2564,7 +2571,7 @@ async function rebuildDist(
         // the old build is back on disk: mark this merge reverted in git too, so main matches what runs
         const revertFn = opts.revertMergeCommits ?? revertMerge;
         try {
-          revertFn(target, oldHead);
+          if (!gateReverted) revertFn(target, oldHead);
         } catch (e) {
           return `${line}\n${g.line}\nWARNING: the rollback's git revert failed: ${(e as Error).message} — main still has this merge while dist runs the old build`;
         }

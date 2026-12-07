@@ -433,6 +433,13 @@ export function liveRuntimeAlive(runtime: string): Promise<boolean> {
   // the scheduler first: requests in flight prove the engine is working, whatever its health check does
   const prov = tier?.provider ?? runtime;
   if (schedulerInflightFor(readSchedFile(workersLogDir(readWorkersSection().workers)), prov) > 0) return Promise.resolve(true);
+  return liveRuntimePortAccepts(runtime);
+}
+
+/** Only the process answers: the runtime's port accepts a TCP connection right now. Scheduler entries never count (queued work for a stopped runtime is not life). */
+export function liveRuntimePortAccepts(runtime: string): Promise<boolean> {
+  const cmd = readRuntimeCommands()[runtime];
+  const tier = !cmd?.start && !cmd?.ready ? liveRuntimeAutostartConfig().tiers?.[runtime] : undefined;
   const port = runtimePort(cmd, tier);
   if (port === null) return Promise.resolve(false); // no port to probe: liveness cannot say alive
   return tcpConnectAlive("127.0.0.1", port);
