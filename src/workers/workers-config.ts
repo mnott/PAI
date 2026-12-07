@@ -132,7 +132,7 @@ const PROVIDER_KEYS: Record<string, KeyKind> = {
   enabled: "boolean", url: "string-or-list", instances: "list", key_file: "string", key: "string", tier: "any",
   models: "object", protocol: "string", engine: "string", upstream_url: "string", env: "object", note: "string",
   router: "boolean", contract: "string", prompt: "string", quota_probe: "any", quota_skip_at: "number",
-  quotaSkipAt: "number", worker_model: "string", toolParsing: "any", tool_parsing: "any", context_window: "number",
+  quotaSkipAt: "number", worker_model: "string", toolParsing: "any", tool_parsing: "any", vision: "boolean", context_window: "number",
   thinking: "any", maxConcurrent: "number", max_concurrent: "number", conversationSlots: "number",
   conversation_slots: "number", hold: "any", tags: "list", characteristics: "object", usage: "any",
   model_tiers: "object", builtin: "boolean", sampling: "object", role: "string",
@@ -228,6 +228,7 @@ export function yamlProviderToRaw(y: Record<string, unknown>): Record<string, un
   if (y.quota_skip_at !== undefined) raw.quotaSkipAt = y.quota_skip_at;
   if (y.worker_model !== undefined) raw.workerModel = y.worker_model;
   if (y.toolParsing !== undefined) raw.toolParsing = y.toolParsing;
+  if (y.vision !== undefined) raw.vision = y.vision;
   if (y.tool_parsing !== undefined) raw.toolParsing = y.tool_parsing;
   if (y.context_window !== undefined) raw.contextWindow = y.context_window;
   if (y.thinking !== undefined) raw.thinking = y.thinking;
@@ -273,6 +274,7 @@ export function providerToYamlPlain(p: WorkerProvider): Record<string, unknown> 
   if (p.quotaSkipAt !== undefined) y.quota_skip_at = p.quotaSkipAt;
   if (p.workerModel) y.worker_model = p.workerModel;
   if (p.toolParsing) y.toolParsing = p.toolParsing;
+  if (p.vision !== undefined) y.vision = p.vision;
   if (p.contextWindow !== undefined) y.context_window = p.contextWindow;
   if (p.thinking !== undefined) y.thinking = p.thinking ? "on" : "off";
   if (p.maxConcurrent !== undefined) y.maxConcurrent = p.maxConcurrent;

@@ -192,6 +192,34 @@ export function stripThinking(body: Record<string, unknown>): Record<string, unk
 }
 
 /**
+ * Replace every image block (user content and inside tool_result content, whole history) by a text note, for a
+ * provider whose model serves without vision: a server answers 400 to any image block, and a continuation replays it.
+ */
+export function stripImages(body: Record<string, unknown>, provider: string): Record<string, unknown> {
+  const note = { type: "text", text: `[image omitted: ${provider} serves this model without vision; read the file as text instead (pdftotext, file, identify)]` };
+  let changed = false;
+  const fix = (blocks: unknown[]): unknown[] =>
+    blocks.map((b) => {
+      if (!b || typeof b !== "object") return b;
+      const blk = b as { type?: string; content?: unknown };
+      if (blk.type === "image") {
+        changed = true;
+        return note;
+      }
+      if (blk.type === "tool_result" && Array.isArray(blk.content)) return { ...blk, content: fix(blk.content) };
+      return b;
+    });
+  const messages = body.messages;
+  if (!Array.isArray(messages)) return body;
+  const cleaned = messages.map((m) =>
+    m && typeof m === "object" && Array.isArray((m as { content?: unknown }).content)
+      ? { ...(m as object), content: fix((m as { content: unknown[] }).content) }
+      : m
+  );
+  return changed ? { ...body, messages: cleaned } : body;
+}
+
+/**
  * Claude Code opens the system prompt with `x-anthropic-billing-header: ...
  * cch=<hash of the body>; ...`, a block that differs on every request. It sits
  * in front of the whole conversation, so a prefix cache (local servers) can
@@ -500,6 +528,8 @@ export function prepare(
   } else {
     if (wire === "messages") out = stripBillingHeader(stripThinking(out));
     base = res.provider.baseUrl;
+    // no vision: a local provider unless workers.yaml says `vision: true`; a remote one unless `vision: false`
+    if (wire === "messages" && !(res.provider.vision ?? !isLoopback(base))) out = stripImages(out, res.name);
     if (wire === "messages" && isLoopback(base)) {
       out = foldSystemMessages(out);
       if (loadConfig().router.local?.stablePrefix !== false) out = stabilizePrefix(out);
