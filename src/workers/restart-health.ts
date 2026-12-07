@@ -35,6 +35,7 @@ import { resolveBindAddress } from "../router/cockpit-auth.js";
 import { LOOPBACK_HOST } from "../utils/loopback.js";
 import { LOCAL_PROBE_TIMEOUT_MS } from "../utils/timeouts.js";
 import { pidAlive } from "./status.js";
+import { readFreeze } from "./freeze.js";
 import { appendLedger } from "./ledger.js";
 import { ledgerPath } from "./paths.js";
 import { loadConfig } from "../daemon/config.js";
@@ -98,6 +99,8 @@ export interface RestartHealthDeps {
   /** The machine's load5 and the configured load limit; undefined = no load reading (base window). */
   load?: () => { load5: number; limit: number };
   log?: (line: string) => void;
+  /** Names of runtimes whose server the freeze marker holds stopped. Default: {@link frozenRuntimeNames}. */
+  frozenRuntimes?: () => string[];
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -107,6 +110,15 @@ export interface HealthOutcome {
   /** What failed, in order of first failure; empty when ok. */
   failures: string[];
   ms: number;
+}
+
+/** Runtime names whose model server the freeze marker holds (id "name:port"): a stopped server never answers, so the gate must not demand it. */
+export function frozenRuntimeNames(): string[] {
+  try {
+    return (readFreeze()?.pids ?? []).filter((e) => e.kind === "model").map((e) => e.id.replace(/:\d+$/, ""));
+  } catch {
+    return [];
+  }
 }
 
 const sleepReal = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -138,6 +150,12 @@ export async function checkRestartHealth(runtimesUpBefore: string[], d: RestartH
   const load = d.load?.() ?? undefined;
   const windowMs = load ? restartHealthWindowMs(load.load5, load.limit) : RESTART_HEALTH_WINDOW_MS;
   const deadline = t0 + windowMs;
+  const frozen = new Set((d.frozenRuntimes ?? frozenRuntimeNames)());
+  const demanded = runtimesUpBefore.filter((name) => {
+    if (!frozen.has(name)) return true;
+    d.log?.(`runtime ${name} skipped: frozen (pai freeze)`);
+    return false;
+  });
   const port = d.routerPort();
   const bind = d.bindAddress();
   const routerUrl = (host: string): string => `http://${host}:${port}/cockpit/data`;
@@ -149,7 +167,7 @@ export async function checkRestartHealth(runtimesUpBefore: string[], d: RestartH
     // the configured bind answers only when one is configured beyond loopback; "loopback"/unset resolves to 127.0.0.1 and needs no second probe
     awaitUp(async () => bind === null || bind === LOOPBACK_HOST || (await d.http200(routerUrl(bind))), d, deadline),
     awaitUp(async () => await d.http200(routerUrl(LOOPBACK_HOST)), d, deadline),
-    ...runtimesUpBefore.map(async (name): Promise<string | null> => {
+    ...demanded.map(async (name): Promise<string | null> => {
       const up = await awaitUp(() => d.runtimeUp(name), d, deadline);
       if (up) return null;
       // busy is not down: liveness alive (port accepts, scheduler in flight) while readiness is slow reads healthy
