@@ -9,7 +9,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { join } from "node:path";
 import { paiHomePath } from "../config/pai-home.js";
@@ -148,8 +148,6 @@ export async function loadWatchTick(_state: unknown, cfg: LoadWatchConfig, d: Lo
 // Live deps and status file
 // ---------------------------------------------------------------------------
 
-const readingFile = (): string => paiHomePath("load-watch.json");
-
 /** The JSONL sample file under <PAI home>/logs/, rotated at 10 MB. */
 export const LOAD_LOG_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -174,7 +172,10 @@ export function appendLoadLog(path: string, r: LoadWatchReading, maxBytes = LOAD
 
 export function readLoadWatch(): LoadWatchReading | null {
   try {
-    return JSON.parse(readFileSync(readingFile(), "utf8")) as LoadWatchReading;
+    const text = readFileSync(loadLogPath(), "utf8").trim();
+    if (!text) return null;
+    const last = text.split("\n").pop();
+    return last ? (JSON.parse(last) as LoadWatchReading) : null;
   } catch {
     return null;
   }
