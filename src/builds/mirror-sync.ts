@@ -170,7 +170,10 @@ export async function syncMirrors(cwd: string, deps: MirrorSyncDeps = {}): Promi
   const { baseUrl, repo } = deriveForge(origin);
   const headers = { Authorization: `token ${token}`, "Content-Type": "application/json" };
   const listUrl = `${baseUrl}/api/v1/repos/${repo}/push_mirrors`;
-  const before = parseMirrors((await fetchImpl(listUrl, { method: "GET", headers })).text);
+  const first = await fetchImpl(listUrl, { method: "GET", headers });
+  if (first.status < 200 || first.status >= 300) throw new MirrorSyncFailed(`HTTP ${first.status} on GET push_mirrors for ${repo}`);
+  const before = parseMirrors(first.text);
+  if (before.length === 0) throw new MirrorSyncFailed(`no push mirror configured for ${repo}`);
   const post = await fetchImpl(`${listUrl}-sync`, { method: "POST", headers });
   if (post.status < 200 || post.status >= 300) throw new MirrorSyncFailed(`HTTP ${post.status} on POST push_mirrors-sync`);
   const deadline = now() + POLL_TIMEOUT_MS;
@@ -190,7 +193,7 @@ export async function syncMirrors(cwd: string, deps: MirrorSyncDeps = {}): Promi
       if (!m.last_update || !before.some((b) => b.name === name && b.last_update === m.last_update)) {
         return { name, ok: true, commitSha: m.commit_sha };
       }
-      return { name, ok: false, error: { reason: "not synced", detail: "last_update unchanged within 60 s" } };
+      return { name, ok: false, error: { reason: `not synced: timeout after 60 s; mirror last_update ${m.last_update ?? "?"}`, detail: "timeout" } };
     }),
   };
 }
