@@ -743,6 +743,21 @@ export function thawAll(logDir: string, d: FreezeDeps): ThawReport {
   for (const e of m.pids.filter((x) => x.kind === "model")) cont(e);
   const workers = m.pids.filter((x) => x.kind === "worker").sort((a, b) => b.depth - a.depth);
   for (const e of workers) cont(e);
+  // A run that started (or was spawned) during the freeze is not in the marker, or was listed before it forked its engine:
+  // continue every live starting/queued/running worker process the marker missed. SIGCONT on a running process is a no-op.
+  const listed = new Set(m.pids.map((e) => e.pid));
+  try {
+    for (const s of d.statuses(logDir)) {
+      if (!(s.state === "starting" || s.state === "queued" || s.state === "running") || !(s.pid > 0) || !d.owns(s)) continue;
+      for (const r of [...[s.pid, s.runPid].filter((p): p is number => !!p && rows.has(p)).map((p) => rows.get(p)!), ...descendants([...rows.values()], s.pid)]) {
+        if (listed.has(r.pid)) continue;
+        listed.add(r.pid);
+        try { d.signal(r.pid, "SIGCONT"); } catch { /* gone */ }
+      }
+    }
+  } catch {
+    /* best effort */
+  }
   // frozen time joins the accounts, the marker goes, the gate opens
   const ms = Math.max(0, now - m.since);
   const acct = readAcct();
