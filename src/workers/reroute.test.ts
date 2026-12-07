@@ -694,6 +694,17 @@ describe("operator goals travel to continuations", () => {
     expect(run._route).toEqual({ policy: "auto", reason: "rerouted (rerouted)", local: false });
     expect(promptOf(carryGoals(dir, run.claudeArgs, run._priorIds))).toContain(`${H}\n1. [12:00] use the cache`);
   });
+  it("a rerouted continuation keeps the origin's parent after rerunFromEnv deleted the env copy", async () => {
+    const { rerunFromEnv } = await import("./reroute.js");
+    const { launchParent } = await import("./tree.js");
+    saveStatus(dir, { ...(loadStatus(dir, "w1") ?? ({ id: "w1", state: "killed" } as never)), id: "w1", parent: "p1" } as never);
+    const run = { claudeArgs: ["-p", "task"] } as never as import("./run/types.js").RunOptions;
+    const env = { [RERUN_OF_ENV]: "w1" } as NodeJS.ProcessEnv;
+    rerunFromEnv(run, dir, env);
+    expect(env[RERUN_OF_ENV]).toBeUndefined();
+    expect(launchParent(undefined, env, dir)).toBeNull(); // the old lookup: parent lost (2026-12-07 'not my child')
+    expect(launchParent(undefined, env, dir, run._restartOf)).toBe("p1");
+  });
   it("a fall-through continuation gets the goals of the run it repeats", () => {
     goals("L", ["only cloud-safe code"]);
     expect(promptOf(carryGoals(dir, ["-p", "task"], ["L"]))).toContain("only cloud-safe code");

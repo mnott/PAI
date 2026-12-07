@@ -138,7 +138,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // Sub-worker bookkeeping: an explicit parent (chain stage, planner child)
   // wins, else the worker this process runs inside (PAI_WORKER_ID). Both
   // caps from workers.tree apply to parents that are workers themselves.
-  const parent = launchParent(opts.parent, process.env, logDir);
+  const parent = launchParent(opts.parent, process.env, logDir, opts._restartOf ?? opts._fallThroughOf);
   if (parent) assertChildAllowed(logDir, parent, config.tree);
   const topic = resolveTopic(logDir, opts.topic, [opts._fallThroughOf, opts.resumeOf, opts._restartOf, ...(opts._priorIds ?? []).slice().reverse()], parent);
   // no --topic, nothing inherited: the small local model coins one word (topic.ts), fired once
