@@ -43,7 +43,7 @@
  * discovery returns nothing). No real-config fallback in test mode. The ancestry
  * check applies outside test mode; a PAI_WORKER=1 process is refused in every mode.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { paiHomePath } from "../config/pai-home.js";
 // lazy inside freezeLogDir()/realPpidRows() only: building deps must stay free of config reads and `ps`
@@ -64,6 +64,55 @@ const appendLedger: typeof ledgerLine = (...a) => {
     /* best effort */
   }
 };
+
+/** Freeze history: one JSON line per freeze and per thaw, kept after the marker is gone (PAI_FREEZE_FILE moves it beside the marker). */
+export const freezeHistoryPath = (): string => (process.env.PAI_FREEZE_FILE ? `${process.env.PAI_FREEZE_FILE}.history.jsonl` : paiHomePath("logs", "freeze.jsonl"));
+
+/** Who is calling: the session name when known, else the operator at the CLI. */
+export const freezeCaller = (): string => process.env.PAI_SESSION_NAME || "operator";
+
+/** "load-watch" -> "PAI's load watch", "operator" -> "the operator", anything else is a session name. */
+export function freezeByText(by: string): string {
+  if (by === "load-watch") return "PAI's load watch";
+  if (by === "operator") return "the operator";
+  if (by === "auto-thaw") return "the operator";
+  return `session ${by}`;
+}
+
+function commandChain(levels = 3): string[] {
+  const out: string[] = [];
+  try {
+    const rows = new Map(parseProcs(psTable("pid=,ppid=,lstart=,command=")).map((r) => [r.pid, r]));
+    for (let p = process.pid, i = 0; i < levels && p > 1; i++) {
+      const r = rows.get(p);
+      if (!r) break;
+      out.push(r.command.split(/\s+/)[0].split("/").pop() ?? "?");
+      p = r.ppid;
+    }
+  } catch {
+    /* best effort */
+  }
+  return out;
+}
+
+function appendFreezeHistory(rec: Record<string, unknown>): void {
+  try {
+    const f = freezeHistoryPath();
+    mkdirSync(dirname(f), { recursive: true });
+    const session = process.env.PAI_SESSION_NAME;
+    appendFileSync(f, JSON.stringify({ at: new Date().toISOString(), ...rec, pid: process.pid, ppid: freezeTestMode() ? [] : commandChain(), ...(session ? { session } : {}) }) + "\n");
+  } catch {
+    /* a courtesy: never blocks a freeze or a thaw */
+  }
+}
+
+export function readFreezeHistory(n = 5): string[] {
+  try {
+    return readFileSync(freezeHistoryPath(), "utf8").split("\n").filter(Boolean).slice(-n);
+  } catch {
+    return [];
+  }
+}
 
 export interface FrozenEntry {
   pid: number;
@@ -609,6 +658,7 @@ export async function freezeAll(logDir: string, by: string, forMs: number | unde
   if (spared.size) lines.push(`spared ${[...spared].join(", ")} (and children)`);
   if (sparedServers.length) lines.push(`spared model ${sparedServers.join(", ")} (runtime marked freeze: spare; \`pai freeze --all\` stops it too)`);
   if (ollamaRunning) lines.push("ollama: not frozen (unloads idle models itself; serves embeddings and the helper fallback)");
+  appendFreezeHistory({ action: "freeze", by, ...(forMs ? { forMs } : {}), counts: { workers: ids.length, models: modelEntries.size, processes: stopped.length } });
   lines.push(`frozen ${ids.length} workers + ${modelEntries.size} model servers, ${stopped.length} processes${forMs ? `, auto-thaw in ${Math.round(forMs / 60_000)} min` : ""}`);
   return { lines, total: stopped.length, marker };
 }
@@ -626,7 +676,7 @@ export interface ThawReport {
  * server is continued with it. The freeze marker is never removed here:
  * only a plain thaw (or auto-thaw) ends the freeze.
  */
-export function thawSome(logDir: string, d: FreezeDeps, sel: { ids?: string[]; session?: string }): ThawReport {
+export function thawSome(logDir: string, d: FreezeDeps, sel: { ids?: string[]; session?: string }, thawBy: string = freezeCaller()): ThawReport {
   const m = readFreeze();
   if (!m) return { lines: ["not frozen"], continued: 0, skipped: 0, wasFrozen: false };
   const all = d.statuses(logDir);
@@ -669,7 +719,7 @@ export function thawSome(logDir: string, d: FreezeDeps, sel: { ids?: string[]; s
   const gone = new Set(mine);
   writeJson(freezePath(), { ...m, pids: m.pids.filter((e) => !gone.has(e)) });
   const mins = Math.max(1, Math.round(ms / 60_000));
-  const text = `Paused by the operator for ${mins} min (pai freeze) and released by itself (pai thaw --only/--session) while others stay frozen; nothing failed, continue where you were. A cloud request that was cut by the pause is simply retried.`;
+  const text = `Paused by ${freezeByText(m.by)} for ${mins} min (pai freeze) and released by itself (pai thaw --only/--session) while others stay frozen; nothing failed, continue where you were. A cloud request that was cut by the pause is simply retried.`;
   for (const id of [...pick].sort((a, b) => (mine.find((e) => e.id === b)?.depth ?? 0) - (mine.find((e) => e.id === a)?.depth ?? 0))) {
     try {
       d.note(logDir, id, text);
@@ -683,6 +733,7 @@ export function thawSome(logDir: string, d: FreezeDeps, sel: { ids?: string[]; s
   } catch {
     /* best effort */
   }
+  appendFreezeHistory({ action: "thaw", by: thawBy, freezeBy: m.by, partial: pick, forMs: ms, counts: { continued, skipped } });
   appendLedger(ledgerPath(logDir), "WORKERS-THAW", { continued, skipped, partial: pick.join(","), frozenMin: mins });
   const left = new Set(m.pids.filter((e) => !gone.has(e) && e.kind === "worker").map((e) => e.id)).size;
   if (heldModels.length) lines.push(`model ${heldModels.join(", ")} stayed stopped (no live selected worker runs on it)`);
@@ -716,7 +767,7 @@ export function thawModelServers(logDir: string, d: FreezeDeps): string | null {
 /** True when the freeze marker holds a stopped model server. */
 export const modelFrozen = (): boolean => !!readFreeze()?.pids.some((e) => e.kind === "model");
 
-export function thawAll(logDir: string, d: FreezeDeps): ThawReport {
+export function thawAll(logDir: string, d: FreezeDeps, thawBy: string = freezeCaller()): ThawReport {
   const m = readFreeze();
   if (!m) return { lines: ["not frozen"], continued: 0, skipped: 0, wasFrozen: false };
   const now = d.now();
@@ -743,6 +794,21 @@ export function thawAll(logDir: string, d: FreezeDeps): ThawReport {
   for (const e of m.pids.filter((x) => x.kind === "model")) cont(e);
   const workers = m.pids.filter((x) => x.kind === "worker").sort((a, b) => b.depth - a.depth);
   for (const e of workers) cont(e);
+  // A run that started (or was spawned) during the freeze is not in the marker, or was listed before it forked its engine:
+  // continue every live queued/running worker process the marker missed. SIGCONT on a running process is a no-op.
+  const listed = new Set(m.pids.map((e) => e.pid));
+  try {
+    for (const s of d.statuses(logDir)) {
+      if (!(s.state === "queued" || s.state === "running") || !(s.pid > 0) || !d.owns(s)) continue;
+      for (const r of [...[s.pid, s.runPid].filter((p): p is number => !!p && rows.has(p)).map((p) => rows.get(p)!), ...descendants([...rows.values()], s.pid)]) {
+        if (listed.has(r.pid)) continue;
+        listed.add(r.pid);
+        try { d.signal(r.pid, "SIGCONT"); } catch { /* gone */ }
+      }
+    }
+  } catch {
+    /* best effort */
+  }
   // frozen time joins the accounts, the marker goes, the gate opens
   const ms = Math.max(0, now - m.since);
   const acct = readAcct();
@@ -752,7 +818,7 @@ export function thawAll(logDir: string, d: FreezeDeps): ThawReport {
   writeJson(acctPath(), acct);
   rmSync(freezePath(), { force: true });
   const mins = Math.max(1, Math.round(ms / 60_000));
-  const text = `Paused by the operator for ${mins} min (pai freeze) to free the machine; nothing failed, continue where you were. A cloud request that was cut by the pause is simply retried.`;
+  const text = `Paused by ${freezeByText(m.by)} for ${mins} min (pai freeze) to free the machine; nothing failed, continue where you were. A cloud request that was cut by the pause is simply retried.`;
   // L2 before L1
   const roleOf = new Map(workers.map((e) => [e.id, e.depth]));
   for (const id of [...ids].sort((a, b) => (roleOf.get(b) ?? 0) - (roleOf.get(a) ?? 0))) {
@@ -768,6 +834,7 @@ export function thawAll(logDir: string, d: FreezeDeps): ThawReport {
   } catch {
     /* best effort */
   }
+  appendFreezeHistory({ action: "thaw", by: thawBy, freezeBy: m.by, forMs: ms, counts: { workers: ids.length, continued, skipped } });
   appendLedger(ledgerPath(logDir), "WORKERS-THAW", { continued, skipped, frozenMin: mins });
   lines.push(`thawed ${ids.length} workers, ${continued} processes continued${skipped ? `, ${skipped} skipped` : ""} (frozen ${mins} min)`);
   return { lines, continued, skipped, wasFrozen: true };
@@ -777,12 +844,14 @@ export function thawAll(logDir: string, d: FreezeDeps): ThawReport {
 export function autoThawDue(logDir: string, d: FreezeDeps): ThawReport | null {
   const m = readFreeze();
   if (!m || m.until === undefined || d.now() < m.until) return null;
-  return thawAll(logDir, d);
+  return thawAll(logDir, d, "auto-thaw");
 }
 
 export function freezeStatusLines(now: number = Date.now()): string[] {
   const m = readFreeze();
-  if (!m) return ["not frozen"];
+  const hist = readFreezeHistory(5);
+  const tail = hist.length ? ["history (last " + hist.length + "):", ...hist.map((l) => "  " + l)] : [];
+  if (!m) return ["not frozen", ...tail];
   const min = Math.round((now - m.since) / 60_000);
   const lines = [`frozen since ${new Date(m.since).toISOString()} (${min} min) by ${m.by}${m.until ? `, auto-thaw ${new Date(m.until).toISOString()}` : ""}`];
   const ids = [...new Set(m.pids.filter((e) => e.kind === "worker").map((e) => e.id))];
@@ -793,5 +862,5 @@ export function freezeStatusLines(now: number = Date.now()): string[] {
   const modelEntries = new Map<string, FrozenEntry[]>();
   for (const e of m.pids.filter((x) => x.kind === "model")) (modelEntries.get(e.id) ?? modelEntries.set(e.id, []).get(e.id)!).push(e);
   for (const [label, mine] of modelEntries) lines.push(`  model ${label}: pid ${mine[mine.length - 1].pid}, ${mine.length} processes`);
-  return lines;
+  return [...lines, ...tail];
 }

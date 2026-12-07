@@ -2,7 +2,7 @@ import { mkdtempSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isFrozen, activeMsOf, activeNow, freezeAll, freezeHold, frozenMsFor, frozenMsOf, frozenSince, sparedServer, parseDuration, parseProcs, planFreeze, thawAll, thawSome, readFreeze, workerAncestryBlocked, freezeWorkerGuard, freezeLogDir, freezeTestMode, parseFreezeServers, realFreezeDeps, type FreezeDeps, type ProcRow } from "./freeze.js";
+import { freezeByText, freezeHistoryPath, freezeStatusLines, isFrozen, activeMsOf, activeNow, freezeAll, freezeHold, frozenMsFor, frozenMsOf, frozenSince, sparedServer, parseDuration, parseProcs, planFreeze, thawAll, thawSome, readFreeze, workerAncestryBlocked, freezeWorkerGuard, freezeLogDir, freezeTestMode, parseFreezeServers, realFreezeDeps, type FreezeDeps, type ProcRow } from "./freeze.js";
 import { paiHomePath } from "../config/pai-home.js";
 import { detectModelServers, modelServerPorts, type ModelServersDeps } from "./model-servers.js";
 import { detectSupervisionEvents, workerRunLabel } from "./supervision.js";
@@ -280,6 +280,43 @@ describe("freeze / thaw", () => {
     expect(r.wasFrozen).toBe(true);
   });
 
+  it("thaw continues a worker spawned during the freeze that the marker never listed", async () => {
+    const d = deps([]);
+    await freezeAll("/nonexistent-log", "t", undefined, d);
+    sent.length = 0;
+    // spawned after the freeze: starting, never SIGSTOPped by it, with a child
+    d.procs = () => [...ROWS, row(700, 1, "pai worker run"), row(701, 700, "claude")];
+    d.statuses = () => [st("L1", 100), st("L2", 200), st("NEW", 700, { state: "queued" })];
+    thawAll("/nonexistent-log", d);
+    const conts = sent.filter((s) => s.startsWith("SIGCONT")).map((s) => Number(s.split(":")[1]));
+    expect(conts).toContain(700);
+    expect(conts).toContain(701);
+    expect(freezeHold()).toBeUndefined();
+  });
+
+  it("freeze then thaw writes two history lines with by; --status lists them when not frozen; the note names the real caller", async () => {
+    const d = deps([]);
+    const notes: string[] = [];
+    d.note = (_l: string, _id: string, t: string) => void notes.push(t);
+    await freezeAll("/nonexistent-log", "load-watch", 60_000, d);
+    thawAll("/nonexistent-log", d, "operator");
+    const lines = readFileSync(freezeHistoryPath(), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatchObject({ action: "freeze", by: "load-watch", forMs: 60_000 });
+    expect(lines[1]).toMatchObject({ action: "thaw", by: "operator", freezeBy: "load-watch" });
+    expect(isFrozen()).toBe(false);
+    const st = freezeStatusLines();
+    expect(st[0]).toBe("not frozen");
+    expect(st.filter((l) => l.includes('"action"'))).toHaveLength(2);
+    expect(notes.length).toBeGreaterThan(0);
+    for (const n of notes) {
+      expect(n).toContain("PAI's load watch");
+      expect(n).not.toContain("operator");
+    }
+    expect(freezeByText("Foo")).toBe("session Foo");
+    expect(freezeByText("operator")).toBe("the operator");
+  });
+
   it("sparedServer: only a runtime marked freeze: spare is spared", () => {
     expect(sparedServer("apple-fm:8037", ["apple-fm"])).toBe(true);
     expect(sparedServer("apple-fm:8037 serving apple-fm", ["apple-fm"])).toBe(true);
@@ -303,7 +340,7 @@ describe("freeze / thaw", () => {
     expect(r.skipped).toBe(1);
     const notes = sent.filter((s) => s.startsWith("note:"));
     expect(notes.map((n) => n.split(":")[1])).toEqual(["L2", "L1"]);
-    expect(notes[0]).toContain("Paused by the operator for 5 min");
+    expect(notes[0]).toContain("Paused by session t for 5 min");
     expect(freezeHold()).toBeUndefined();
     expect(existsSync(process.env.PAI_FREEZE_FILE!)).toBe(false);
     expect(frozenMsFor("L1", now)).toBe(5 * 60_000);

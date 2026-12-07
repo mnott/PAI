@@ -163,6 +163,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     ...(a.sandboxFlag || env.PAI_WORKER_SANDBOX === "1" ? { sandbox: true } : {}),
     ...(a.className ? { className: a.className } : {}),
     ...(headless && env.PAI_WORKER_DELIVERABLE ? { deliverable: parseDeliverable(env.PAI_WORKER_DELIVERABLE) } : {}),
+    ...(a.deliverableExplicit ? { deliverableExplicit: true } : {}),
     ...(a.topic ? { topic: a.topic } : {}),
     ...(target.via === "auto" && target.switchReason ? { switchReason: target.switchReason } : {}),
     ...(a.fallThroughOf ? { fallThroughOf: a.fallThroughOf } : {}),

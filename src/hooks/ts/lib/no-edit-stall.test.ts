@@ -67,11 +67,29 @@ describe("class gate (PAI_WORKER_CAN_EDIT from the class, not the tools)", () =>
     for (const c of ["research", "plan", "review", "spotcheck", "orchestrate", "image", "custom-tier-class", "", undefined]) expect(isCodeChangingClass(c)).toBe(false);
   });
   it("effectiveDeliverable: a declared value wins, else the class gate", () => {
-    expect(effectiveDeliverable("findings", "implement")).toBe("findings");
+    expect(effectiveDeliverable("findings", "implement", true)).toBe("findings");
     expect(effectiveDeliverable("change", "research")).toBe("change");
     expect(effectiveDeliverable(undefined, "implement")).toBe("change");
     expect(effectiveDeliverable(undefined, "research")).toBe("findings");
     expect(effectiveDeliverable("bogus", "draft")).toBe("change");
+  });
+  it("effectiveDeliverable: an inherited (non-explicit) findings never exempts a code class", () => {
+    for (const c of ["implement", "complex", "simple", "draft"]) expect(effectiveDeliverable("findings", c)).toBe("change");
+    expect(effectiveDeliverable("findings", "research")).toBe("findings");
+  });
+  it("replay: implement worker with inherited findings, no repo edits, scratch writes only -> no-edit-stall escalates; explicit findings stays exempt", () => {
+    const scratch: Call = ["Write", { file_path: ".pai-scratch/notes.md" }];
+    const calls: Call[] = [];
+    for (let i = 0; i < 45; i++) calls.push(i % 5 === 0 ? scratch : rd(i));
+    const canEdit = (d: string) => (d === "change" && workerCanEdit(["Read", "Write", "Edit", "Bash"]) ? "1" : undefined);
+    const inheritedEnv = canEdit(effectiveDeliverable("findings", "implement"));
+    const explicitEnv = canEdit(effectiveDeliverable("findings", "implement", true));
+    expect(inheritedEnv).toBe("1");
+    expect(explicitEnv).toBeUndefined();
+    process.env.PAI_WORKER_CAN_EDIT = inheritedEnv;
+    expect(stalls(run(calls)).length).toBeGreaterThan(0);
+    delete process.env.PAI_WORKER_CAN_EDIT;
+    expect(stalls(run(calls)).length).toBe(0);
   });
 });
 
