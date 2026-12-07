@@ -91,6 +91,8 @@ export interface RunOptions {
   allowDbWrites?: boolean;
   /** --deliverable change|findings: what this run's result IS — a repo commit ("change") or a report ("findings"). Without it the class gate decides (PAI_WORKER_DELIVERABLE is inherited). */
   deliverable?: Deliverable;
+  /** True only when --deliverable was given on the CLI (or carried by a resume of such a run). */
+  deliverableExplicit?: boolean;
   /** --code-graph on|off: force the code-graph brief lines on/off for this run, overriding PAI_BRIEF_CODE_GRAPH and the local/cloud default. Carried across relaunches/resumes; recorded on the status. */
   codeGraph?: "on" | "off";
   /** --sandbox: force the OS write sandbox for THIS run even when workers.sandbox.enabled is off (PAI_WORKER_SANDBOX=1); PAI_WORKER_NO_SANDBOX=1 still opts out, orchestrator classes are never sandboxed. */
@@ -312,6 +314,8 @@ export interface ExecuteArgs {
   allowDbWrites?: boolean;
   /** The run's declared deliverable (change|findings); recorded on the status and exported as PAI_WORKER_DELIVERABLE for the hooks. */
   deliverable?: Deliverable;
+  /** True only when --deliverable was given on the CLI (or carried by a resume of such a run). */
+  deliverableExplicit?: boolean;
   /** --sandbox: PAI_WORKER_SANDBOX=1 in the env — force the Seatbelt write sandbox for this run despite workers.sandbox.enabled=false. */
   sandboxFlag?: boolean;
   /** `pai tests prune --apply` only: PAI_WORKER_PRUNE_FILES holds these paths; the local-worker delete guard allows deleting exactly them. */

@@ -232,6 +232,8 @@ export interface WorkerStatus {
   readOnly?: boolean;
   /** What this run's result IS: "change" (a repo commit is expected) or "findings" (a report; scratch writes count as progress). Set at start from --deliverable, the inherited env, or the class gate. */
   deliverable?: Deliverable;
+  /** True only when --deliverable was passed on the CLI; without it a code class never runs as findings. */
+  deliverableExplicit?: boolean;
   /** --no-escalate (or a run that asked for local): the stall/queue escalation never moves this run; its continuations keep it. */
   noEscalate?: boolean;
   /** --code-graph on|off: this run's explicit code-graph brief-line decision (overrides PAI_BRIEF_CODE_GRAPH and the local/cloud default); a resume of such a run keeps it. */
