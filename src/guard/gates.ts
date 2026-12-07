@@ -173,12 +173,12 @@ export function decidePreGates(c: Call, g: GateSet): Decision | null {
       if (m.deny) return deny(m.deny, "memory-bash-gate");
       if (m.note) memoNote = m.note;
     }
+    const bgWrap = isBash ? backgroundRewrite(ti, c.env) : null;
+    if (bgWrap) return { action: "allow", updatedInput: { ...ti, command: bgWrap, run_in_background: true }, message: "background command wrapped into a pane: " + bgWrap.slice(0, 120) };
     const sp = decideSleepPollGate({ tool_name: c.tool, tool_input: ti }, c.env);
     if (sp.decision === "deny") return deny(sp.reason, "sleep-poll-gate");
     const sg = decideSamplerGate({ tool_name: c.tool, tool_input: ti });
     if (sg.decision === "deny") return deny(sg.reason, "sampler-gate");
-    const bgWrap = isBash ? backgroundRewrite(ti, c.env) : null;
-    if (bgWrap) return { action: "allow", updatedInput: { ...ti, command: bgWrap }, message: "background command wrapped into a pane: " + bgWrap.slice(0, 120) };
     if (buildRewrite) return { action: "allow", updatedInput: { ...ti, command: buildRewrite.command }, message: [buildRewrite.note, memoNote].filter(Boolean).join("; ") };
     if (c.env.PAI_WORKER !== "1") {
       const raised = raiseWaitTimeout(ti);
