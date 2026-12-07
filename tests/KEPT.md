@@ -128,3 +128,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/train/train.test.ts | a | guards the privacy filter and keep-label rules of the local training-data extractor (PAI#40) |
 | src/router/restart.test.ts | a | regression: handover successor with broken inherited resolver falls back to restarter spawn |
 | src/workers/dispatch-guard.test.ts | a | vague L2 spec from L0 must go to orchestrate, never directly to the local model (2026-12-07 five escalated runs) |
+| src/builds/mirror-sync.test.ts | a | each mirror-sync failure path must print its reason (silent exit 1 regression) |
