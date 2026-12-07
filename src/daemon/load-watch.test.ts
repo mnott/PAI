@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendLoadLog, freshLoadWatchState, liveLoadWatchDeps, LOAD_WATCH_DEFAULTS, loadWatchConfig, loadWatchTick, selectSuspects, stepLoadWatch, type LoadWatchConfig, type LoadWatchDeps, type LoadWatchMode, type PsRow } from "./load-watch.js";
+import { appendLoadLog, liveLoadWatchDeps, LOAD_WATCH_DEFAULTS, loadWatchConfig, loadWatchTick, type LoadWatchConfig, type LoadWatchDeps, type PsRow } from "./load-watch.js";
 import { runRuntimeOp, runtimeStopLine, userToolEnv, type RuntimeOpDeps } from "../workers/model-runtimes.js";
 import {
   lowPriorityConfig,
@@ -44,92 +44,21 @@ import type { LocalTier } from "../workers/local-tiers.js";
 const cfg = loadWatchConfig(undefined);
 const MIN = 60_000;
 
-describe("threshold and duration", () => {
-  it("starts only after N minutes over, resets when load dips, thaws after 5 under", () => {
-    let r = stepLoadWatch(freshLoadWatchState(), 50, 30, cfg, 0);
-    expect(r.step).toBe("none");
-    r = stepLoadWatch(r.state, 50, 30, cfg, 9 * MIN);
-    expect(r.step).toBe("none");
-    r = stepLoadWatch(r.state, 10, 30, cfg, 9.5 * MIN);
-    r = stepLoadWatch(r.state, 50, 30, cfg, 10 * MIN);
-    expect(r.step).toBe("none");
-    r = stepLoadWatch(r.state, 50, 30, cfg, 21 * MIN);
-    expect(r.step).toBe("start");
-    r = stepLoadWatch(r.state, 5, 30, cfg, 22 * MIN);
-    expect(r.step).toBe("none");
-    r = stepLoadWatch(r.state, 5, 30, cfg, 27 * MIN);
-    expect(r.step).toBe("thaw");
-  });
-});
-
 const st = (id: string, state: string): WorkerStatus => ({ id, state } as unknown as WorkerStatus);
 const row = (pid: number, ppid: number, cpu: number, command: string): PsRow => ({ pid, ppid, cpu, etime: "01:00", command });
 
-describe("suspect selection", () => {
-  it("ties an orphan in a scratch dir to its worker; unrelated busy process is not a suspect", () => {
-    const rows = [
-      row(11, 1, 99, "/bin/bash /tmp/pai-scratch/w-ended/loop.sh"),
-      row(12, 1, 99, "/bin/bash /tmp/pai-scratch/w-live/loop.sh"),
-      row(13, 1, 99, "/usr/bin/some-compiler --big"),
-      row(14, 1, 80, "/bin/zsh -c while true; do :; done"),
-    ];
-    const s = selectSuspects(rows, [st("w-ended", "done"), st("w-live", "running")], "/logs/workers", 1);
-    expect(s.map((x) => [x.pid, x.workerEnded])).toEqual([[11, true], [12, false], [14, false]]);
-  });
-});
-
-describe("episode", () => {
-  it("kills only the ended worker's orphan, reports the rest, alerts once per episode", async () => {
-    const rows = [row(11, 1, 99, "/bin/bash /tmp/pai-scratch/w-ended/loop.sh"), row(13, 1, 99, "/usr/bin/other"), row(14, 1, 90, "/bin/zsh -c x")];
-    const log = { kills: [] as number[], alerts: [] as string[], ledger: [] as string[], freezes: 0 };
-    let now = 0;
-    const d: LoadWatchDeps = {
-      load5: () => 100,
-      cores: () => 10,
-      ps: async () => rows,
-      statuses: () => [st("w-ended", "failed")],
-      freeze: async () => (log.freezes++, "frozen"),
-      thaw: async () => "thawed",
-      kill: (p) => void log.kills.push(p),
-      alert: async (t) => void log.alerts.push(t),
-      ledger: (e, kv) => void log.ledger.push(`${e} pid=${kv.pid}`),
-      write: () => undefined,
-      now: () => now,
-      self: 999,
-      logDir: "/logs/workers",
-    };
-    let state = freshLoadWatchState();
-    for (let i = 0; i < 25; i++) {
-      state = await loadWatchTick(state, cfg, d);
-      now += MIN;
-    }
-    expect(log.alerts).toHaveLength(1);
-    expect(log.freezes).toBe(1);
-    expect(log.kills).toEqual([11]);
-    expect(log.ledger).toEqual(["LOADWATCH-KILL pid=11"]);
-    expect(log.alerts[0]).toContain("14");
-    expect(log.alerts[0]).toContain("load 100.0");
-    expect(log.alerts[0]).toContain("killed 1".replace("k","K"));
-    // load drops: one thaw line
-    d.load5 = () => 1;
-    for (let i = 0; i < 6; i++) {
-      state = await loadWatchTick(state, cfg, d);
-      now += MIN;
-    }
-    expect(log.alerts).toHaveLength(2);
-    expect(log.alerts[1]).toContain("back under");
-  });
-});
-
-describe("log mode (workers.loadWatch.mode: log)", () => {
-  it("defaults to enforce; mode: log is read from workers.loadWatch", () => {
-    expect(loadWatchConfig(undefined).mode).toBe("enforce");
+describe("log-only config", () => {
+  it("defaults to log; an old enforce value logs one line and runs log mode; nonsense also runs log mode", () => {
+    expect(loadWatchConfig(undefined).mode).toBe("log");
     expect(loadWatchConfig({ loadWatch: { mode: "log" } }).mode).toBe("log");
-    expect(loadWatchConfig({ loadWatch: { mode: "nonsense" } }).mode).toBe("enforce"); // anything else falls back to enforce
+    expect(loadWatchConfig({ loadWatch: { mode: "enforce" } }).mode).toBe("log");
+    expect(loadWatchConfig({ loadWatch: { mode: "nonsense" } }).mode).toBe("log");
   });
+});
 
-  it("writes a sample line per tick and calls no freeze/pause/kill/alert/ledger, even at extreme sustained overload", async () => {
-    const log = { freezes: 0, thaws: 0, kills: [] as number[], alerts: [] as string[], ledger: [] as string[], lines: [] as string[] };
+describe("log-only tick", () => {
+  it("writes one sample line per tick and calls no freeze/pause/kill/alert/ledger, even at extreme sustained overload", async () => {
+    const log = { ledger: [] as string[], lines: [] as string[] };
     let now = 0;
     const d: LoadWatchDeps = {
       load5: () => 100,
@@ -137,10 +66,6 @@ describe("log mode (workers.loadWatch.mode: log)", () => {
       swap: async () => ({ total: 2 * 1024 ** 3, used: 1024 ** 3 }),
       ps: async () => [row(11, 1, 99, "/bin/bash /tmp/pai-scratch/w-ended/loop.sh")],
       statuses: () => [st("w-live", "running"), st("w-ended", "failed")],
-      freeze: async () => (log.freezes++, "frozen"),
-      thaw: async () => (log.thaws++, "thawed"),
-      kill: (p) => void log.kills.push(p),
-      alert: async (t) => void log.alerts.push(t),
       ledger: (e, kv) => void log.ledger.push(`${e} pid=${kv.pid}`),
       write: (r) => void log.lines.push(JSON.stringify(r)),
       now: () => now,
@@ -148,17 +73,11 @@ describe("log mode (workers.loadWatch.mode: log)", () => {
       logDir: "/logs/workers",
     };
     const cfg = loadWatchConfig({ loadWatch: { mode: "log" } });
-    let state = freshLoadWatchState();
     for (let i = 0; i < 30; i++) {
-      state = await loadWatchTick(state, cfg, d);
+      await loadWatchTick(null, cfg, d);
       now += MIN;
     }
-    expect(log.freezes).toBe(0);
-    expect(log.thaws).toBe(0);
-    expect(log.kills).toEqual([]);
-    expect(log.alerts).toEqual([]);
-    expect(log.ledger).toEqual([]);
-    expect(state).toEqual(freshLoadWatchState()); // the enforce state machine is never touched
+    expect(log.ledger.filter((x) => x.includes("LOADWATCH"))).toEqual([]);
     expect(log.lines).toHaveLength(30); // one line per sample
     const parsed = JSON.parse(log.lines[0]) as { load5: number; cores: number; workers?: number; swap?: { total: number; used: number }; episode: boolean };
     expect(parsed.load5).toBe(100);
@@ -166,6 +85,33 @@ describe("log mode (workers.loadWatch.mode: log)", () => {
     expect(parsed.workers).toBe(1); // only the non-terminal worker counts
     expect(parsed.swap).toEqual({ total: 2 * 1024 ** 3, used: 1024 ** 3 });
     expect(parsed.episode).toBe(false);
+  });
+
+  it("overload for 10+ minutes never freezes: one JSONL line per sample, no freeze call", async () => {
+    const lines: string[] = [];
+    let now = 0;
+    const d: LoadWatchDeps = {
+      load5: () => 100,
+      cores: () => 10,
+      ps: async () => [],
+      statuses: () => [],
+      ledger: () => undefined,
+      write: (r) => void lines.push(JSON.stringify(r)),
+      now: () => now,
+      self: 999,
+      logDir: "/logs/workers",
+    };
+    const cfg = loadWatchConfig({ loadWatch: { mode: "log", minutes: 10 } });
+    for (let i = 0; i < 25; i++) {
+      await loadWatchTick(null, cfg, d);
+      now += MIN;
+    }
+    expect(lines).toHaveLength(25); // one line per sample
+    for (const l of lines) {
+      const r = JSON.parse(l) as { over: boolean; episode: boolean };
+      expect(r.over).toBe(true);
+      expect(r.episode).toBe(false);
+    }
   });
 
   it("appendLoadLog appends JSONL lines and rotates at the size cap", () => {
@@ -180,23 +126,43 @@ describe("log mode (workers.loadWatch.mode: log)", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("live deps in log mode write the JSONL sample under <home>/logs/load.jsonl and never touch load-watch.json", async () => {
+  it("live deps write the JSONL sample under <home>/logs/load.jsonl and never touch load-watch.json", async () => {
     const home = mkdtempSync(join(tmpdir(), "loadwatch-log-"));
     process.env.PAI_HOME = home;
     try {
-      const cfg: LoadWatchConfig = { ...LOAD_WATCH_DEFAULTS, mode: "log" as LoadWatchMode };
-      const d = liveLoadWatchDeps(join(home, "workers"), "log");
-      await loadWatchTick(freshLoadWatchState(), cfg, d);
+      const cfg: LoadWatchConfig = { ...LOAD_WATCH_DEFAULTS, mode: "log" };
+      const d = liveLoadWatchDeps(join(home, "workers"));
+      await loadWatchTick(null, cfg, d);
       const text = readFileSync(join(home, "logs", "load.jsonl"), "utf8").trim();
       expect(text.split("\n")).toHaveLength(1);
       const r = JSON.parse(text) as { cores: number; workers?: number };
       expect(r.cores).toBeGreaterThan(0);
       expect(r.workers).toBe(0); // no worker statuses in an empty home
-      expect(existsSync(join(home, "load-watch.json"))).toBe(false); // enforce mode's status file stays unwritten
+      expect(existsSync(join(home, "load-watch.json"))).toBe(false); // no status file in log mode
     } finally {
       delete process.env.PAI_HOME;
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("no automatic freeze path", () => {
+  it("greps the src tree for freezeAll( / thawAll( calls and fails if a new automatic caller appears", () => {
+    const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
+    const out = execFileSync("grep", ["-rn", "-E", "freezeAll\\(|thawAll\\(", "src", "--include=*.ts"], { encoding: "utf8", cwd: process.cwd() });
+    const allowed = [
+      /^src\/cli\/commands\/freeze\.ts/, // `pai freeze` / `pai thaw` CLI
+      /^src\/daemon-mcp\/index\.ts/, // MCP workers_freeze / workers_thaw tools
+      /^src\/router\/cockpit\.ts/, // cockpit button
+      /^src\/workers\/queue-ops\.ts/, // queue-ops "freeze" of one job id
+      /^src\/workers\/freeze\.ts/, // the freeze implementation itself
+      /^src\/workers\/deepfreeze\.ts/, // deep freeze / resume (explicit commands)
+      /^src\/workers\/tree\.test\.ts/, // tests
+      /^src\/workers\/freeze\.test\.ts/, // tests
+      /^src\/daemon\/load-watch\.test\.ts/, // tests
+    ];
+    const offenders = out.split("\n").filter(Boolean).filter((line) => !allowed.some((re) => re.test(line)));
+    expect(offenders).toEqual([]);
   });
 });
 
