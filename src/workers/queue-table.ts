@@ -257,6 +257,20 @@ export function activityOf(s: Pick<WorkerStatus, "updated" | "toolWaitSince">, w
   return `idle ${age < 3600 ? Math.floor(age / 60) + "m" : Math.floor(age / 3600) + "h"}`;
 }
 
+/**
+ * "no edit N turns / M min" for a running implement worker: turns and minutes since its last progress (a real edit or
+ * commit; the start when there was none), so a stall shows in ps. Empty for other classes, read-only/findings jobs, or
+ * a run that progressed within its last 5 turns.
+ */
+export function noEditNote(s: Pick<WorkerStatus, "state" | "className" | "readOnly" | "deliverable" | "turns" | "turnsAtProgress" | "progressAt" | "started">, now: number): string {
+  if (s.state !== "running" || s.className !== "implement" || s.readOnly || s.deliverable === "findings") return "";
+  const turns = (s.turns ?? 0) - (s.turnsAtProgress ?? 0);
+  if (turns < 5) return "";
+  const t = Date.parse(((s.progressAt ?? s.started) ?? "").replace(" ", "T"));
+  const min = Number.isFinite(t) ? Math.max(0, Math.floor((now - t) / 60_000)) : 0;
+  return `no edit ${turns} turns / ${min} min`;
+}
+
 /** The tooltip sentence of an activity word: the fixed meaning, plus the live last event when there is one. Every word has one, "idle Nm" included. */
 export function activityTip(activity: string, nowText?: string): string {
   const m = activity.match(/^idle (\d+)(m|h)$/);
@@ -364,7 +378,7 @@ export function buildQueueTable(i: TableInput): TableRow[] {
     const deep = i.deepFrozen?.(s.id) === true;
     const fr = !deep && i.frozen?.(s.id) === true;
     const state: RowState = deep ? "deep-frozen" : fr ? "frozen" : s.paused && !(waiting && s.state === "running") ? "paused" : waiting ? "waiting" : "running";
-    const notes = [s.fallThroughOf ? `fall-through of ${s.fallThroughOf}` : "", s.route?.reason?.startsWith("rerouted") ? s.route.reason : "", s.escalated ?? ""].filter(Boolean);
+    const notes = [s.fallThroughOf ? `fall-through of ${s.fallThroughOf}` : "", s.route?.reason?.startsWith("rerouted") ? s.route.reason : "", s.escalated ?? "", s.state === "running" ? noEditNote(s, i.now) : ""].filter(Boolean);
     const stateText =
       state === "waiting" ? (s.restarting ? "restarting on new version" : s.paused ? "waiting for a slot (resumed)" : `waiting for a ${local ? "local" : "cloud"} slot`) : state === "paused" ? (pausedFree(s) ? "paused (slot freed)" : "paused (holds its slot)") : state === "frozen" ? "frozen (in memory)" : state === "deep-frozen" ? "deep-frozen (saved)" : moving ?? "running";
     return {
