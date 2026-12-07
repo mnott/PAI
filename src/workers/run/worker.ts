@@ -14,8 +14,7 @@ import { isLoopbackProvider } from "../run-env.js";
 import { LOCAL_MECHANISM_LINE, NoLocalServerError, isLocalCandidate, resolveLocalProvider, tierProviderNames } from "../local-provider.js";
 import { ledgerPath, workersLogDir } from "../paths.js";
 import { appendLedger } from "../ledger.js";
-import { UNLABELED, loadStatuses, recordStartFailure } from "../status.js";
-import { respawnRefusal, respawnVerdict } from "../respawn-guard.js";
+import { UNLABELED, recordStartFailure } from "../status.js";
 import { returnControlsIfHeld } from "../controls.js";
 import { routeRun } from "../policy.js";
 import {
@@ -146,18 +145,6 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // is off/down/busy the job keeps no topic, and nothing here ever falls back to a big engine.
   // A real --topic above always wins: with one set this hook never runs.
   const specForTopic = opts.specOverride ?? (opts.specPath ? safeReadText(opts.specPath) : undefined) ?? promptFromArgs(opts.claudeArgs);
-  // Respawn guard: a task that was rerouted off local must not be started again as a duplicate —
-  // refuse while its continuation lives, otherwise pin the new run to the cloud.
-  let forceCloud = false;
-  if (parent && !opts._fallThroughOf && !opts._restartOf && !opts.printCmd) {
-    const rv = respawnVerdict(logDir, loadStatuses(logDir), parent, opts.label ?? "", specForTopic);
-    if (rv.live) throw new Error(respawnRefusal(rv));
-    if (rv.cloud) {
-      forceCloud = true;
-      opts = { ...opts, localFlag: false };
-      if (!opts.quiet) process.stderr.write(`pai worker: rerouted off local — pinning this run to the cloud (continues ${rv.of})\n`);
-    }
-  }
   const trackStart = (wid: string) => {
     workerId = wid;
     if (!topic && !opts.printCmd && specForTopic?.trim()) pickTopicAsync(logDir, wid, opts.label ?? "", specForTopic);
@@ -269,7 +256,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
     }
   }
   if (!route && !providerFlag && !capability && opts.className !== "plan" && parseRunnerArgs(opts.claudeArgs).headless) {
-    const routed = await routeRun(config, logDir, { ...opts, className: routeClassOf(opts), ...(frozenModelCloud || forceCloud ? { cloud: true } : {}) });
+    const routed = await routeRun(config, logDir, { ...opts, className: routeClassOf(opts), ...(frozenModelCloud ? { cloud: true } : {}) });
     if (routed) {
       route = routed.route;
       providerFlag = routed.providerFlag ?? undefined;
@@ -288,7 +275,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
       route = undefined;
       providerFlag = opts.providerFlag;
       providerWhy = opts.providerFlag ? "flag: --provider" : undefined;
-      const rerouted = await routeRun(config, logDir, { ...opts, className: "orchestrate", ...(frozenModelCloud || forceCloud ? { cloud: true } : {}) });
+      const rerouted = await routeRun(config, logDir, { ...opts, className: "orchestrate", ...(frozenModelCloud ? { cloud: true } : {}) });
       if (rerouted) {
         route = rerouted.route;
         providerFlag = rerouted.providerFlag ?? undefined;
