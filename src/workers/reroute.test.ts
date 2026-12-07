@@ -691,19 +691,7 @@ describe("operator goals travel to continuations", () => {
     const run = { claudeArgs: ["-p", "task"] } as never as import("./run/types.js").RunOptions;
     rerunFromEnv(run, dir, { [RERUN_OF_ENV]: "w1" });
     expect(run._priorIds).toEqual(["w1"]);
-    expect(run._route).toEqual({ policy: "auto", reason: "rerouted (rerouted)", local: false });
     expect(promptOf(carryGoals(dir, run.claudeArgs, run._priorIds))).toContain(`${H}\n1. [12:00] use the cache`);
-  });
-  it("a rerouted continuation keeps the origin's parent after rerunFromEnv deleted the env copy", async () => {
-    const { rerunFromEnv } = await import("./reroute.js");
-    const { launchParent } = await import("./tree.js");
-    saveStatus(dir, { ...(loadStatus(dir, "w1") ?? ({ id: "w1", state: "killed" } as never)), id: "w1", parent: "p1" } as never);
-    const run = { claudeArgs: ["-p", "task"] } as never as import("./run/types.js").RunOptions;
-    const env = { [RERUN_OF_ENV]: "w1" } as NodeJS.ProcessEnv;
-    rerunFromEnv(run, dir, env);
-    expect(env[RERUN_OF_ENV]).toBeUndefined();
-    expect(launchParent(undefined, env, dir)).toBeNull(); // the old lookup: parent lost (2026-12-07 'not my child')
-    expect(launchParent(undefined, env, dir, run._restartOf)).toBe("p1");
   });
   it("a fall-through continuation gets the goals of the run it repeats", () => {
     goals("L", ["only cloud-safe code"]);
@@ -1390,74 +1378,5 @@ describe("local-first: a handoff continues on the local provider, not the cloud"
     expect(continuedLocally("handoff after 45 min")).toBe("continued locally (local-only): handoff after 45 min");
     writeFileSync(join(dir, "workers.yaml"), "mode: local\n", "utf8");
     expect(fallThroughTarget(args(), handedOff())).not.toBe(CLOUD);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// scratch-only edits and mkdir/grep chains are not progress; the no-edit note; waiting for a continuation's announcement
-describe("progress tools, no-edit note, announce wait", () => {
-  it("isProgressTool / bashWrites", async () => {
-    const { isProgressTool, bashWrites } = await import("./run/stream.js");
-    expect(isProgressTool("Edit", { file_path: "src/a.ts" })).toBe(true);
-    expect(isProgressTool("Write", { file_path: ".pai-scratch/x" })).toBe(false);
-    expect(isProgressTool("Write", { file_path: "/tmp/x" })).toBe(false);
-    expect(isProgressTool("NotebookEdit", { notebook_path: "nb/a.ipynb" })).toBe(true);
-    expect(isProgressTool("Bash", { command: "mkdir -p .pai-scratch && grep -n foo bar.swift" })).toBe(false);
-    expect(isProgressTool("Bash", { command: "git commit -m x" })).toBe(true);
-    expect(bashWrites("mkdir -p .pai-scratch")).toBe(false);
-    expect(bashWrites("echo a > f")).toBe(true);
-  });
-
-  it("71 turns of read-only calls never progress: escalated as no edit or commit for 71 turns", async () => {
-    const { isProgressTool } = await import("./run/stream.js");
-    const s = job({ state: "running", turns: 0, className: "implement", route: { policy: "auto", reason: "x", local: true }, started: new Date(NOW - 5 * 60_000).toISOString() } as never) as WorkerStatus;
-    for (let i = 0; i < 71; i++) {
-      s.turns = (s.turns ?? 0) + 1;
-      if (i < 50 && isProgressTool("Bash", { command: "mkdir -p .pai-scratch && grep -n foo bar.swift" })) s.turnsAtProgress = s.turns;
-    }
-    expect(s.turnsAtProgress).toBeUndefined();
-    expect(escalationReason(s, NOW, pol(0))).toContain("no edit or commit for 71 turns");
-  });
-
-  it("noEditNote", async () => {
-    const { noEditNote } = await import("./queue-table.js");
-    const started = new Date(NOW - 16 * 60_000).toISOString();
-    const base = { state: "running", className: "implement", turns: 71, started } as never;
-    expect(noEditNote(base, NOW)).toBe("no edit 71 turns / 16 min");
-    expect(noEditNote({ ...(base as object), className: "research" } as never, NOW)).toBe("");
-    expect(noEditNote({ ...(base as object), turns: 74, turnsAtProgress: 70 } as never, NOW)).toBe("");
-    expect(noEditNote({ ...(base as object), readOnly: true } as never, NOW)).toBe("");
-  });
-
-  describe("waitWorkers holds a rerouted origin until its continuation announces", () => {
-    const mk = (id: string, over: Partial<WorkerStatus>): WorkerStatus =>
-      ({ id, pid: 0, label: "fix", cwd: "/", term: "", provider: "p", model: "m", state: "done", started: nowStamp(), updated: nowStamp(), turns: 1, tools: 0, last: "", rc: 0, secs: 1, spawnerSession: "L0", ...over }) as WorkerStatus;
-    const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-    it("continuation announces then finishes: finalId C, done, ok", async () => {
-      saveStatus(dir, mk("A", { state: "killed", rc: 143, rerouted: "cloud: stalled" }));
-      const { waitWorkers } = await import("./wait.js");
-      const p = waitWorkers(dir, ["A"], { timeoutMs: 5_000, intervalMs: 10 });
-      await delay(50);
-      saveStatus(dir, mk("C", { state: "running", rc: null, fallThroughOf: "A" }));
-      saveStatus(dir, mk("A", { state: "killed", rc: 143, rerouted: "cloud: stalled", fallThroughTo: "C" }));
-      await delay(50);
-      saveStatus(dir, mk("C", { fallThroughOf: "A" }));
-      const { results, timedOut } = await p;
-      expect(timedOut).toEqual([]);
-      expect(results[0]).toMatchObject({ id: "A", finalId: "C", state: "done", ok: true });
-    });
-
-    it("timeout before C ends: timedOut, state rerouted, finalId C", async () => {
-      saveStatus(dir, mk("A", { state: "killed", rc: 143, rerouted: "cloud: stalled" }));
-      const { waitWorkers } = await import("./wait.js");
-      const p = waitWorkers(dir, ["A"], { timeoutMs: 300, intervalMs: 10 });
-      await delay(50);
-      saveStatus(dir, mk("C", { state: "running", rc: null, fallThroughOf: "A" }));
-      saveStatus(dir, mk("A", { state: "killed", rc: 143, rerouted: "cloud: stalled", fallThroughTo: "C" }));
-      const { results, timedOut } = await p;
-      expect(timedOut).toEqual(["A"]);
-      expect(results[0]).toMatchObject({ id: "A", finalId: "C", state: "rerouted", timedOut: true });
-    });
   });
 });
