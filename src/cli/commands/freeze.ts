@@ -18,7 +18,7 @@ function logDir(): string {
 const list = (v: unknown): string[] | undefined => (typeof v === "string" ? v.split(",").map((x) => x.trim()).filter(Boolean) : undefined);
 
 function by(): string {
-  return process.env.PAI_SESSION_NAME || process.env.USER || "operator";
+  return process.env.PAI_SESSION_NAME || "operator";
 }
 
 /** `pai stop` / `pai freeze --deep`: record, WIP-commit and cleanly stop every worker and the local models; survives a reboot. */
