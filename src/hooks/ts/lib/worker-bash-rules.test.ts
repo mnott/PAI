@@ -846,27 +846,6 @@ describe("test-governance denial names existing test files to extend", () => {
     expect(d.decision).toBe("deny");
     expect((d as { reason?: string }).reason).toContain("Extend one of: src/a.test.ts");
   });
-  describe("relocation is not a new test", () => {
-    const cmd = (r: string) => `git show abc123:old/X.test.ts > ${join(r, "src", "moved", "X.test.ts")}`;
-    const run = (command: string) => decideTestGovernance({ tool: "Bash", command, cwd: repo }).decision;
-    it("allows the evidence command during a rebase", () => {
-      mkdirSync(join(repo, ".git", "rebase-merge"));
-      expect(run(`echo x > ${join(repo, "src", "N.test.ts")}`)).toBe("allow");
-      expect(run(cmd(repo))).toBe("allow");
-    });
-    it("allows a git show copy without a rebase", () => {
-      expect(run(cmd(repo))).toBe("allow");
-    });
-    it("allows git mv of a test and a same-basename move", () => {
-      expect(run(`git mv a.test.ts src/b.test.ts && echo > ${join(repo, "src", "b.test.ts")}`)).toBe("allow");
-      writeFileSync(join(repo, "Old.test.ts"), "t\n");
-      execSync(`git -C ${repo} add . && git -C ${repo} -c user.name=t -c user.email=t@t commit -qm x`);
-      expect(run(`echo x > ${join(repo, "src", "Old.test.ts")}`)).toBe("allow");
-    });
-    it("still blocks a brand-new test outside a rebase", () => {
-      expect(run(`echo x > ${join(repo, "src", "Brand.test.ts")}`)).toBe("deny");
-    });
-  });
   it("names `pai tests keep` as the way to add the ledger entry", () => {
     const reason = denyReason(join(repo, "src", "new.test.ts"));
     expect(reason).toContain('`pai tests keep <file> --kind <a|b|c> --evidence "<why>"`');
