@@ -66,7 +66,10 @@ export const SHIPPED_ANTIPATTERNS: Record<string, unknown>[] = [
       ],
       "no_match": [
         "The build finished and all tests pass.",
-        "Done."
+        "Done.",
+        "Nothing of mine is running now apart from the mailbox watcher, and no workers, merges or issues of today are open.",
+        "No worker is running.",
+        "Nothing runs."
       ]
     },
     "provenance": {
