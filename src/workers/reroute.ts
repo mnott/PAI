@@ -37,6 +37,8 @@ import { readSchedFile, type SchedSnapshot } from "../router/scheduler.js";
 import { markHandover } from "./run/follow-reroute.js";
 import { escalationOff, getProfile } from "./session-profile-store.js";
 import { yieldToLoop } from "./yield.js";
+import { readInbox } from "./handoff.js";
+import { readNotes } from "./operator.js";
 
 export type ReroutePolicy = ReturnType<typeof escalationPolicy>;
 
@@ -627,6 +629,17 @@ export function fullTaskText(logDir: string, s: WorkerStatus): string {
 }
 
 /**
+ * Every note the origin received after its spec: what was said to it (`pai worker say`) and its inbox entries
+ * (delivered or still queued). Empty string when there are none. Issue APPS/PAI#46: these were lost on a reroute.
+ */
+export function receivedNotes(logDir: string, id: string): string {
+  const said = readNotes(logDir, id).map((t) => `- ${t.trim()}`);
+  const inbox = readInbox(logDir, id).map((h) => `- [${h.kind} from ${h.from}] ${h.text.trim()}`);
+  const all = [...said, ...inbox];
+  return all.length ? `--- notes from the orchestrator/operator received by ${id} (keep following them) ---\n${all.join("\n")}` : "";
+}
+
+/**
  * Move worker `id` to `where` (cloud, local or a provider name). Throws when it is not queued or running,
  * already runs there, or its task is not recoverable; nothing is stopped before those checks pass.
  */
@@ -676,7 +689,9 @@ export async function rerouteWorker(id: string, where: string, d: RerouteDeps): 
   const reviewWhy = old.state === "review" ? `stopped for review: ${(old.last ?? "").replace(/\s+/g, " ").trim().slice(0, 300)}` : "";
   const loopWhy = loopStoppedRestart ? `. It was stopped by the loop guard: ${(old.last ?? "").replace(/\s+/g, " ").trim().slice(0, 300)}` : "";
   const note = branch ? `${continuedNote(id, branch)}${reviewWhy}${loopWhy}` : "";
-  writeFileSync(specFile, note ? `${note}\n\n${text}` : text, "utf8");
+  const notes = receivedNotes(d.logDir, id);
+  const body = [note, text, notes].filter(Boolean).join("\n\n");
+  writeFileSync(specFile, body, "utf8");
   const stop = async (): Promise<void> => {
     markHandover(d.logDir, id, old.rerouted ?? `rerouted to ${target.provider} (${reason})`);
     await (d.kill ?? ((x, r) => defaultKill(d.logDir, x, r, by)))(id, `rerouted to ${target.provider} (${reason})`);
