@@ -5,6 +5,7 @@ import { applyRecencyBoost, combineHybridResults, populateSlugs, type SearchResu
 import { dim, bold, ok, warn, err } from "../../lib/utils.js";
 import { loadConfig } from "../../../daemon/config.js";
 import { getStorageBackend, getRegistryBackend } from "../../../storage/factory.js";
+import { lookupProjectId } from "../../../mcp/tools/types.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -50,12 +51,12 @@ export async function memorySearchCmd(
   let projectIds: number[] | undefined;
   if (opts.project) {
     const registry = await getRegistryBackend();
-    const project = await registry.getProjectBySlug(opts.project);
+    const projectId = await lookupProjectId(registry, opts.project);
 
-    if (!project) {
+    if (projectId === null) {
       console.error(warn(`Project not found: ${opts.project} — searching all projects`));
     } else {
-      projectIds = [project.id];
+      projectIds = [projectId];
     }
   }
 
