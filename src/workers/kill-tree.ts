@@ -483,6 +483,11 @@ export async function killTree(
   return lines;
 }
 
+/** `pai worker kill` without a non-empty --reason stops before anything else: the reason goes into the ledger and `pai worker ps`. */
+export function requireKillReason(reason: unknown): void {
+  if (typeof reason !== "string" || !reason.trim()) throw new Error("pai worker kill: --reason is required (it goes into the ledger and pai worker ps)");
+}
+
 /** `pai worker kill` and the worker_kill MCP tool: refuse a worker that is not running, then killTree. */
 export async function killWorker(
   logDir: string,

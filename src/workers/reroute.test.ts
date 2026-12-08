@@ -11,7 +11,8 @@ import { getProfile, lastProfileWriteLogError, profilesPath, setProfileLedger, u
 import { namesTarget, resolveWorkers } from "./session-profile.js";
 import { resolveTarget, type TargetDeps } from "./target.js";
 import { sessionProfileSet, type SessionProfileDeps } from "../daemon-mcp/tools/session-profile.js";
-import { parseLedger } from "./ledger.js";
+import { appendLedger, parseLedger } from "./ledger.js";
+import { ledgerPath } from "./paths.js";
 import { CLOUD, continuedLocally, fallThroughTarget, sessionEscalationOff, stopOriginFirst } from "./run/escalate.js";
 import { isReadOnlyJob } from "./run/stream.js";
 import { carryGoals } from "./note-delivery.js";
@@ -1463,6 +1464,27 @@ describe("progress tools, no-edit note, announce wait", () => {
       const { results, timedOut } = await p;
       expect(timedOut).toEqual([]);
       expect(results[0]).toMatchObject({ id: "A", finalId: "C", state: "done", ok: true });
+    });
+
+    it("race: kill landed (rc 143, marker lost) with only the escalation ledger line, continuation announced later: waits, finalId C", async () => {
+      appendLedger(ledgerPath(dir), "WORKER-ESCALATE", { id: "A", from: "t1", to: "t0", reason: "stall" });
+      saveStatus(dir, mk("A", { state: "killed", rc: 143 }));
+      const { waitWorkers } = await import("./wait.js");
+      const p = waitWorkers(dir, ["A"], { timeoutMs: 5_000, intervalMs: 10 });
+      await delay(80);
+      saveStatus(dir, mk("C", { state: "running", rc: null, fallThroughOf: "A" }));
+      saveStatus(dir, mk("A", { state: "killed", rc: 143, fallThroughTo: "C" }));
+      await delay(50);
+      saveStatus(dir, mk("C", { fallThroughOf: "A" }));
+      const { results } = await p;
+      expect(results[0]).toMatchObject({ id: "A", finalId: "C", state: "done", ok: true });
+    });
+
+    it("a plain killed rc 143 without any hand-over evidence still reads as failed", async () => {
+      saveStatus(dir, mk("K", { state: "killed", rc: 143 }));
+      const { waitWorkers } = await import("./wait.js");
+      const { results } = await waitWorkers(dir, ["K"], { timeoutMs: 500, intervalMs: 10 });
+      expect(results[0]).toMatchObject({ finalId: "K", state: "killed", ok: false });
     });
 
     it("timeout before C ends: timedOut, state rerouted, finalId C", async () => {

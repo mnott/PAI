@@ -35,6 +35,13 @@ describe("respawnVerdict", () => {
     expect(v.of).toBe("w1");
   });
 
+  it("a retry/again-suffixed label of the same task is refused with the continuation id", () => {
+    saveStatus(dir, status({ id: "w1", label: "B (rerouted)", parent: "p1", rerouted: "fakeB: stall", fallThroughTo: "w2", state: "killed" }));
+    saveStatus(dir, status({ id: "w2", label: "B (rerouted)", parent: "p1", state: "running" }));
+    for (const l of ["B retry", "B again", "B (retry 2)", "b Retry"]) expect(respawnVerdict(dir, loadStatuses(dir), "p1", l, "other text").live).toBe("w2");
+    expect(respawnVerdict(dir, loadStatuses(dir), "p1", "C retry", "other text").live).toBeUndefined();
+  });
+
   it("continuation terminal (done) => {cloud:true}, no live", () => {
     saveStatus(dir, status({ id: "w1", label: "task (rerouted)", parent: "p1", rerouted: "fakeB: stall", fallThroughTo: "w2", state: "killed" }));
     saveStatus(dir, status({ id: "w2", label: "task (rerouted)", parent: "p1", state: "done" }));

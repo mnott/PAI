@@ -48,7 +48,7 @@ import { providerCap, instanceCachedUp } from "../../workers/capacity.js";
 import { readQueueTable, runRowAction } from "../../workers/queue-ops.js";
 import { filterBySession, filterByTopic, renderQueueTable } from "../../workers/queue-table.js";
 import { schedulerLines, schedulerView } from "../../workers/scheduler.js";
-import { killWorker } from "../../workers/kill-tree.js";
+import { killWorker, requireKillReason } from "../../workers/kill-tree.js";
 import { placementTerm, termOfSessionName } from "../../workers/placement.js";
 import { announceId, fullTaskText, continuedNote, announceRerunId, rerunFromEnv, startDetachedWorker, RERUN_OF_ENV, RERUN_OF_FILE_ENV, rerunOfFromFile, HOST_TERM_ENV } from "../../workers/reroute.js";
 import { runWorkerGc } from "../../workers/gc-run.js";
@@ -1539,12 +1539,13 @@ const killCommand: CommandDef = {
   options: [
     { name: "only", type: "boolean", summary: "Kill only this worker, leave its children running" },
     { name: "force", type: "boolean", summary: "Kill another session's worker (operator's terminal only, not from a worker); logged as forced" },
-    { name: "reason", type: "string", value: "TEXT", summary: "Why it is stopped; recorded in the worker's event log and end status. Required when stdin is not a terminal (agents, scripts) and with --force on another session's worker" },
+    { name: "reason", type: "string", value: "TEXT", summary: "Why it is stopped; recorded in the worker's event log and end status. Required" },
   ],
-  examples: ["pai worker kill w-20260101-abc", 'pai worker kill w-20260101-abc --force --reason "stuck loop"', "pai worker ps   (find the id first)"],
+  examples: ['pai worker kill w-20260101-abc --reason "obsolete"', 'pai worker kill w-20260101-abc --force --reason "stuck loop"', "pai worker ps   (find the id first)"],
   seeAlso: ["pai worker ps"],
   run: (ctx) =>
     guard("pai worker ps", async () => {
+      requireKillReason(ctx.opts.reason);
       for (const line of await killWorker(logDir(), ctx.args.ID as string, { only: ctx.opts.only === true, interactive: process.stdin.isTTY === true, caller: { env: process.env, force: ctx.opts.force === true }, reason: typeof ctx.opts.reason === "string" ? ctx.opts.reason : undefined })) out(line);
     }),
 };

@@ -1,7 +1,7 @@
 import { vi, afterEach, describe, expect, it } from "vitest";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { backgroundArgv, capBashCommand, withCpuLimit } from "./priority.js";
-import { killTree, killWorker } from "./kill-tree.js";
+import { killTree, killWorker, requireKillReason } from "./kill-tree.js";
 import { argvOrphanCounts, argvOrphansOf, findOrphans, reapWorkerProcesses } from "./reap.js";
 import { scratchDir } from "./scratch.js";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -396,5 +396,13 @@ describe("loadStatusesShared reads", () => {
     loadStatusesShared(logDir, 5_100_000 + 100 * 20);
     expect(fsReads.n).toBe(before + 1);
     rmSync(logDir, { recursive: true, force: true });
+  });
+});
+
+describe("requireKillReason", () => {
+  it("requireKillReason refuses a missing or blank --reason", () => {
+    expect(() => requireKillReason(undefined)).toThrow(/--reason is required/);
+    expect(() => requireKillReason("  ")).toThrow(/--reason is required/);
+    expect(() => requireKillReason("obsolete")).not.toThrow();
   });
 });
