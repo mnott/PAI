@@ -115,6 +115,8 @@ const UNKNOWN_DIR = "/\0unresolved";
 const READONLY_GIT = new Set([
   "log", "show", "diff", "rev-parse", "rev-list", "merge-base", "status", "ls-files", "ls-tree",
   "cat-file", "blame", "describe", "shortlog", "grep", "for-each-ref", "name-rev",
+  "check-ignore", "check-attr", "show-ref", "ls-remote", "count-objects", "verify-commit",
+  "verify-tag", "whatchanged", "diff-tree", "diff-files", "diff-index", "show-branch", "var",
 ]);
 
 /** Global options that take a separate value argument. */
@@ -166,6 +168,8 @@ function segmentWritesGit(segment: string, rest: string[]): boolean {
       return !(args.length === 0 || args[0] === "-v" || args[0] === "show" || args[0] === "get-url");
     case "worktree":
       return args[0] !== "list";
+    case "reflog":
+      return !(args.length === 0 || args[0] === "show");
     default:
       return true;
   }

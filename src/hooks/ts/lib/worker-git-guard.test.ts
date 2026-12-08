@@ -183,6 +183,26 @@ describe("worktree escape", () => {
     expect(deny("cd /Users/x/dev/PAI && git commit -m x")).toBe(true);
     expect(deny("git -C /Users/x/dev/PAI add -A")).toBe(true);
   });
+  it("allows read-only plumbing aimed at another repo; writes stay blocked", () => {
+    const other = "/Users/x/dev/PAI";
+    expect(deny(`git -C ${other} check-ignore -v x`)).toBe(false);
+    expect(deny(`git -C ${other} check-attr -a x`)).toBe(false);
+    expect(deny(`git -C ${other} show-ref`)).toBe(false);
+    expect(deny(`git -C ${other} ls-remote`)).toBe(false);
+    expect(deny(`git -C ${other} reflog`)).toBe(false);
+    expect(deny(`git -C ${other} reflog show`)).toBe(false);
+    expect(deny(`git -C ${other} count-objects -v`)).toBe(false);
+    expect(deny(`git -C ${other} verify-commit HEAD`)).toBe(false);
+    expect(deny(`git -C ${other} verify-tag v1`)).toBe(false);
+    expect(deny(`git -C ${other} whatchanged --oneline -1`)).toBe(false);
+    expect(deny(`git -C ${other} diff-tree HEAD`)).toBe(false);
+    expect(deny(`git -C ${other} diff-files`)).toBe(false);
+    expect(deny(`git -C ${other} diff-index HEAD`)).toBe(false);
+    expect(deny(`git -C ${other} show-branch`)).toBe(false);
+    expect(deny(`git -C ${other} var GIT_DIR`)).toBe(false);
+    expect(deny(`git -C ${other} commit -m x`)).toBe(true);
+    expect(deny(`git -C ${other} reflog expire --expire=now`)).toBe(true);
+  });
   it("allows relative work, scratch and own-worktree targets", () => {
     expect(deny("git add -A && git commit -m x")).toBe(false);
     expect(deny("cd /var/folders/ab/cd/T/pai-scratch/abc123/s && git add f")).toBe(false);
