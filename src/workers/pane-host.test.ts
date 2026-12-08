@@ -325,3 +325,65 @@ describe("anyItermSession fallbacks", () => {
     expect(describeItermError("execution error: Not authorized to send Apple events to iTerm2. (-1743)")).toContain("denied for this process");
   });
 });
+
+describe("openPaneForWorker: iTerm unreachable falls back to AIBroker pane_open", () => {
+  const UID = "11111111-2222-3333-4444-555555555555";
+  const cfg = { pane: { fontSize: 12 } } as never;
+  const env = {} as NodeJS.ProcessEnv;
+  const setup = async () => {
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "pane-broker-"));
+    process.env.PAI_WORKER_PROFILE = join(dir, "profile.json");
+    return dir;
+  };
+
+  it("osascript -2700 -> pane_open with the expected params -> entry registered", async () => {
+    const dir = await setup();
+    const { openPaneForWorker, loadRegistry } = await import("./pane.js");
+    const calls: { m: string; p: Record<string, unknown> }[] = [];
+    const osascript = async (script: string) =>
+      script.includes("sizes") || !script.includes("split") ? { stdout: "", stderr: "" } : { stdout: "", stderr: "execution error: Application can't be found. (-2700)" };
+    const r = await openPaneForWorker(dir, cfg, "wk1", UID, env, "pai pane exec wk1", true, {
+      daemon: false,
+      osascript: async () => ({ stdout: "", stderr: "execution error: Application can't be found. (-2700)" }),
+      broker: async (m, p) => { calls.push({ m, p }); return { sessionId: "NEWSESS", tty: "/dev/ttys9" }; },
+    });
+    void osascript;
+    expect(r.session).toBe("NEWSESS");
+    expect(r.viaBroker).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].m).toBe("pane_open");
+    expect(calls[0].p).toMatchObject({ hostSession: UID, command: "pai pane exec wk1", split: "vertical", dir: "v" });
+    expect(String(calls[0].p.label)).toBeTruthy();
+    expect(loadRegistry(dir, UID).some((e) => e.session === "NEWSESS" && e.worker === "wk1")).toBe(true);
+  });
+
+  it("daemon-hosted skips own osascript and goes straight to AIBroker", async () => {
+    const dir = await setup();
+    const { openPaneForWorker } = await import("./pane.js");
+    let osaCalls = 0;
+    const r = await openPaneForWorker(dir, cfg, "wk2", UID, env, "cmd", true, {
+      daemon: true,
+      osascript: async () => { osaCalls++; return { stdout: "", stderr: "" }; },
+      broker: async () => ({ sessionId: "S2" }),
+    });
+    expect(osaCalls).toBe(0);
+    expect(r.session).toBe("S2");
+  });
+
+  it("AIBroker down: throws PaneOpenRefusedError naming both causes, nothing registered", async () => {
+    const dir = await setup();
+    const { openPaneForWorker, loadRegistry, PaneOpenRefusedError } = await import("./pane.js");
+    const err = await openPaneForWorker(dir, cfg, "wk3", UID, env, "cmd", true, {
+      daemon: false,
+      osascript: async () => { throw new Error("osascript timed out after 5000 ms"); },
+      broker: async () => { throw new Error("connect ENOENT /tmp/aibroker.sock"); },
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PaneOpenRefusedError);
+    expect((err as Error).message).toMatch(/did not answer.*timed out/);
+    expect((err as Error).message).toMatch(/AIBroker pane_open: connect ENOENT/);
+    expect(loadRegistry(dir, UID)).toHaveLength(0);
+  });
+});

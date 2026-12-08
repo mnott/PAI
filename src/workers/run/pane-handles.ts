@@ -10,7 +10,7 @@ import { readMarker } from "../endreason.js";
 import { readWorkersSection } from "../config.js";
 import { appendLedger } from "../ledger.js";
 import { saveStatus, type WorkerStatus } from "../status.js";
-import { closePaneForWorker, frontmostItermSession, headlessAllowed, resolveHostSession } from "../pane.js";
+import { PaneOpenRefusedError, closePaneForWorker, frontmostItermSession, headlessAllowed, resolveHostSession } from "../pane.js";
 import { recordSystemWaiver, type SystemJob } from "../pane-waiver.js";
 import { launchPane, noTerminalReasons } from "../pane-launch.js";
 import { isOsascriptTimeout, markPaneOpenWaiting, retryPaneOpen } from "../pane-open-lock.js";
@@ -136,6 +136,7 @@ export async function requireVisiblePane(
     return true;
   } catch (e) {
     if (e instanceof Error && e.message.startsWith("no pane: ")) throw e;
+    if (e instanceof PaneOpenRefusedError) return refuse(e.message);
     if (isOsascriptTimeout(e)) {
       // a slow iTerm must never fail the start: run without a pane and say so in the status (announcePane reads the reason)
       const why = `pane open failed after 3 tries (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}); started paneless`;

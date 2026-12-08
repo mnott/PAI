@@ -1596,8 +1596,8 @@ let tmuxPaneTitle = "";
  * pane, never the discussion pane. `sameWorker` names the worker/run the new
  * pane belongs to: its pane in this tab stacks first (same topic together).
  */
-async function chooseSplit(hostUid: string, sameWorker?: string): Promise<SplitChoice | null> {
-  const sizes = (await osascript(TAB_SIZES_SCRIPT, [hostUid])).stdout.trim();
+async function chooseSplit(hostUid: string, sameWorker?: string, osa: typeof osascript = osascript): Promise<SplitChoice | null> {
+  const sizes = (await osa(TAB_SIZES_SCRIPT, [hostUid])).stdout.trim();
   const panes: TabPane[] = sizes.includes("\t")
     ? sizes.split("\n").map((l) => {
         const [id, c, r, v] = l.split("\t");
@@ -1720,10 +1720,18 @@ export async function closeEndedInScope(logDir: string, scope: string, ops: Pane
   }
 }
 
+/** osascript text meaning iTerm cannot be reached from this process (not a script bug). */
+const ITERM_UNREACHABLE = /-2700|-1743|can't be found|not authori[sz]ed to send apple events/i;
+
+/** Neither own osascript nor AIBroker could open the pane: the start is refused, never paneless. */
+export class PaneOpenRefusedError extends Error {}
+
 /** Outcome of opening a worker's follow pane: the report line plus, on a fresh open, the new iTerm session id. */
 export interface PaneOpenResult {
   message: string;
   session: string | null;
+  /** Opened by AIBroker (iTerm unreachable from this process): osascript verification is impossible too. */
+  viaBroker?: boolean;
 }
 
 /** Open (or only report on) the stacked follow pane of one worker. */
@@ -1735,7 +1743,9 @@ export async function openPaneForWorker(
   env: NodeJS.ProcessEnv,
   command?: string,
   /** Open even when a process for the worker runs (a wrapper whose terminal is gone shows nothing). */
-  force = false
+  force = false,
+  /** Test seam: osascript, AIBroker call and daemon-hosted flag. */
+  seam: { osascript?: typeof osascript; broker?: (method: string, params: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>>; daemon?: boolean } = {}
 ): Promise<PaneOpenResult> {
   if (!force && workerPaneOpen(wid)) return { message: `pane for ${wid} already open`, session: null };
   const backend = paneBackend(env, process.platform, term);
@@ -1754,10 +1764,42 @@ export async function openPaneForWorker(
   const cmd = command ?? followCommand(wid);
   // registry newest first: the split lands below the lowest live worker pane
   const cands = [...reg].reverse().map((e) => e.session).join(",");
-  const choice = await chooseSplit(uid, reg.some((e) => e.worker === wid) ? wid : undefined);
-  const p = await osascript(WORKER_SPLIT_SCRIPT, [uid, cands, cmd, profile, choice?.id ?? "", choice?.dir ?? "v", workerPaneTitle(logDir, wid)]);
-  const out = p.stdout.trim();
-  if (out === "notfound" || out === "notrunning") {
+  const title = workerPaneTitle(logDir, wid);
+  const osa = seam.osascript ?? osascript;
+  const daemonHosted = seam.daemon ?? (!itermUuid(env.ITERM_SESSION_ID ?? "") && (underBackgroundDaemon() || !!env.CLAUDE_CODE_SESSION_ID));
+  let choice: SplitChoice | null = null;
+  let osaCause = "";
+  let p: { stdout: string; stderr: string } = { stdout: "", stderr: "" };
+  if (daemonHosted) {
+    osaCause = "daemon-hosted caller: no iTerm access of its own";
+  } else {
+    try {
+      choice = await chooseSplit(uid, reg.some((e) => e.worker === wid) ? wid : undefined, osa);
+      p = await osa(WORKER_SPLIT_SCRIPT, [uid, cands, cmd, profile, choice?.id ?? "", choice?.dir ?? "v", title]);
+      const failText = `${p.stderr} ${p.stdout}`;
+      if (!p.stdout.includes("|") && ITERM_UNREACHABLE.test(failText)) osaCause = describeItermError(failText);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!ITERM_UNREACHABLE.test(msg) && !/osascript timed out/.test(msg)) throw e;
+      osaCause = describeItermError(msg);
+    }
+  }
+  let out = p.stdout.trim();
+  if (osaCause) {
+    // iTerm is out of this process's reach (daemon-hosted: -2700, TCC -1743, timeout): AIBroker holds the permission
+    const call = seam.broker ?? (async (m: string, a: Record<string, unknown>, t: number) => (await import("../cli/lib/aibroker-client.js")).callAiBroker(m, a, t));
+    try {
+      const r = (await call(
+        "pane_open",
+        { hostSession: uid, label: title || wid, command: cmd, split: "vertical", profile: profile || undefined, targetSession: choice?.id || undefined, dir: choice?.dir ?? "v" },
+        20_000
+      )) as { sessionId?: string; tty?: string };
+      if (!r?.sessionId) throw new Error("AIBroker pane_open returned no sessionId");
+      out = `${cands}|${r.sessionId}`;
+    } catch (e) {
+      throw new PaneOpenRefusedError(`pai worker pane: no pane could be opened for ${wid}: iTerm via osascript: ${osaCause}; via AIBroker pane_open: ${(e instanceof Error ? e.message : String(e)).slice(0, 250)}`);
+    }
+  } else if (out === "notfound" || out === "notrunning") {
     throw new Error(
       out === "notfound"
         ? "pai worker pane: resolved iTerm2 session vanished"
@@ -1780,7 +1822,7 @@ export async function openPaneForWorker(
     scope,
     host: itermUuid(term) || undefined,
   });
-  return { message: `pane opened for ${wid}`, session: out.slice(bar + 1) };
+  return { message: `pane opened for ${wid}`, session: out.slice(bar + 1), ...(osaCause ? { viaBroker: true } : {}) };
 }
 
 /**
@@ -2184,6 +2226,7 @@ export async function openVerifiedPane(
     r = await split(logDir, config, wid, term, env, seam.command);
   } catch (e) {
     if (!trustedEnv) throw e;
+    if (e instanceof PaneOpenRefusedError) throw e;
     const why = (e as Error).message?.split("\n")[0] ?? String(e);
     process.stderr.write(`[pai worker] pane: process listing denied (sandbox) and ITERM_SESSION_ID ${envUid} could not open a pane; running without a pane\n`);
     throw new PaneUnverifiedError(`host from ITERM_SESSION_ID (listing denied): ${why}`);
@@ -2193,6 +2236,11 @@ export async function openVerifiedPane(
     // Close it and go paneless: a pane problem never refuses a start.
     await closePaneForWorker(logDir, wid, ops).catch(() => false);
     throw new PaneUnverifiedError(`pane verification failed: ${r.message}`);
+  }
+  if (r.viaBroker) {
+    placements.set(wid, "split");
+    process.stderr.write("[pai worker] pane: opened through AIBroker (iTerm not reachable from this process); not verifiable by osascript\n");
+    return `opened via AIBroker (iTerm session ${r.session})`;
   }
   if (!hostShown) {
     placements.set(wid, "split");
