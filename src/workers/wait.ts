@@ -12,7 +12,8 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { eventsPath } from "./paths.js";
+import { eventsPath, ledgerPath } from "./paths.js";
+import { parseLedger } from "./ledger.js";
 import { parseWorkerReport, verifyReportChanges, type WorkerReport } from "./report.js";
 import { activeNow } from "./freeze.js";
 import { loadStatus, reconcileStatuses, type WorkerStatus } from "./status.js";
@@ -114,8 +115,21 @@ const LINK_GRACE_MS = 1_500;
  */
 const ANNOUNCE_GRACE_MS = 120_000;
 
-/** A terminal origin that was handed over (marker set) whose continuation has not announced itself yet. */
-const awaitingContinuation = (st: WorkerStatus): boolean => !!st.rerouted && !st.continuedBy && !st.fallThroughTo;
+/**
+ * The escalation ledger line (WORKER-ESCALATE, id=<origin>) is written BEFORE the kill; the `rerouted` marker can
+ * be lost when the killed run's own exit rewrites its status (the race: kill landed, marker/continuation not yet).
+ */
+function escalatedInLedger(logDir: string, id: string): boolean {
+  try {
+    return parseLedger(readFileSync(ledgerPath(logDir), "utf8")).some((l) => l.event === "WORKER-ESCALATE" && l.fields.id === id);
+  } catch {
+    return false;
+  }
+}
+
+/** A terminal origin that was handed over (marker set, or killed rc 143 after an escalation ledger line) whose continuation has not announced itself yet. */
+const awaitingContinuation = (logDir: string, st: WorkerStatus): boolean =>
+  !st.continuedBy && !st.fallThroughTo && (!!st.rerouted || (st.state === "killed" && st.rc === 143 && escalatedInLedger(logDir, st.id)));
 
 function toWaitResult(logDir: string, askedId: string, st: WorkerStatus, pending: boolean): WaitResult {
   // a rerouted/escalated worker's "killed" is the hand-over, not an end: follow its fallThroughTo chain (the
@@ -129,7 +143,7 @@ function toWaitResult(logDir: string, askedId: string, st: WorkerStatus, pending
     id: askedId,
     finalId: cur.id,
     label: cur.label,
-    state: pending && (followed.length > 0 || awaitingContinuation(cur)) ? "rerouted" : cur.state,
+    state: pending && (followed.length > 0 || awaitingContinuation(logDir, cur)) ? "rerouted" : cur.state,
     rc: cur.rc,
     secs: cur.secs,
     ...(followed.length ? { followed } : {}),
@@ -162,7 +176,7 @@ export async function waitWorkers(
   const settled = (id: string, st: WorkerStatus): boolean => {
     const { cur } = followChain(logDir, st);
     if (!TERMINAL.includes(cur.state)) return false;
-    const awaiting = awaitingContinuation(cur);
+    const awaiting = awaitingContinuation(logDir, cur);
     if (!handedOver(cur) && !awaiting) return true;
     const since = danglingSince.get(id) ?? activeNow();
     danglingSince.set(id, since);

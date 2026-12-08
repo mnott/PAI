@@ -38,9 +38,14 @@ function storedPrompt(logDir: string, s: WorkerStatus): string | undefined {
   }
 }
 
-/** The label with a trailing " (rerouted)" stripped; non-empty only. */
+/** The label without trailing re-run suffixes ("(rerouted)", "retry", "again", "(retry 2)", "v2"...), lower-cased; may be empty. */
 function baseLabel(label: string): string {
-  return label.replace(/\s*\(rerouted\)\s*$/, "").trim();
+  let cur = label.trim().toLowerCase();
+  for (;;) {
+    const next = cur.replace(/[\s\-:,]*(\((rerouted|retry|again|re-?run|escalated)[^)]*\)|retry|again|re-?run|rerouted)\s*\d*\s*$/, "").trim();
+    if (next === cur) return cur;
+    cur = next;
+  }
 }
 
 /**
