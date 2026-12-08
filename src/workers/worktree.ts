@@ -2484,6 +2484,33 @@ function runningCliRoot(): string | null {
 }
 
 /**
+ * A merge into any other repo with a package.json "build" script leaves its dist/ stale (MCP servers run node dist/...).
+ * Rebuild it in the target checkout; no daemon restart, no gate. A failed build never reverts the merge.
+ * Null when the repo has no build script (Swift/Xcode repos included).
+ */
+async function rebuildOtherRepo(logDir: string, id: string, target: string, build?: BuildRunner): Promise<string | null> {
+  let hasBuild = false;
+  try {
+    const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8")) as { scripts?: Record<string, unknown> };
+    hasBuild = typeof pkg.scripts?.build === "string";
+  } catch {
+    hasBuild = false;
+  }
+  if (!hasBuild) return null;
+  const name = basename(target);
+  let res: BuildResult;
+  try {
+    res = (build ?? defaultBuild)(target);
+  } catch (e) {
+    res = { ok: false, ms: 0, tail: (e as Error).message };
+  }
+  appendLedger(ledgerPath(logDir), "WORKER-MERGE-BUILD", { id, ok: String(res.ok), ms: res.ms, tail: res.tail.replace(/\s+/g, " ").slice(-300) });
+  if (res.ok) return `build: ok (${name} dist rebuilt, ${Math.round(res.ms / 1000)}s)`;
+  const last = res.tail.split(/\s*\|\s*|\n/).filter(Boolean).pop() ?? "no output";
+  return `build: FAILED (${last}) — the merge stays; run \`npm run build\` in ${target}`;
+}
+
+/**
  * A merge into the repo the running `pai` comes from leaves dist/ stale: the installed CLI, daemon and router keep
  * running old code. Rebuild it. Returns the line to print, or null when no build applies (other repo, opt-out).
  * A failed build never reverts the merge. After a successful build the restart is VERIFIED, not promised: the
@@ -2505,7 +2532,7 @@ async function rebuildDist(
   } catch {
     same = false;
   }
-  if (!same) return null;
+  if (!same) return rebuildOtherRepo(logDir, id, target, opts.build);
   // keep one generation of dist back BEFORE the build replaces it, so a failed
   // health check afterwards has something to roll back to (night 2026-11-17/18)
   const distDir = join(target, "dist");

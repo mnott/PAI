@@ -848,3 +848,44 @@ describe("merge lock per repo (APPS/PAI#45)", () => {
     expect(existsSync(lockOf(repo))).toBe(true);
   });
 });
+
+describe("merge rebuilds a non-PAI repo", () => {
+  const pkgFile = (build: boolean) => ({ "package.json": JSON.stringify({ name: "x", scripts: build ? { build: "tsc" } : {} }) });
+  const run = async (o: { build: boolean; rebuild?: boolean; cliRoot?: string | null }) => {
+    const { repo, logDir } = fixture();
+    writeFileSync(join(repo, "package.json"), pkgFile(o.build)["package.json"]);
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-qm", "pkg"]);
+    makeWorker(repo, logDir, "rb");
+    const calls: string[] = [];
+    const out = await mergeWorker(logDir, "rb", {
+      verifyTests: false,
+      cliRoot: o.cliRoot === "self" ? repo : null,
+      rebuild: o.rebuild,
+      build: (cwd) => (calls.push(cwd), { ok: true, ms: 2000, tail: "" }),
+      restartVerify: () => ({ restarted: true, forced: false, detail: "d" }),
+      restartGate: async () => null,
+      smoke: null as never,
+    });
+    return { out, calls, repo };
+  };
+  it("builds once and prints the line", async () => {
+    const { out, calls } = await run({ build: true });
+    expect(calls).toHaveLength(1);
+    expect(out).toMatch(/build: ok \(repo dist rebuilt, 2s\)/);
+  });
+  it("no build script: no build", async () => {
+    const { out, calls } = await run({ build: false });
+    expect(calls).toHaveLength(0);
+    expect(out).not.toContain("build:");
+  });
+  it("rebuild false: skipped", async () => {
+    const { calls } = await run({ build: true, rebuild: false });
+    expect(calls).toHaveLength(0);
+  });
+  it("PAI root: the daemon path, not the plain line", async () => {
+    const { out, calls } = await run({ build: true, cliRoot: "self" });
+    expect(calls).toHaveLength(1);
+    expect(out).toContain("dist rebuilt; daemon restarted on the new build");
+  });
+});
