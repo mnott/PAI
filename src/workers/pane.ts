@@ -405,24 +405,64 @@ const FRONTMOST_SESSION_SCRIPT = `function run() {
     return app.currentWindow().currentSession().id();
 }`;
 
+/** Why the last iTerm query came back empty (TCC denial, timeout, ...); "" when it answered. */
+let lastItermQueryError = "";
+export function itermQueryError(): string {
+  return lastItermQueryError;
+}
+
+/** Name the real cause of an osascript failure: AppleEvents denied (TCC -1743), timeout, or its own text. */
+export function describeItermError(text: string): string {
+  const t = text.trim();
+  if (/-1743|not authori[sz]ed to send apple events/i.test(t)) return "AppleEvents to iTerm denied for this process (macOS Automation/TCC)";
+  if (/timed out/i.test(t)) return `iTerm did not answer (${t})`;
+  return t.split("\n")[0].slice(0, 200);
+}
+
 /** The iTerm session id (bare uuid) in the operator's frontmost window, "" when there is none. Read-only. */
 export async function frontmostItermSession(): Promise<string> {
   try {
-    return (await osascript(FRONTMOST_SESSION_SCRIPT, [])).stdout.trim();
-  } catch {
+    const r = await osascript(FRONTMOST_SESSION_SCRIPT, []);
+    const out = r.stdout.trim();
+    if (!out && r.stderr.trim()) lastItermQueryError = describeItermError(r.stderr);
+    return out;
+  } catch (e) {
+    lastItermQueryError = describeItermError((e as Error).message ?? String(e));
     return "";
   }
 }
 
-/** The frontmost iTerm session, else any live one (no current window); "" only when iTerm is not running or has no session. */
-export async function anyItermSession(): Promise<string> {
-  const front = await frontmostItermSession();
+/** Live iTerm session ids as AIBroker sees them (it holds the Automation permission when this process does not). */
+async function brokerItermSessions(): Promise<string[]> {
+  const { callAiBroker } = await import("../cli/lib/aibroker-client.js");
+  const r = (await callAiBroker("sessions", {}, 3_000)) as { sessions?: { sessionId?: string }[] };
+  return (r.sessions ?? []).map((x) => x.sessionId ?? "").filter(Boolean);
+}
+
+/**
+ * The frontmost iTerm session, else any live one, else one AIBroker knows; "" only when none is found.
+ * A failed query leaves its cause in itermQueryError() so a refusal can name it.
+ */
+export async function anyItermSession(
+  seam: { front?: () => Promise<string>; list?: () => Promise<{ id: string }[]>; broker?: () => Promise<string[]> } = {}
+): Promise<string> {
+  const broker = seam.broker ?? brokerItermSessions;
+  lastItermQueryError = "";
+  const front = await (seam.front ?? frontmostItermSession)();
   if (front) return front;
   try {
-    return (await realHostDeps.listSessions())[0]?.id ?? "";
-  } catch {
-    return "";
+    const first = (await (seam.list ?? realHostDeps.listSessions)())[0]?.id;
+    if (first) return first;
+  } catch (e) {
+    lastItermQueryError ||= describeItermError((e as Error).message ?? String(e));
   }
+  try {
+    const first = (await broker())[0];
+    if (first) return first;
+  } catch (e) {
+    lastItermQueryError ||= `AIBroker unavailable: ${describeItermError((e as Error).message ?? String(e))}`;
+  }
+  return "";
 }
 
 /** Drop the cached listings (tests, and after a change the cache cannot see). */
@@ -2125,7 +2165,7 @@ export async function openVerifiedPane(
     const refusal = failed
       ? `iTerm did not answer, so the host session could not be found (${failed})`
       : daemon || cid
-      ? `this conversation runs under Claude's background daemon; no iTerm host found for claude session ${cid || "(unknown)"} (iTerm is not running or has no session)`
+      ? `this conversation runs under Claude's background daemon; no iTerm host found for claude session ${cid || "(unknown)"} (${lastItermQueryError || "iTerm is not running or has no session"})`
       : "neither TMUX nor ITERM_SESSION_ID is set: this process does not run in a terminal pane the operator sees";
     throw new NoTerminalError(refusal);
   }
