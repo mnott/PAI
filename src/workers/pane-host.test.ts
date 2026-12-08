@@ -312,3 +312,16 @@ describe("pane placement: the owner's window, never the runner's", () => {
     expect(termOfSessionName("x", p)).toBe("");
   });
 });
+
+describe("anyItermSession fallbacks", () => {
+  it("iTerm query fails: AIBroker's session is used", async () => {
+    const { anyItermSession } = await import("./pane.js");
+    expect(await anyItermSession({ front: async () => "", list: async () => { throw new Error("denied"); }, broker: async () => ["UID-FROM-BROKER"] })).toBe("UID-FROM-BROKER");
+  });
+  it("iTerm and AIBroker both fail: the real cause is kept", async () => {
+    const { anyItermSession, itermQueryError, describeItermError } = await import("./pane.js");
+    expect(await anyItermSession({ front: async () => "", list: async () => [], broker: async () => { throw new Error("connect ENOENT /tmp/aibroker.sock"); } })).toBe("");
+    expect(itermQueryError()).toContain("AIBroker unavailable");
+    expect(describeItermError("execution error: Not authorized to send Apple events to iTerm2. (-1743)")).toContain("denied for this process");
+  });
+});
