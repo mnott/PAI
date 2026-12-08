@@ -414,6 +414,17 @@ export async function frontmostItermSession(): Promise<string> {
   }
 }
 
+/** The frontmost iTerm session, else any live one (no current window); "" only when iTerm is not running or has no session. */
+export async function anyItermSession(): Promise<string> {
+  const front = await frontmostItermSession();
+  if (front) return front;
+  try {
+    return (await realHostDeps.listSessions())[0]?.id ?? "";
+  } catch {
+    return "";
+  }
+}
+
 /** Drop the cached listings (tests, and after a change the cache cannot see). */
 export function clearListingCache(): void {
   listingCache.clear();
@@ -2094,11 +2105,13 @@ export async function openVerifiedPane(
     term = env.ITERM_SESSION_ID ?? "";
     trustedEnv = true;
   }
-  const daemon = !envUid && !hostUid ? (seam.daemon ?? (() => underBackgroundDaemon()))() : false;
+  // A caller with a Claude session id and no iTerm host is daemon-hosted whatever the process chain shows
+  // (the chain check misses it when ps is partial or the pty host is not an ancestor).
+  const daemon = !envUid && !hostUid ? (seam.daemon ?? (() => underBackgroundDaemon()))() || !!env.CLAUDE_CODE_SESSION_ID : false;
   if (daemon) {
     // a daemon-hosted caller has no iTerm host of its own: its pane opens in the default worker window (the
     // operator's frontmost iTerm session, where L0-started workers show) instead of failing the start
-    const dflt = itermUuid(await (seam.defaultHost ?? frontmostItermSession)().catch(() => ""));
+    const dflt = itermUuid(await (seam.defaultHost ?? anyItermSession)().catch(() => ""));
     if (dflt) {
       hostUid = dflt;
       term = dflt;
@@ -2112,7 +2125,7 @@ export async function openVerifiedPane(
     const refusal = failed
       ? `iTerm did not answer, so the host session could not be found (${failed})`
       : daemon || cid
-      ? `this conversation runs under Claude's background daemon; no iTerm host found for claude session ${cid || "(unknown)"}`
+      ? `this conversation runs under Claude's background daemon; no iTerm host found for claude session ${cid || "(unknown)"} (iTerm is not running or has no session)`
       : "neither TMUX nor ITERM_SESSION_ID is set: this process does not run in a terminal pane the operator sees";
     throw new NoTerminalError(refusal);
   }
