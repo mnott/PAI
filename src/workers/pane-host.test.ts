@@ -226,7 +226,7 @@ describe("openVerifiedPane refusal from a daemon-hosted conversation", () => {
   it("no host: names the daemon and the claude session id", async () => {
     const { openVerifiedPane } = await import("./pane.js");
     const cid = "b206a7a3-0cff-4da9-b348-9fff22bf97ce";
-    await expect(openVerifiedPane("/l", {} as never, "w1", "", { CLAUDE_CODE_SESSION_ID: cid } as NodeJS.ProcessEnv, {} as never, { listingDenied: () => false, daemon: () => false })).rejects.toThrow(
+    await expect(openVerifiedPane("/l", {} as never, "w1", "", { CLAUDE_CODE_SESSION_ID: cid } as NodeJS.ProcessEnv, {} as never, { listingDenied: () => false, daemon: () => false, defaultHost: async () => "" })).rejects.toThrow(
       `this conversation runs under Claude's background daemon; no iTerm host found for claude session ${cid}`
     );
   });
@@ -250,6 +250,22 @@ describe("openVerifiedPane for a daemon-hosted caller", () => {
     expect(opened).toEqual([uid]);
     expect(out).toContain("S1");
   });
+  it("a caller with a claude session id is daemon-hosted even when the process chain says no (cwd with spaces)", async () => {
+    const { openVerifiedPane } = await import("./pane.js");
+    const uid = "AAAAAAAA-0000-4000-8000-000000000002";
+    const opened: string[] = [];
+    await openVerifiedPane("/l", {} as never, "w1", "", { CLAUDE_CODE_SESSION_ID: "b206a7a3-0cff", PWD: "/Users/x/Daten/Cloud/10 - Capgemini" } as NodeJS.ProcessEnv, {} as never, {
+      listingDenied: () => false,
+      daemon: () => false,
+      defaultHost: async () => uid,
+      hostSelected: async () => false,
+      split: (async (_l: string, _c: unknown, _w: string, term: string) => {
+        opened.push(term);
+        return { message: "pane opened", session: "S2" };
+      }) as never,
+    });
+    expect(opened).toEqual([uid]);
+  });
   it("still refuses when there is no default window", async () => {
     const { openVerifiedPane } = await import("./pane.js");
     await expect(openVerifiedPane("/l", {} as never, "w1", "", { CLAUDE_CODE_SESSION_ID: "b206a7a3-0" } as NodeJS.ProcessEnv, {} as never, { listingDenied: () => false, daemon: () => true, defaultHost: async () => "" })).rejects.toThrow(/background daemon/);
@@ -263,5 +279,36 @@ describe("an iTerm listing failure is not reported as no terminal", () => {
     const r = await resolveHostSession({}, failing, 300);
     expect(r.uid).toBe("");
     await expect(openVerifiedPane("/l", {} as never, "w1", "", {} as NodeJS.ProcessEnv, {} as never, { listingDenied: () => false, daemon: () => false })).rejects.toThrow(/iTerm did not answer.*session listing failed: osascript timed out/);
+  });
+});
+
+describe("pane placement: the owner's window, never the runner's", () => {
+  const deps = {
+    termOfSession: (n: string) => (n === "Capgemini" ? "w0t1p0:CAP-UUID" : ""),
+    termOfWorker: (id: string) => (id === "L1" ? "w0t2p0:L1-UUID" : ""),
+  };
+  it("(a) --for-session opens in the named session's tab; unknown name is refused", async () => {
+    const { placementTerm } = await import("./placement.js");
+    expect(placementTerm({ forSession: "Capgemini" }, deps)).toBe("w0t1p0:CAP-UUID");
+    expect(() => placementTerm({ forSession: "Nope" }, deps)).toThrow(/no live AIBroker session/);
+    expect(placementTerm({}, deps)).toBe("");
+  });
+  it("(b) a continuation keeps the origin's pane host, even with --for-session or a parent", async () => {
+    const { placementTerm } = await import("./placement.js");
+    expect(placementTerm({ inherited: "ORIGIN", forSession: "Capgemini", parentWorker: "L1" }, deps)).toBe("ORIGIN");
+  });
+  it("(c) a child of an L1 opens next to the L1's pane", async () => {
+    const { placementTerm } = await import("./placement.js");
+    expect(placementTerm({ parentWorker: "L1" }, deps)).toBe("w0t2p0:L1-UUID");
+  });
+  it("termOfSessionName reads the registry case-insensitively", async () => {
+    const { termOfSessionName } = await import("./placement.js");
+    const { writeFileSync, mkdtempSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const p = join(mkdtempSync(join(tmpdir(), "pl-")), "names.json");
+    writeFileSync(p, JSON.stringify({ "UUID-1": "Capgemini" }));
+    expect(termOfSessionName("capgemini", p)).toBe("UUID-1");
+    expect(termOfSessionName("x", p)).toBe("");
   });
 });

@@ -90,6 +90,7 @@ Give a worker an MCP tool by naming mcp__server__tool in --allowedTools; the ser
 | `--no-report-retry` | flag | — | Do not ask once more when the final report is malformed |
 | `--orchestrate` | flag | — | This worker plans and reviews; code edits are denied and go to local units |
 | `--no-merge` | flag | — | --class orchestrate: do not wait for or join other orchestrate requests for the same repo (workers.orchestrate.mergeWindowSec) |
+| `--for-session NAME` | string | — | The AIBroker session that owns this work: the worker's pane opens in that session's window and its results/alerts go there, not to the session that ran the command. Without it the worker belongs to the starter (a child of an L1 opens next to its L1's pane) |
 | `--detach` | flag | — | Start in its own process group and return at once: prints {"id": "<worker id>", "state": "queued"|"running"} as soon as the run is recorded (a run waiting for a slot returns queued), and exits 0 without waiting; wait for it with `pai worker wait <id> --max 590` (the sanctioned way to start several children in parallel) |
 
 ```sh

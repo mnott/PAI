@@ -49,6 +49,7 @@ import { readQueueTable, runRowAction } from "../../workers/queue-ops.js";
 import { filterBySession, filterByTopic, renderQueueTable } from "../../workers/queue-table.js";
 import { schedulerLines, schedulerView } from "../../workers/scheduler.js";
 import { killWorker } from "../../workers/kill-tree.js";
+import { placementTerm, termOfSessionName } from "../../workers/placement.js";
 import { announceId, fullTaskText, continuedNote, announceRerunId, rerunFromEnv, startDetachedWorker, RERUN_OF_ENV, RERUN_OF_FILE_ENV, rerunOfFromFile, HOST_TERM_ENV } from "../../workers/reroute.js";
 import { runWorkerGc } from "../../workers/gc-run.js";
 import { setKeep } from "../../workers/worktree.js";
@@ -436,6 +437,7 @@ const runCommand: CommandDef = {
     { name: "no-report-retry", type: "boolean", summary: "Do not ask once more when the final report is malformed" },
     { name: "orchestrate", type: "boolean", summary: "This worker plans and reviews; code edits are denied and go to local units" },
     { name: "no-merge", type: "boolean", summary: "--class orchestrate: do not wait for or join other orchestrate requests for the same repo (workers.orchestrate.mergeWindowSec)" },
+    { name: "for-session", type: "string", value: "NAME", summary: "The AIBroker session that owns this work: the worker's pane opens in that session's window and its results/alerts go there, not to the session that ran the command. Without it the worker belongs to the starter (a child of an L1 opens next to its L1's pane)" },
     { name: "detach", type: "boolean", summary: "Start in its own process group and return at once: prints {\"id\": \"<worker id>\", \"state\": \"queued\"|\"running\"} as soon as the run is recorded (a run waiting for a slot returns queued), and exits 0 without waiting; wait for it with `pai worker wait <id> --max 590` (the sanctioned way to start several children in parallel)" },
   ],
   examples: [
@@ -457,6 +459,15 @@ const runCommand: CommandDef = {
       if (plan.kind === "run" && (await mergeOrchestrateRequests(plan.run, !flag(ctx, "no-merge")))) return 0;
       if (plan.kind === "run") rerunFromEnv(plan.run, logDir());
       if (plan.kind === "run" && !plan.run._hostTerm && process.env[HOST_TERM_ENV]) plan.run._hostTerm = process.env[HOST_TERM_ENV];
+      // the pane opens in the window of the session that owns the work (--for-session), or next to the L1 that started this child
+      if (plan.kind === "run" && !plan.run._hostTerm) {
+        const dir = workersLogDir(readWorkersSection().workers);
+        const t = placementTerm(
+          { forSession: str(ctx.opts["for-session"]), parentWorker: process.env.PAI_WORKER_ID },
+          { termOfSession: termOfSessionName, termOfWorker: (id) => loadStatus(dir, id)?.term ?? "" }
+        );
+        if (t) plan.run._hostTerm = t;
+      }
       // a detached starter (startDetachedWorker) learns the id from here; gateStart fires this at the
       // queue and foldRun/tryPoolRun at the start, so it must be once per id (a duplicate would re-fire
       // rerunFromEnv's hand-over and any outer wrapper's per-start link)
