@@ -303,6 +303,23 @@ describe("worker wait follows rerouted workers", () => {
     expect(lines.join("\n")).toContain("failed: o1");
   });
 
+  it("max elapsed on a running chain: exit 3, hint names the final id, never failed; ended rc!=0 chain still fails", async () => {
+    const wd = wdir();
+    saveStatus(wd, origin());
+    saveStatus(wd, cont());
+    const lines: string[] = [];
+    expect(await runWait(wd, ["o1"], { max: 1 }, (l) => lines.push(l), (l) => lines.push(`ERR ${l}`))).toBe(3);
+    expect(lines.join("\n")).toContain("still running: c1; call wait again");
+    expect(lines.join("\n")).not.toContain("failed");
+    const st = loadStatus(wd, "c1")!;
+    st.state = "failed";
+    st.rc = 2;
+    saveStatus(wd, st, new Date(), true);
+    const l2: string[] = [];
+    expect(await runWait(wd, ["o1"], { max: 5 }, (l) => l2.push(l), (l) => l2.push(`ERR ${l}`))).toBe(1);
+    expect(l2.join("\n")).toContain("failed: o1");
+  });
+
   it("a still-running continuation keeps the wait open, then turns ok when it finishes", async () => {
     const wd = wdir();
     saveStatus(wd, origin());
