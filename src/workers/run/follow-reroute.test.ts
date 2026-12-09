@@ -2,7 +2,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { followReroute, guardQueuedRun, markHandover, rerouteOutPath } from "./follow-reroute.js";
+import { waitWorkers } from "../wait.js";
+import { followChain, followReroute, guardQueuedRun, markHandover, rerouteOutPath } from "./follow-reroute.js";
 import { saveStatus, loadStatus, type WorkerStatus } from "../status.js";
 
 let dir: string;
@@ -113,5 +114,33 @@ describe("guardQueuedRun", () => {
     expect(payload.worker_ids).toEqual(["w1", "w2"]);
     expect(loadStatus(dir, "w1")!.state).toBe("killed");
     guard.dispose();
+  });
+});
+
+describe("lost forward link", () => {
+  it("a killed worker's final save keeps a fallThroughTo written after its copy was loaded", () => {
+    saveStatus(dir, base({ id: "k1", state: "running" }));
+    const mine = loadStatus(dir, "k1")!;
+    const other = loadStatus(dir, "k1")!;
+    other.rerouted = "stall";
+    other.fallThroughTo = "k2";
+    saveStatus(dir, other, new Date(), true);
+    mine.state = "killed";
+    mine.rc = 143;
+    saveStatus(dir, mine);
+    const st = loadStatus(dir, "k1")!;
+    expect(st.fallThroughTo).toBe("k2");
+    expect(st.rerouted).toBe("stall");
+    expect(st.state).toBe("killed");
+  });
+
+  it("followChain and wait find the continuation through fallThroughOf alone", async () => {
+    saveStatus(dir, base({ id: "k1", state: "killed", rc: 143 }));
+    saveStatus(dir, base({ id: "k2", state: "running", fallThroughOf: "k1" }));
+    expect(followChain(dir, loadStatus(dir, "k1")!).followed).toEqual(["k2"]);
+    const { results, timedOut } = await waitWorkers(dir, ["k1"], { timeoutMs: 20, intervalMs: 5, owns: () => true });
+    expect(timedOut).toEqual(["k1"]);
+    expect(results[0].state).toBe("rerouted");
+    expect(results[0].finalId).toBe("k2");
   });
 });

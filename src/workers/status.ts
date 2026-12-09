@@ -510,6 +510,11 @@ export function saveStatus(logDir: string, status: WorkerStatus, d: Date = new D
     if (status.waitingOn === undefined && onDisk.waitingOn) status.waitingOn = onDisk.waitingOn;
     // Recorded by `pai issue claim` (another process).
     if (status.claims === undefined && onDisk.claims) status.claims = onDisk.claims;
+    // Forward links written by the reroute (another process) while this run was dying: its final save from a
+    // copy loaded before them must not drop them (a wait then read the hand-over as a failure).
+    for (const k of ["fallThroughTo", "rerouted", "continuedBy"] as const) {
+      if (status[k] === undefined && onDisk[k]) (status as unknown as Record<string, unknown>)[k] = onDisk[k];
+    }
     // Recorded per turn by the router (another process); the runner's copy never knows them.
     if (status.instanceCounts === undefined && onDisk.instanceCounts) status.instanceCounts = onDisk.instanceCounts;
     if (status.lastInstance === undefined && onDisk.lastInstance) status.lastInstance = onDisk.lastInstance;
