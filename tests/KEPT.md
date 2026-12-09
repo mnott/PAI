@@ -132,3 +132,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/orphan-audit.test.ts | a | out-of-pane children of an interactive session (a build, a script) ran unseen for hours; the audit adopts each once into a pane, alerts once, never kills, and spares MCP servers, mailbox waits, workers and pane children |
 | src/workers/respawn-guard.test.ts | a | respawn after reroute: refusal and cloud pin |
 | src/cli/commands/memory/search.test.ts | a | memory search --project resolves aliases via lookupProjectId (slug then resolveAlias); unknown name falls back to searching all projects |
+| src/world/world.test.ts | c | world model file format and prompt block contract that workers' prompts and pai world depend on |
