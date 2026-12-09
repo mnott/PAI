@@ -11,6 +11,8 @@ import { REAP_TICK_MS, reapOrphansOnce, type ProcRow, type ReaperDeps, type Reap
 import { loadStatusesCached } from "./status.js";
 import { worktreesDir } from "./worktree.js";
 
+const PS_OK = spawnSync("ps", ["-o", "pid=", "-p", String(process.pid)]).status === 0; // the worker sandbox denies ps (EPERM): process-table tests skip there, loudly, never pass silently
+
 const fsReads = vi.hoisted(() => ({ n: 0 }));
 vi.mock("node:fs", async (orig) => {
   const a = await orig<typeof import("node:fs")>();
@@ -153,7 +155,7 @@ describe("reaper spares the processes of a live worker's worktree", () => {
   });
 });
 
-describe("reapWorkerProcesses ends the worker's whole process tree", () => {
+describe.skipIf(!PS_OK)("reapWorkerProcesses ends the worker's whole process tree", () => {
   const MARK = `reapmark${process.pid}x${Date.now()}`;
   const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK));
   // perl alarm caps the spin without `timeout`, which moves its child into a group of its own
@@ -206,7 +208,7 @@ describe("reapWorkerProcesses ends the worker's whole process tree", () => {
   }, 20000);
 });
 
-describe("reapWorkerProcesses kills only the worker's own processes", () => {
+describe.skipIf(!PS_OK)("reapWorkerProcesses kills only the worker's own processes", () => {
   const spawned: number[] = [];
   const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const pidOf = (tag: string): number | undefined => {
@@ -274,7 +276,7 @@ describe("reapWorkerProcesses kills only the worker's own processes", () => {
   });
 });
 
-describe("worker priority and kill", () => {
+describe.skipIf(!PS_OK)("worker priority and kill", () => {
   const MARK = `prio${process.pid}x${Date.now()}`;
   const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK));
   afterEach(() => {

@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +23,9 @@ function standInRun(logDir: string, id: string): void {
 }
 
 describe("smokeStart", () => {
+  // a worker (or gate) runs this suite with PAI_TEST_SLOT_HELD set; the slot-wait tests need the slot path, not the inherited hold
+  beforeEach(() => { vi.stubEnv("PAI_TEST_SLOT_HELD", ""); });
+  afterEach(() => { vi.unstubAllEnvs(); });
   it("a start that throws reads as a failure with the first error line", async () => {
     const r = await smokeStart({ cwd: "." }, { ...stub, start: async () => { throw new Error("Cannot access 'toolFold' before initialization\n at x"); } });
     expect(r.ok).toBe(false);
