@@ -205,7 +205,10 @@ export async function waitWorkers(
       if (!st || settled(id, known.get(id)!)) pending.delete(id);
     }
   }
-  return { results: ids.map((id) => toWaitResult(logDir, id, known.get(id)!, pending.has(id))), timedOut: [...pending] };
+  // a chain whose last worker is still live (running/queued) is never an end, whatever the loop's bookkeeping says
+  const live = (id: string): boolean => !TERMINAL.includes(followChain(logDir, known.get(id)!).cur.state);
+  const results = ids.map((id) => toWaitResult(logDir, id, known.get(id)!, pending.has(id) || live(id)));
+  return { results, timedOut: results.filter((r) => r.timedOut).map((r) => r.id) };
 }
 
 /** Exit code of every wait verb that means "not yet, call again". The predicate lives in hooks/ts/lib/wait-poll.ts. */
@@ -240,7 +243,7 @@ export async function runWait(
     any: !legacy,
   });
   for (const r of results) out(JSON.stringify(r));
-  const failed = results.filter((r) => r.ok === false).map((r) => r.id);
+  const failed = results.filter((r) => r.ok === false && !r.timedOut).map((r) => r.id);
   if (legacy && timedOut.length) {
     errOut(`still running after ${o.timeout}s (wait timed out, worker not affected): ${timedOut.join(", ")}`);
     return 1;
@@ -250,7 +253,7 @@ export async function runWait(
     return 1;
   }
   if (timedOut.length) {
-    errOut(`pai worker wait: still running: ${timedOut.join(" ")}; call wait again with these ids`);
+    errOut(`pai worker wait: still running: ${results.filter((r) => r.timedOut).map((r) => r.finalId ?? r.id).join(" ")}; call wait again with these ids`);
     return 3;
   }
   return 0;
