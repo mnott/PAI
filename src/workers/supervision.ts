@@ -320,7 +320,8 @@ function continuationOrigin(statuses: WorkerStatus[], s: WorkerStatus): string |
  * cloud worker in the gap before the continuation appeared in `pai worker ps` (2026-11-24, twice).
  */
 export function escalationClause(s: WorkerStatus, statuses: WorkerStatus[]): string {
-  const to = s.escalatedTo ?? s.fallThroughTo;
+  // a manual reroute stops the origin before its continuation exists: only the continuation names the origin (fallThroughOf)
+  const to = s.escalatedTo ?? s.fallThroughTo ?? s.continuedBy ?? statuses.find((x) => x.fallThroughOf === s.id && x.id !== s.id)?.id;
   if (to) {
     const cont = statuses.find((x) => x.id === to);
     if (cont && !isTerminal(cont)) {

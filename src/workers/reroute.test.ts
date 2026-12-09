@@ -1200,6 +1200,19 @@ describe("failure notices carry the escalation decision", () => {
     expect(continuationNote(dir, "GONE")).toBe("no escalation: status gone");
   });
 
+  // F3 (2026-12-08, 81276 -> 92466): a manual reroute stops the origin BEFORE the continuation exists, so the origin's
+  // status carries no fallThroughTo/escalatedTo yet; the continuation only names the origin (fallThroughOf).
+  it("a manual reroute's continuation is found by its fallThroughOf link, not reported as missing", async () => {
+    const { continuationNote } = await import("./run/execute-fold.js");
+    saveStatus(dir, mk("ORIG", { state: "killed", rc: 143, provider: "gyro", rerouted: "rerouted to anthropic-native (manual)" }));
+    saveStatus(dir, mk("CONT", { provider: "anthropic-native", state: "running", fallThroughOf: "ORIG" }));
+    expect(continuationNote(dir, "ORIG")).toBe("escalating to anthropic-native as CONT (same branch) - wait for it, do not restart");
+    const { detectSupervisionEvents } = await import("./supervision.js");
+    const ev = await detectSupervisionEvents([loadStatus(dir, "ORIG")!, loadStatus(dir, "CONT")!], { now: new Date(), stallMs: 600_000 });
+    const text = ev.find((e) => e.worker === "ORIG")?.text ?? "";
+    expect(text).not.toContain("without a continuation");
+  });
+
   // 2026-11-26: a continuation that committed read as "is gone" and L0 restarted finished work.
   it("a continuation that finished clean is reported as finished, not gone", async () => {
     const { continuationNote } = await import("./run/execute-fold.js");

@@ -23,6 +23,7 @@ import { eventsPath, ledgerPath } from "../paths.js";
 import {
   type WorkerStatus,
   loadStatus,
+  loadStatuses,
   saveStatus,
   markStartFailed,
   describeTool,
@@ -1003,7 +1004,8 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
 export function continuationNote(logDir: string, wid: string): string {
   const st = loadStatus(logDir, wid);
   if (!st) return "no escalation: status gone";
-  const to = st.escalatedTo ?? st.fallThroughTo;
+  // a manual reroute stops the origin before its continuation exists: only the continuation names the origin (fallThroughOf)
+  const to = st.escalatedTo ?? st.fallThroughTo ?? st.continuedBy ?? loadStatuses(logDir).find((x) => x.fallThroughOf === wid && x.id !== wid)?.id;
   if (to) {
     const cont = loadStatus(logDir, to);
     if (cont && !isTerminal(cont.state)) return `escalating to ${cont.provider ?? "the cloud"} as ${to} (same branch) - wait for it, do not restart`;
