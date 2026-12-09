@@ -129,6 +129,10 @@ workers:
   sandbox:
     enabled: true
     allowWrite: []
+    # open: ssh/scp/rsync/dig... run outside the sandbox (DNS + raw TCP) and https reaches any host;
+    # restricted: Claude Code's proxy-only network (no ssh, no DNS). Writes stay confined either way.
+    network: open
+    excludedCommands: []
   # Start gate for same-provider runs.
   stagger:
     enabled: true

@@ -58,6 +58,20 @@ describe("worker sandbox", () => {
     for (const p of [paiHomePath("state", "pane-exec"), "/logs/w", "/tmp", "/private/tmp", paiSocketPath(), aibrokerSocketPath()]) expect(net.allowUnixSockets).toContain(p);
   });
 
+  it("network open (default) excludes ssh & co from the sandbox; restricted does not; write allowlist identical", () => {
+    const o = { cwd: "/wt", logDir: "/l", gitDir: null };
+    const open = sandboxSettings({ enabled: true, allowWrite: [], network: "open", excludedCommands: ["foo"] }, o, {}) as Record<string, any>;
+    expect(open.excludedCommands).toEqual(expect.arrayContaining(["ssh", "scp", "rsync", "foo"]));
+    expect(open.network.allowedDomains).toEqual(["*"]);
+    expect(open.allowUnsandboxedCommands).toBe(false);
+    const dflt = sandboxSettings({ enabled: true, allowWrite: [] }, o, {}) as Record<string, any>;
+    expect(dflt.excludedCommands).toContain("ssh");
+    const r = sandboxSettings({ enabled: true, allowWrite: [], network: "restricted" }, o, {}) as Record<string, any>;
+    expect(r.excludedCommands).toBeUndefined();
+    expect(r.network.allowedDomains).toBeUndefined();
+    expect(r.filesystem.allowWrite).toEqual(open.filesystem.allowWrite);
+  });
+
   it("orchestrate/plan (L1) gets no sandbox; implement does; an L2 born of an L1 stays sandboxed", () => {
     const o = { cwd: "/wt", logDir: "/l", gitDir: null };
     expect(sandboxSettings({ enabled: true, allowWrite: [] }, { ...o, className: "orchestrate" })).toBeUndefined();
