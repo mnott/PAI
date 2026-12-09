@@ -48,6 +48,7 @@ import { asMergeReverted, mergeRevertedLine, MergeRevertedError } from "./merge-
 import { recordGitIdentity, restoreGitIdentity } from "./git-identity.js";
 import { parseKept } from "../testgov/kept.js";
 import { appendJournalLine } from "../session/journal.js";
+import { growWorldAfterMerge, growWorldAfterRevert } from "./world-grow.js";
 
 /** The smoke start of a freshly built CLI (injectable; the live one starts a real worker on an offline stub model). */
 export type SmokeRunner = (cwd: string) => Promise<SmokeStartResult>;
@@ -2414,6 +2415,7 @@ export async function mergeWorker(logDir: string, id: string, opts: Parameters<t
     // the merge landed: one journal line for the month (never fails the merge it records)
     if (!merged.includes("already merged")) {
       appendJournalLine({ repo: st0?.cwd ? basename(st0.cwd) : "repo", what: `worker ${id} merged`, id }, { dir: opts.journalDir });
+      growWorldAfterMerge(logDir, id, st0);
     }
     return followLine ? `${followLine}\n${merged}` : merged;
   } catch (e) {
@@ -2421,7 +2423,10 @@ export async function mergeWorker(logDir: string, id: string, opts: Parameters<t
     // never followed by ok-looking lines (merge 2026-11-19 14:31: a smoke revert printed "build: ok … restart
     // health: ok" after the failure and exited 0)
     const reverted = asMergeReverted(e);
-    if (reverted) throw reverted; // its message already ends with the MERGE REVERTED line: never re-wrapped, it stays last exactly once
+    if (reverted) {
+      growWorldAfterRevert(logDir, id, st0, reverted.message);
+      throw reverted; // its message already ends with the MERGE REVERTED line: never re-wrapped, it stays last exactly once
+    }
     throw e;
   } finally {
     releaseLock();

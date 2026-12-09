@@ -39,6 +39,7 @@ import { budgetCache } from "../budget.js";
 import { assertChildAllowed, launchParent } from "../tree.js";
 import { gcWorktreesThrottled } from "../worktree.js";
 import { taskForProvider } from "../local-contract.js";
+import { injectWorld } from "../world-inject.js";
 import { resolveLimit } from "../deadline.js";
 import { initialBudgetMinutes } from "../time-budget.js";
 import { stripBrowserArgs } from "../browser-tools.js";
@@ -386,6 +387,10 @@ export async function runWorker(opts: RunOptions): Promise<number> {
     shortText(parsed.prompt ?? UNLABELED, 70);
   // local contract (local-contract.ts): headless local workers only, never a cloud one
   if (parsed.headless && parsed.prompt) parsed.prompt = taskForProvider(parsed.prompt, target.provider, opts.cwd ?? process.cwd(), opts.label);
+  // per-repo world model (world-inject.ts): implement-class headless runs get the world block injected
+  if (parsed.headless && parsed.prompt && opts.className === "implement" && !opts.noWorld && !isBenchmarkLabel(opts.label)) {
+    parsed.prompt = injectWorld(parsed.prompt, opts.cwd ?? process.cwd(), opts.noWorld);
+  }
 
   let model = capabilityResolution
     ? capabilityResolution.model

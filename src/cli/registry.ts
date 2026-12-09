@@ -40,6 +40,7 @@ import { handoffCommand } from "./commands/handoff.js";
 import { benchCommand } from "./commands/bench.js";
 import { brainstormCommand } from "./commands/brainstorm.js";
 import { memoryRecorderCommand } from "./commands/memory-recorder.js";
+import { worldCommand } from "./commands/world.js";
 
 const sessionGroup: CommandDef = {
   ...sessionCommand,
@@ -86,5 +87,5 @@ export const GROUPS: GroupDef[] = [
 // Memory, knowledge and audit commands (one file per group in ./commands).
 GROUPS.find((g) => g.id === "memory")!.commands.push(memoryCommand, kgCommand, codeCommand, graphCommand, zettelCommand, observationCommand, obsidianCommand, skillCommand, lessonsCommand);
 GROUPS.find((g) => g.id === "workers")!.commands.push(modelsCommand, benchCommand, budgetCommand, whisperCommand, brainstormCommand);
-GROUPS.find((g) => g.id === "daemon")!.commands.push(auditCommand, harnessCommand, reloadCommand, rulesCommand, antipatternsCommand, releaseCmd, testsCommand, trainCommand, powerCommand, menubarCommand, memoryRecorderCommand);
+GROUPS.find((g) => g.id === "daemon")!.commands.push(auditCommand, harnessCommand, reloadCommand, rulesCommand, antipatternsCommand, releaseCmd, testsCommand, trainCommand, powerCommand, menubarCommand, memoryRecorderCommand, worldCommand);
 GROUPS.find((g) => g.id === "memory")!.commands.push(gitCommand);
