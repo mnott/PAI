@@ -64,14 +64,20 @@ function writeWorldFile(repo: string, name: string, content: string): void {
 function mostTouchedFiles(repo: string, git: (repo: string, args: string[]) => string): { path: string; count: number }[] {
   let out = "";
   try {
-    out = git(repo, ["log", "--name-only", "--pretty=format:"]);
+    out = git(repo, ["log", "--no-merges", "--name-only", "--pretty=format:@@%s"]);
   } catch {
     return [];
   }
   const counts = new Map<string, number>();
+  let skip = false;
   for (const raw of out.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
+    if (line.startsWith("@@")) {
+      skip = /^@@chore: release/.test(line);
+      continue;
+    }
+    if (skip) continue;
     counts.set(line, (counts.get(line) ?? 0) + 1);
   }
   const files: { path: string; count: number }[] = [];
@@ -108,6 +114,70 @@ function topLevelEntries(repo: string, deps?: WorldDeps): string[] {
     } else {
       lines.push(`- ${name}`);
     }
+  }
+  return lines;
+}
+
+function countFiles(dir: string): number {
+  let n = 0;
+  let ents;
+  try {
+    ents = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const e of ents) {
+    if (SKIP_DIRS.has(e.name) || e.name.startsWith(".")) continue;
+    if (e.isDirectory()) n += countFiles(join(dir, e.name));
+    else n++;
+  }
+  return n;
+}
+
+function firstCommentLine(dir: string): string | null {
+  for (const name of ["index.ts", "index.mts", "index.js", "README.md"]) {
+    let text: string;
+    try {
+      text = readFileSync(join(dir, name), "utf8");
+    } catch {
+      continue;
+    }
+    for (const raw of text.split(/\r?\n/).slice(0, 15)) {
+      const l = raw.trim();
+      if (!l || l === "/**" || l === "/*" || l === "*/" || /^-{3,}$/.test(l) || l.startsWith("#!")) continue;
+      if (name === "README.md") {
+        const t = l.replace(/^#+\s*/, "").trim();
+        if (t) return t.slice(0, 120);
+        continue;
+      }
+      const m = l.match(/^(?:\/\*\*?|\/\/|\*)\s*(.+?)\s*(?:\*\/)?$/);
+      if (m && m[1]) return m[1].slice(0, 120);
+      break; // first code line reached without a comment
+    }
+  }
+  return null;
+}
+
+function sourceAreas(repo: string, deps?: WorldDeps): string[] {
+  const src = join(repo, "src");
+  let names: string[] = [];
+  try {
+    names = readdirSync(src, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !SKIP_DIRS.has(e.name) && !e.name.startsWith("."))
+      .map((e) => `src/${e.name}`)
+      .sort();
+  } catch {
+    return [];
+  }
+  for (const extra of ["src/workers/run", "src/hooks/ts/lib"]) {
+    if (existsSync(join(repo, extra)) && !names.includes(extra)) names.push(extra);
+  }
+  names.sort();
+  const byDir = new Map((deps?.graphModules?.(repo) ?? []).map((m) => [m.dir.replace(/\/$/, ""), m.summary]));
+  const lines: string[] = [];
+  for (const d of names.slice(0, 40)) {
+    const purpose = byDir.get(d) || firstCommentLine(join(repo, d));
+    lines.push(`- ${d}/ (${countFiles(join(repo, d))} files)${purpose ? ` — ${purpose}` : ""}`);
   }
   return lines;
 }
@@ -163,6 +233,8 @@ export function initWorld(repo: string, deps?: WorldDeps): { written: string[] }
   const mapLines: string[] = ["# Repo map", "", "## Top-level entries"];
   const entries = topLevelEntries(repo, deps);
   mapLines.push(...(entries.length ? entries : ["- (none)"]));
+  const areas = sourceAreas(repo, deps);
+  if (areas.length) mapLines.push("", "## Source areas", ...areas);
   mapLines.push("", "## Entry points");
   const eps = entryPoints(repo);
   mapLines.push(...(eps.length ? eps : ["- (none)"]));

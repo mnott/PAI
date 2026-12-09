@@ -79,6 +79,27 @@ describe("initWorld", () => {
   });
 });
 
+describe("map: release filter and source areas", () => {
+  it("skips release commits and merges, lists source areas with summaries", () => {
+    writePackage({ name: "x" });
+    for (const f of ["package.json", "src/a/x.ts", "src/b/y.ts", "src/b/index.ts"]) {
+      mkdirSync(join(dir, f.split("/").slice(0, -1).join("/") || "."), { recursive: true });
+      if (f !== "package.json") writeFileSync(join(dir, f), f.endsWith("index.ts") ? "/** B does things. */\nexport {};\n" : "// x\n");
+    }
+    const git = (_r: string, args: string[]) =>
+      args.includes("--name-only")
+        ? ["@@chore: release 1.0", "package.json", "", "@@feat: a", "src/a/x.ts", "package.json", "", "@@fix: b", "src/a/x.ts"].join("\n")
+        : "";
+    initWorld(dir, { git, graphModules: () => [{ dir: "src/a", summary: "A summary" }] });
+    const map = readFileSync(join(worldDir(dir), "map.md"), "utf8");
+    expect(map).toContain("- src/a/x.ts (2)");
+    expect(map).toContain("- package.json (1)");
+    expect(map).toContain("## Source areas");
+    expect(map).toContain("- src/a/ (1 files) — A summary");
+    expect(map).toContain("- src/b/ (2 files) — B does things.");
+  });
+});
+
 describe("growWorld", () => {
   it("bumps counts and adds a new file", () => {
     writePackage({ name: "x" });
