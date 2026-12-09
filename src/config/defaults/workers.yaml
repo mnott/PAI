@@ -129,6 +129,13 @@ workers:
   sandbox:
     enabled: true
     allowWrite: []
+    # restricted (default): proxy-only network — no ssh, no DNS. Writes stay confined either way.
+    # open is opt-in: per session (sessions.<name>.network: open) or per run (--sandbox-network open).
+    # excludedCommands run outside the sandbox entirely; scp/sftp/rsync there bypass the write sandbox.
+    network: restricted
+    excludedCommands: []
+    allowedDomains: []
+    sessions: {}
   # Start gate for same-provider runs.
   stagger:
     enabled: true

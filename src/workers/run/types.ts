@@ -99,6 +99,8 @@ export interface RunOptions {
   codeGraph?: "on" | "off";
   /** --sandbox: force the OS write sandbox for THIS run even when workers.sandbox.enabled is off (PAI_WORKER_SANDBOX=1); PAI_WORKER_NO_SANDBOX=1 still opts out, orchestrator classes are never sandboxed. */
   sandboxFlag?: boolean;
+  /** --sandbox-network open|restricted: force this run's sandboxed Bash network (PAI_WORKER_SANDBOX_NETWORK); default from workers.sandbox / the session's entry. */
+  sandboxNetwork?: "open" | "restricted";
   /** Set by `pai tests prune --apply` only: the plan's file list (PAI_WORKER_PRUNE_FILES), the tracked files this local worker's guard lets it delete. */
   pruneFiles?: string[];
   /** --print-cmd: print the assembled claude argv as JSON and exit, no spawn. */
@@ -320,6 +322,8 @@ export interface ExecuteArgs {
   deliverableExplicit?: boolean;
   /** --sandbox: PAI_WORKER_SANDBOX=1 in the env — force the Seatbelt write sandbox for this run despite workers.sandbox.enabled=false. */
   sandboxFlag?: boolean;
+  /** --sandbox-network open|restricted: PAI_WORKER_SANDBOX_NETWORK in the env — force this run's sandboxed Bash network. */
+  sandboxNetwork?: "open" | "restricted";
   /** `pai tests prune --apply` only: PAI_WORKER_PRUNE_FILES holds these paths; the local-worker delete guard allows deleting exactly them. */
   pruneFiles?: string[];
   /** The options this run was launched with; a relaunch starts from these (see relaunchOptions). */

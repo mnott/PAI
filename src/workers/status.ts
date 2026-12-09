@@ -240,6 +240,8 @@ export interface WorkerStatus {
   codeGraph?: "on" | "off";
   /** --sandbox: this run forces the Seatbelt write sandbox (PAI_WORKER_SANDBOX=1). Stored so every continuation of its chain (fall-through, escalation, reroute, handoff) inherits it — a cloud fall-through of a sandboxed local run must stay sandboxed (2026-11-30: 20261130-004554-60831 ran unsandboxed). */
   sandbox?: boolean;
+  /** --sandbox-network open|restricted: this run forces the sandboxed Bash network (PAI_WORKER_SANDBOX_NETWORK). Stored so every continuation of its chain inherits it. */
+  sandboxNetwork?: "open" | "restricted";
   /** Set by the supervision tick while the session's escalation switch holds back a stalled run ("stalled 12m, escalation off for this session"). */
   escalationHeld?: string;
   /** Copy of the task text (<id>.prompt), kept so the run can be started again elsewhere (reroute.ts). */

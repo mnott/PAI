@@ -58,6 +58,46 @@ describe("worker sandbox", () => {
     for (const p of [paiHomePath("state", "pane-exec"), "/logs/w", "/tmp", "/private/tmp", paiSocketPath(), aibrokerSocketPath()]) expect(net.allowUnixSockets).toContain(p);
   });
 
+  it("restricted (default) excludes nothing and allows no domains; open excludes ssh & co, never rsync; write allowlist identical", () => {
+    const o = { cwd: "/wt", logDir: "/l", gitDir: null };
+    const dflt = sandboxSettings({ enabled: true, allowWrite: [] }, o, {}) as Record<string, any>;
+    expect(dflt.excludedCommands).toBeUndefined();
+    expect(dflt.network.allowedDomains).toBeUndefined();
+    const open = sandboxSettings({ enabled: true, allowWrite: [], network: "open" }, o, {}) as Record<string, any>;
+    expect(open.excludedCommands).toContain("ssh");
+    expect(open.excludedCommands).not.toContain("rsync");
+    expect(open.network.allowedDomains).toBeUndefined();
+    expect(open.allowUnsandboxedCommands).toBe(false);
+    const r = sandboxSettings({ enabled: true, allowWrite: [], network: "restricted" }, o, {}) as Record<string, any>;
+    expect(r.excludedCommands).toBeUndefined();
+    expect(r.network.allowedDomains).toBeUndefined();
+    expect(r.filesystem.allowWrite).toEqual(open.filesystem.allowWrite);
+  });
+
+  it("open + excludedCommands excludes them; open + allowedDomains allows exactly those, never *", () => {
+    const o = { cwd: "/wt", logDir: "/l", gitDir: null };
+    const rsync = sandboxSettings({ enabled: true, allowWrite: [], network: "open", excludedCommands: ["rsync"] }, o, {}) as Record<string, any>;
+    expect(rsync.excludedCommands).toContain("rsync");
+    const domains = sandboxSettings({ enabled: true, allowWrite: [], network: "open", allowedDomains: ["mdf-system.ch"] }, o, {}) as Record<string, any>;
+    expect(domains.network.allowedDomains).toEqual(["mdf-system.ch"]);
+    expect(domains.network.allowedDomains).not.toContain("*");
+  });
+
+  it("sessions: a named session opens its own network; another session stays restricted; env PAI_WORKER_SANDBOX_NETWORK overrides", () => {
+    const o = { cwd: "/wt", logDir: "/l", gitDir: null };
+    const cfg = { enabled: true, allowWrite: [], sessions: { mdf: { network: "open" as const, allowedDomains: ["h"] } } };
+    const mdf = sandboxSettings(cfg, o, { PAI_WORKER_SANDBOX_SESSION: "mdf" }) as Record<string, any>;
+    expect(mdf.excludedCommands).toContain("ssh");
+    expect(mdf.network.allowedDomains).toEqual(["h"]);
+    const other = sandboxSettings(cfg, o, { PAI_WORKER_SANDBOX_SESSION: "other" }) as Record<string, any>;
+    expect(other.excludedCommands).toBeUndefined();
+    expect(other.network.allowedDomains).toBeUndefined();
+    const overridden = sandboxSettings(cfg, o, { PAI_WORKER_SANDBOX_SESSION: "mdf", PAI_WORKER_SANDBOX_NETWORK: "restricted" }) as Record<string, any>;
+    expect(overridden.excludedCommands).toBeUndefined();
+    const openEnv = sandboxSettings({ enabled: true, allowWrite: [], network: "restricted" }, o, { PAI_WORKER_SANDBOX_NETWORK: "open" }) as Record<string, any>;
+    expect(openEnv.excludedCommands).toContain("ssh");
+  });
+
   it("orchestrate/plan (L1) gets no sandbox; implement does; an L2 born of an L1 stays sandboxed", () => {
     const o = { cwd: "/wt", logDir: "/l", gitDir: null };
     expect(sandboxSettings({ enabled: true, allowWrite: [] }, { ...o, className: "orchestrate" })).toBeUndefined();
