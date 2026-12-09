@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,8 @@ import { makeOwnsPid, type ProcTable } from "./status.js";
 import { TroubleWatcher } from "./worker-trouble.js";
 import { escalationReason } from "./reroute.js";
 import type { Messenger, RunOrigin } from "./run-events.js";
+
+const PS_OK = spawnSync("ps", ["-o", "pid=", "-p", String(process.pid)]).status === 0; // the worker sandbox denies ps (EPERM): these skip there, never pass silently
 import type { WorkerStatus } from "./status.js";
 
 const row = (pid: number, ppid: number, command: string): ProcRow => ({ pid, ppid, lstart: `Mon Nov 16 10:00:0${pid % 10} 2026`, command });
@@ -698,7 +701,7 @@ describe("test-mode isolation", () => {
     expect(sent).toEqual([]);
   });
 
-  it("outside test mode the guard takes the real log dir and the real ancestry (never a freeze)", () => {
+  it.skipIf(!PS_OK)("outside test mode the guard takes the real log dir and the real ancestry (never a freeze)", () => {
     process.env.PAI_FREEZE_FILE = paiHomePath("state", "freeze.json"); // production mode — nothing below freezes anything
     expect(freezeLogDir()).not.toBe(dir); // the real config's log dir, not the isolated one: no fallback runs backwards either
     expect(freezeWorkerGuard([])).toBeUndefined(); // statuses injected (none here), ancestry read from the real ps: this test process hangs under launchd, no worker among its ancestors on this machine

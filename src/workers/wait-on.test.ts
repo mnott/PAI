@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { dirname, join as joinPath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -9,6 +9,8 @@ import { waitOn, realDeps, processTreeAsync, treeBusy, statusQueue, WAIT_RECIPE,
 import { runWait, waitWorkers } from "./wait.js";
 import { eventsPath } from "./paths.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
+
+const PS_OK = spawnSync("ps", ["-o", "pid=", "-p", String(process.pid)]).status === 0; // the worker sandbox denies ps (EPERM): these skip there, never pass silently
 
 /** Fake clock: sleep advances time; the process is alive until `diesAt` ms; rc files served from a map. */
 function fake(o: { diesAt?: number; initial?: "alive" | "gone" | "foreign"; start?: number; files?: Record<string, string>; t0?: number }) {
@@ -150,7 +152,7 @@ describe("waitOn --rc and the unknown end", () => {
     }
   });
 
-  it("statusQueue: a recycled pid matching an old worker status is not a worker", () => {
+  it.skipIf(!PS_OK)("statusQueue: a recycled pid matching an old worker status is not a worker", () => {
     const qdir = mkdtempSync(join(dir, "q-"));
     // a live pid (this test process) with a running status whose recorded start is hours off and names no
     // worker in its command line: the OS recycled the pid — ownsPid says the status is stale.
@@ -206,7 +208,7 @@ describe("waitOn --rc and the unknown end", () => {
   });
 });
 
-describe("waitOn against real processes (the recipe's shape)", () => {
+describe.skipIf(!PS_OK)("waitOn against real processes (the recipe's shape)", () => {
   const src = joinPath(dirname(fileURLToPath(import.meta.url)), "wait-on.ts");
 
   it("a detached job started before the wait is alive: exit 3, never gone", async () => {
@@ -377,7 +379,7 @@ describe("worker wait follows rerouted workers", () => {
   });
 });
 
-describe("process probes do not block the event loop", () => {
+describe.skipIf(!PS_OK)("process probes do not block the event loop", () => {
   it("ticks keep running while processTreeAsync and treeBusy run", async () => {
     let ticks = 0;
     const iv = setInterval(() => ticks++, 5);
