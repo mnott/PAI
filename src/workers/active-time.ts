@@ -119,8 +119,19 @@ export function preemptedMsOf(logDir: string, id: string, now: number = Date.now
   }
 }
 
+/** Epoch ms the run started (status `started`, local time); null when the status is unreadable. */
+function startedMsOf(logDir: string, id: string): number | null {
+  try {
+    const s = JSON.parse(readFileSync(statusPath(logDir, id), "utf8")) as { started?: string };
+    const t = Date.parse((s.started ?? "").replace(" ", "T"));
+    return Number.isFinite(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Everything that does not count against the deadline: build-gate waits plus router-queue waits plus preemption pauses plus `pai freeze` time plus system sleep (sleep-clock.ts: the Mac asleep is not the worker working). */
 export function blockedMsOf(logDir: string, id: string, now: number = Date.now()): number {
   detectSleepGap(wallNow(), monoNow()); // a worker's own clock read also records a sleep gap it survived
-  return buildWaitMs(logDir, id, now) + routerWaitMs(logDir, id, now) + preemptedMsOf(logDir, id, now) + frozenMsFor(id, now) + sleepMsBetween(0, now);
+  return buildWaitMs(logDir, id, now) + routerWaitMs(logDir, id, now) + preemptedMsOf(logDir, id, now) + frozenMsFor(id, now) + sleepMsBetween(startedMsOf(logDir, id) ?? 0, now); // only sleep DURING the run: earlier machine sleep (spans are machine-wide, kept 7 days) is not this run's credit
 }

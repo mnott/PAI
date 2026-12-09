@@ -1146,3 +1146,33 @@ describe("workerRunLabel (toolerror hint label)", () => {
     expect(workerRunLabel({ provider: "signal-2", model: "flash" }, (n) => n === "signal-2")).toBe("local model: flash");
   });
 });
+
+describe("blockedMsOf counts only machine sleep during the run (F1)", () => {
+  it("sleep recorded before the run started does not extend its deadline", async () => {
+    const { mkdtempSync, writeFileSync, mkdirSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { blockedMsOf } = await import("./active-time.js");
+    const { statusPath } = await import("./paths.js");
+    const dir = mkdtempSync(join(tmpdir(), "f1-"));
+    const prev = process.env.PAI_SLEEP_FILE;
+    process.env.PAI_SLEEP_FILE = join(dir, "sleep.json");
+    try {
+      const now = Date.now();
+      const startedAt = now - 10 * 60_000;
+      const pad = (n: number): string => String(n).padStart(2, "0");
+      const d = new Date(startedAt);
+      const started = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      // a 20-min sleep an hour ago (before the run) and a 3-min sleep during it
+      writeFileSync(join(dir, "sleep.json"), JSON.stringify({ spans: [[now - 80 * 60_000, now - 60 * 60_000], [now - 5 * 60_000, now - 2 * 60_000]] }));
+      mkdirSync(join(dir, "logs"), { recursive: true });
+      writeFileSync(statusPath(join(dir, "logs"), "w-f1"), JSON.stringify({ id: "w-f1", started }));
+      const ms = blockedMsOf(join(dir, "logs"), "w-f1", now);
+      expect(ms).toBeGreaterThanOrEqual(3 * 60_000 - 1000);
+      expect(ms).toBeLessThan(4 * 60_000);
+    } finally {
+      if (prev === undefined) delete process.env.PAI_SLEEP_FILE;
+      else process.env.PAI_SLEEP_FILE = prev;
+    }
+  });
+});
