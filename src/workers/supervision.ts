@@ -295,6 +295,11 @@ export interface DetectOptions {
    */
   deadGraceMs?: number;
   /**
+   * Whether an event id was already delivered. A caller that dedups afterwards (filterUndelivered) passes it so
+   * detect skips building the text of every historical ended worker (an O(n) lookup each) only to have it dropped.
+   */
+  delivered?: (worker: string, id: string) => boolean;
+  /**
    * The router's local-scheduler snapshot behind the stall clock's in-line
    * discount (a worker waiting at the engine is starved, not stuck). Injected so
    * tests need no scheduler file.
@@ -461,6 +466,7 @@ export async function detectSupervisionEvents(
       if (!hasChildren) kind = "sleeping";
     }
     if (!kind) continue;
+    if (opts.delivered?.(s.id, eventId(s.id, kind, s.turns))) continue;
     out.push({
       id: eventId(s.id, kind, s.turns),
       ts: nowStamp(opts.now),
@@ -747,6 +753,7 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
       thrashFails: opts.thrashFails ?? thrashFailsFromEnv(),
       now,
       sched,
+      delivered: (w, id) => (state.delivered[w] ?? []).includes(id),
       ...(opts.isAlive ? { isAlive: opts.isAlive } : {}),
     }),
     state
@@ -765,8 +772,8 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
   const sent = (state.toolErrorSent ??= {});
   for (const [sig, t] of Object.entries(sent)) if (now.getTime() - t > 86_400_000) delete sent[sig];
   const runningSent = (state.runningErrorSent ??= {});
-  for (const w of Object.keys(runningSent)) if (!statuses.some((s) => s.id === w)) delete runningSent[w];
   const byId = new Map(statuses.map((s) => [s.id, s]));
+  for (const w of Object.keys(runningSent)) if (!byId.has(w)) delete runningSent[w];
   await yieldToLoop();
   const records = readToolErrors(logDir, now.getTime() - SAME_WORKER_WINDOW_MS);
   // a model/unknown tool-error signature repeating across runs becomes one
@@ -833,7 +840,7 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
 
   await yieldToLoop();
   const loopSent = (state.loopSent ??= {});
-  for (const w of Object.keys(loopSent)) if (!statuses.some((s) => s.id === w)) delete loopSent[w];
+  for (const w of Object.keys(loopSent)) if (!byId.has(w)) delete loopSent[w];
   // frozen/paused workers are skipped: a stopped or parked process produces no new transcript lines, and the pass reads transcripts itself
   const loopWatched = statuses.filter((s) => ownershipKey(s) && !s.paused && frozenSince(s.id) === undefined);
   for (const f of await checkLoops(logDir, loopWatched, loopSent, opts.loops ?? {})) {

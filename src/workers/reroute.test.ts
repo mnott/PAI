@@ -1237,6 +1237,27 @@ describe("failure notices carry the escalation decision", () => {
     expect(ev.find((e) => e.worker === "ORIG2")?.text).toContain("no escalation: continuation CONT2 finished");
     expect(ev.find((e) => e.worker === "ORIG2")?.text).not.toContain("is gone");
   });
+
+  // the tick passes its delivered state so detect never builds text for a historical worker it would then drop
+  it("detect with a delivered predicate returns exactly what filterUndelivered keeps", async () => {
+    const { detectSupervisionEvents, filterUndelivered } = await import("./supervision.js");
+    saveStatus(dir, mk("OLD", { state: "done", rc: 0 }));
+    saveStatus(dir, mk("NEW", { state: "failed", rc: 1 }));
+    const all = [loadStatus(dir, "OLD")!, loadStatus(dir, "NEW")!];
+    const base = { now: new Date(), stallMs: 600_000 };
+    const state = { delivered: { OLD: [(await detectSupervisionEvents(all, base)).find((e) => e.worker === "OLD")!.id] } };
+    const before = filterUndelivered(await detectSupervisionEvents(all, base), state);
+    let asked = 0;
+    const after = await detectSupervisionEvents(all, { ...base, delivered: (w, id) => (asked++, (state.delivered[w as "OLD"] ?? []).includes(id)) });
+    expect(after).toEqual(before);
+    expect(after.map((e) => e.worker)).toEqual(["NEW"]);
+    expect(asked).toBe(2);
+  });
+
+  it("endContinuedOrigins reads no directory when nothing queued has a fall-through", () => {
+    saveStatus(dir, mk("Q", { state: "queued" }));
+    expect(endContinuedOrigins([loadStatus(dir, "Q")!], join(dir, "does-not-exist"))).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------

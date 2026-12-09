@@ -30,7 +30,7 @@ import { appendLedger } from "./ledger.js";
 import { withCallerPath } from "./caller-env.js";
 import { ledgerPath } from "./paths.js";
 import type { RunOptions } from "./run/types.js";
-import { loadStatus, loadStatuses, nowStamp, saveStatus, type WorkerStatus } from "./status.js";
+import { loadLiveStatusesCached, loadStatus, loadStatuses, nowStamp, saveStatus, type WorkerStatus } from "./status.js";
 import { git, salvageUncommitted, uncommittedPaths } from "./worktree.js";
 import { readLocalOnly } from "./local-only-state.js";
 import { readSchedFile, type SchedSnapshot } from "../router/scheduler.js";
@@ -273,6 +273,8 @@ export function endOriginContinued(logDir: string, originId: string, by: string,
  */
 export function endContinuedOrigins(statuses: WorkerStatus[], logDir: string, nowMs: number = Date.now()): string[] {
   const done: string[] = [];
+  // nothing queued with a fall-through: no origin to end, so no full directory read at all
+  if (!statuses.some((s) => s.state === "queued" && s.fallThroughTo)) return done;
   // one fresh read per pass (loadStatuses): the cached view must not end an origin on stale numbers.
   const all = loadStatuses(logDir);
   const byId = new Map(all.map((s) => [s.id, s]));
@@ -816,10 +818,10 @@ export async function escalateOverdue(
 ): Promise<Escalation[]> {
   const done: Escalation[] = [];
   const sched = readSchedFile(d.logDir, nowMs);
+  // the local-only window blocks automatic cloud moves: an overdue job stays where it is until the window ends (rerouteWorker would refuse it anyway — this keeps its marker clean and the retry honest). One read per pass, not one per historical worker.
+  if (readLocalOnly(nowMs)) return done;
   for (const s of statuses) {
     await yieldToLoop(); // one worker per slice: an IPC request waits for one item, not the pass
-    // the local-only window blocks automatic cloud moves: an overdue job stays where it is until the window ends (rerouteWorker would refuse it anyway — this keeps its marker clean and the retry honest)
-    if (readLocalOnly(nowMs)) continue;
     const reason = escalationReason(s.state === "running" && s.route?.local === true ? refreshConvergenceSignals(s, d, nowMs, policy) : s, nowMs, policy, sched);
     if (!reason) {
       // a stall the session switch holds back stays visible in ps / the cockpit
@@ -868,6 +870,8 @@ export const escalationLine = (rerouted: string): string => `» escalated to ${r
  * running leaves the job where it was (its marker is cleared). Returns the ids stopped.
  */
 export async function finishDeferredMoves(logDir: string, kill?: (id: string, reason: string) => Promise<unknown>, by = "reroute"): Promise<string[]> {
+  // a move is pending only on a live run: the live index decides whether the full fresh read is needed at all
+  if (!loadLiveStatusesCached(logDir).some((s) => s.movingTo && s.state === "running")) return [];
   const all = loadStatuses(logDir);
   const done: string[] = [];
   for (const s of all) {
