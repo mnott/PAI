@@ -71,6 +71,7 @@ export async function tryEscalate(
 ): Promise<number | null> {
   const { logDir, config } = a;
   if (!a.parsed.headless || !config.tiers?.length) return null;
+  if (noEscalateRun(a, st)) return null;
   // the local-only window or the session's escalate-off: no automatic tier escalation to the cloud — the
   // caller's fall-through path (rerunOn) continues the run on the same local provider instead.
   if (ranLocal(a, st) && fallThroughTarget(a, st) !== CLOUD) {
@@ -171,6 +172,11 @@ export async function tryEscalate(
 export function ranLocal(a: ExecuteArgs, st: WorkerStatus): boolean {
   const p = a.config?.providers ? getProviderOrNative(a.config, st.provider) : undefined;
   return p ? isLoopbackProvider(p) : !!a.route?.local;
+}
+
+/** The run's own --no-escalate (options or the status it wrote): no automatic continuation — escalation or fall-through — ever starts from it. */
+export function noEscalateRun(a: Pick<ExecuteArgs, "opts">, st?: Pick<WorkerStatus, "noEscalate">): boolean {
+  return !!(a.opts?.noEscalate || st?.noEscalate);
 }
 
 /** Where a restart goes: the fall-through's cloud, or any provider (reroute, supervision escalation). */

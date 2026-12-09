@@ -93,7 +93,7 @@ import { ensurePoolHost } from "../pool-cli.js";
 import { type ExecuteArgs } from "./types.js";
 import { requireVisiblePane, runTerm, announcePane, spawnOwned, pooledFollowSpawn } from "./pane-handles.js";
 import { SIGNAL_SALVAGE_MS, printResult, identityExtras } from "./finalise.js";
-import { CLOUD, continuedLocally, fallThroughTarget, tryEscalate, rerunOn, ranLocal, stopOriginFirst } from "./escalate.js";
+import { CLOUD, noEscalateRun, continuedLocally, fallThroughTarget, tryEscalate, rerunOn, ranLocal, stopOriginFirst } from "./escalate.js";
 import { CONTINUED_LOCALLY } from "../local-only.js";
 import { executeRun } from "./execute.js";
 
@@ -409,7 +409,7 @@ export async function tryPoolRun(a: ExecuteArgs): Promise<number | null> {
       report = { ...(report ?? {}), ...reviewed };
       st.claimsContinue = true;
       saveStatus(a.logDir, st);
-    } else if (why && a.route && !st.escalated) {
+    } else if (why && a.route && !st.escalated && !noEscalateRun(a, st)) {
       // the local-only window or the session's escalate-off: the continuation runs on the same local provider again
       const to = ranLocal(a, st) ? fallThroughTarget(a, st) : CLOUD;
       return rerunOn(a, wid, to === CLOUD ? why : continuedLocally(why), st, to);
