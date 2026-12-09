@@ -182,4 +182,15 @@ describe("worker sandbox", () => {
     const args2 = slimProfileArgs(logDir, "w2", [], {}, user, undefined, undefined, wt);
     expect(JSON.parse(readFileSync(args2[3]!, "utf8")).sandbox.allowUnsandboxedCommands).toBe(false);
   });
+
+  it("open network drops WebFetch(domain:...) from the generated permissions, restricted keeps them", () => {
+    const logDir = tmp();
+    const wt = tmp();
+    const user = join(logDir, "user.json");
+    writeFileSync(user, JSON.stringify({ permissions: { allow: ["WebFetch(domain:*)", "WebFetch", "Bash(ls:*)"] } }));
+    const open = slimProfileArgs(logDir, "o1", [], { PAI_WORKER_SANDBOX_NETWORK: "open" }, user, undefined, undefined, wt);
+    expect(JSON.parse(readFileSync(open[3]!, "utf8")).permissions.allow).toEqual(["WebFetch", "Bash(ls:*)"]);
+    const closed = slimProfileArgs(logDir, "o2", [], { PAI_WORKER_SANDBOX_NETWORK: "restricted" }, user, undefined, undefined, wt);
+    expect(JSON.parse(readFileSync(closed[3]!, "utf8")).permissions.allow).toEqual(["WebFetch(domain:*)", "WebFetch", "Bash(ls:*)"]);
+  });
 });

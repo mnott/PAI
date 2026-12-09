@@ -38,7 +38,7 @@ import { claudeHomeDir } from "../config/pai-home.js";
 import { isLoopbackUrl } from "../utils/loopback.js";
 import { localCompactWindow } from "./run-env.js";
 import { writePrivateFile } from "./settings-file.js";
-import { sandboxSettings, sandboxShimDir } from "./sandbox.js";
+import { sandboxNetworkOpen, sandboxSettings, sandboxShimDir } from "./sandbox.js";
 import { claudeJsonPath } from "../config/claude-json.js";
 import { readMcpServers, runMcpConfigPath, writeScrubbedMcpConfig } from "./mcp.js";
 
@@ -165,6 +165,13 @@ export function slimSettings(
   return out;
 }
 
+/** Removes every WebFetch(domain:...) entry from permissions.allow (in place); everything else stays. */
+export function dropWebFetchDomains(slim: Record<string, unknown>): void {
+  const p = slim.permissions as { allow?: unknown } | undefined;
+  if (!p || !Array.isArray(p.allow)) return;
+  slim.permissions = { ...p, allow: p.allow.filter((r) => !(typeof r === "string" && r.startsWith("WebFetch(domain:"))) };
+}
+
 /** The sandbox block for a run (workers.sandbox), or undefined when switched off. */
 function sandboxFor(logDir: string, cwd: string | undefined, env: NodeJS.ProcessEnv, className?: string): Record<string, unknown> | undefined {
   return sandboxSettings(readWorkersSection().workers.sandbox, { cwd, logDir, className }, env);
@@ -219,6 +226,9 @@ export function slimProfileArgs(
   const path = join(logDir, `${wid}.settings.json`);
   const slim = slimSettings(user, env, provider, noteHookCommand(logDir));
   if (sandbox) slim.sandbox = sandbox;
+  // Open network: Claude Code feeds WebFetch(domain:...) allow rules into the sandbox proxy's allow list,
+  // so the user's wildcard would open the proxy to every host. Plain WebFetch stays.
+  if (sandbox && sandboxNetworkOpen(readWorkersSection().workers.sandbox, env)) dropWebFetchDomains(slim);
   // Claude Code honours one --settings only (the last), so the route pin travels inside this file
   if (pin) Object.assign(slim, { ...pin, env: { ...(slim.env as Record<string, unknown> | undefined), ...pin.env } });
   writePrivateFile(path, JSON.stringify(slim, null, 2) + "\n");
