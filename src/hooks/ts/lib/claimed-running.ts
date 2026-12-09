@@ -40,7 +40,7 @@ export function claimsRunning(text: string | undefined): boolean {
   if (p.max_chars && t.length > p.max_chars) return false;
   const re = new RegExp(p.claim, "ig");
   for (const sentence of t.split(/(?<=[.!?])\s+|\n+/)) {
-    if (ENDED.test(sentence)) continue;
+    if (ENDED.test(sentence) || WATCH.test(sentence)) continue;
     for (const m of sentence.matchAll(re)) {
       if (!NEGATION.test(sentence.slice(0, m.index))) return true;
     }
@@ -51,6 +51,16 @@ export function claimsRunning(text: string | undefined): boolean {
 /** Words before a claim that negate it, and words that say the thing has ended. */
 const NEGATION = /\b(nothing|no|not|none|nichts|kein\w*|nicht)\b|n't\b/i;
 const ENDED = /\b(finished|done|released)\b/i;
+/** A Claude Code Monitor task or the mailbox watch is not worker work: "mailbox watch running again (task ...)". */
+const WATCH = /\b(mailbox\s+(watch\w*|monitor)|monitor\s+(task|tool)|watcher)\b/i;
+/** A worker younger than this whose status exists but emitted no turns yet is starting, not waiting. */
+export const STARTING_MS = 120_000;
+const startingNow = (w: WorkerStatus, now: number): boolean => {
+  if (w.state !== "running" && w.state !== "queued") return false;
+  if ((w.turns ?? 0) > 0 || w.paused) return false;
+  const t = Date.parse((w.started ?? "").replace(" ", "T"));
+  return Number.isFinite(t) && now - t >= 0 && now - t < STARTING_MS;
+};
 
 const hhmm = (s: string | undefined): string => {
   const d = new Date(s ?? "");
@@ -58,12 +68,13 @@ const hhmm = (s: string | undefined): string => {
 };
 
 /** The block message for a claim the live state does not back, or null (no claim, or the claim holds). */
-export function claimedRunningMessage(text: string, workers: WorkerStatus[], panes: { worker: string }[], tickets: Set<string> = new Set()): string | null {
+export function claimedRunningMessage(text: string, workers: WorkerStatus[], panes: { worker: string }[], tickets: Set<string> = new Set(), now: number = Date.now()): string | null {
   if (!claimsRunning(text)) return null;
   const p = params();
   // queued = waiting for a slot: state "queued", or running with a queue ticket (the "in line" row of pai worker ps)
-  const isQueued = (w: WorkerStatus): boolean => w.state === "queued" || inLineForSlot(w, tickets);
-  const running = workers.filter((w) => w.state === "running" && !isQueued(w));
+  // a worker just spawned (status written, no turns yet) is starting: it counts as running
+  const isQueued = (w: WorkerStatus): boolean => !startingNow(w, now) && (w.state === "queued" || inLineForSlot(w, tickets));
+  const running = workers.filter((w) => (w.state === "running" || startingNow(w, now)) && !isQueued(w));
   const queued = workers.filter(isQueued);
   const named = (text.match(new RegExp(p.worker_id, "g")) ?? []).map((id) => workers.find((w) => w.id === id)).find((w) => w);
   const tail = "Say that exactly, or start what you claimed.";
@@ -72,7 +83,7 @@ export function claimedRunningMessage(text: string, workers: WorkerStatus[], pan
       const rest = running.length ? "" : " and nothing of this session runs";
       return `You wrote that work is running, but ${named.id} is queued (in line, ${named.turns ?? 0} turns)${rest}. ${tail}`;
     }
-    if (named.state === "running") return null;
+    if (named.state === "running" || startingNow(named, now)) return null;
     return `You wrote that work is running, but ${named.id} ${named.state} (ended rc=${named.rc ?? "?"} at ${hhmm(named.updated)}): read its result and act.`;
   }
   if (running.length) return null;
@@ -83,10 +94,22 @@ export function claimedRunningMessage(text: string, workers: WorkerStatus[], pan
   return `You wrote that work is running, but nothing of this session runs (no running worker, no open pane). ${tail}`;
 }
 
+/** Workers of this terminal: by its scope, or spawned from its claude session (spawnerSession mapped to this terminal). */
+export function workersOfSession(logDir: string, term: string, all: WorkerStatus[]): WorkerStatus[] {
+  const uuid = itermUuid(term);
+  const mapped = new Map<string, string | null>();
+  const viaSpawner = (w: WorkerStatus): boolean => {
+    if (!uuid || !w.spawnerSession) return false;
+    if (!mapped.has(w.spawnerSession)) mapped.set(w.spawnerSession, itermForClaudeSession(logDir, w.spawnerSession));
+    return mapped.get(w.spawnerSession) === uuid;
+  };
+  return all.filter((w) => workerInScope(w, term) || viaSpawner(w));
+}
+
 /** This session's worker statuses and open panes; null when they cannot be read (the hook then passes). */
 export function liveStateForSession(logDir: string, term: string): { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string> } | null {
   try {
-    const workers = loadStatuses(logDir).filter((w) => workerInScope(w, term));
+    const workers = workersOfSession(logDir, term, loadStatuses(logDir));
     const panes: { worker: string }[] = [...loadRegistry(logDir, scopeKey(term))];
     const tickets = new Set(queueRows(logDir, {}, undefined, workers).map((q) => q.id));
     // a live `pai pane run` job of this session is running work too

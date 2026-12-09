@@ -10,7 +10,7 @@ import { activeAntipattern, resetAntipatternCache, shippedAntipattern } from "./
 import { loadLoopState, logHookError, loopStateFile, saveLoopState } from "./loop-guard-state.js";
 import { announcesAction, announcedActionDecision } from "../../../workers/run/announced-action.js";
 import { paramsForModel, perModelEntry } from "./antipattern-lifecycle.js";
-import { claimsRunning, stopDecision, livePaneRuns } from "./claimed-running.js";
+import { claimsRunning, stopDecision, livePaneRuns, liveStateForSession, claimedRunningMessage } from "./claimed-running.js";
 import { writePaneRunStatus } from "../../../workers/pane-run.js";
 import { nowStamp } from "../../../workers/status.js";
 import type { WorkerStatus } from "../../../workers/status.js";
@@ -830,5 +830,29 @@ describe("claimed-running: pai pane run jobs of this session", () => {
   });
   it("job of another terminal does not count", () => {
     expect(livePaneRuns(mk(process.pid, "w0t1p0:BBBB-2222"), TERM)).toEqual([]);
+  });
+});
+
+describe("claimed-running: F4 misses", () => {
+  const say = (t: string): string[] => [JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: t }] } })];
+  const CLAIM = "The fix is now running as a worker.";
+  it("(a) running worker found by spawnerSession when its term/session.id do not match", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cr-"));
+    const id = "20261208-085810-66292";
+    writeFileSync(join(dir, `${id}.status`), JSON.stringify({ id, pid: 1, label: "x", state: "running", turns: 4, started: "2026-12-08 09:00:00", updated: "2026-12-08 09:08:00", term: "w0t9p0:ZZZZ-9999", spawnerSession: "91a36aae-0000" }));
+    writeFileSync(join(dir, "claude-session-map.json"), JSON.stringify({ k: { session: "91a36aae-0000", ts: Date.now(), term: "w0t0p0:AAAA-1111" } }));
+    const d = stopDecision(say(`${CLAIM} ${id}`), "w0t0p0:AAAA-1111", dir, false, {}, liveStateForSession);
+    expect(d).toBeNull();
+    expect(stopDecision(say(CLAIM), "w0t0p0:AAAA-1111", dir, false, {}, liveStateForSession)).toBeNull();
+  });
+  it("(b) a worker 6 s old with no turns yet counts as running", () => {
+    const w = { id: "20261209-121054-55223", pid: 1, label: "x", state: "running", turns: 0, started: new Date(Date.now() - 6000).toISOString(), updated: "" } as WorkerStatus;
+    expect(claimedRunningMessage(CLAIM, [w], [], new Set([w.id]))).toBeNull();
+    expect(claimedRunningMessage(`${CLAIM} ${w.id}`, [w], [], new Set([w.id]))).toBeNull();
+  });
+  it("(c) a Monitor task / mailbox watch sentence is no running-work claim", () => {
+    expect(claimsRunning("mailbox watch running again (task bq3k7x9a2).")).toBe(false);
+    expect(claimsRunning("Monitor task is running again.")).toBe(false);
+    expect(claimsRunning("The fix is now running as a worker. Mailbox watch running again.")).toBe(true);
   });
 });
