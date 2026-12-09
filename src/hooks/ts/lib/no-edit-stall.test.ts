@@ -845,6 +845,15 @@ describe("claimed-running: F4 misses", () => {
     expect(d).toBeNull();
     expect(stopDecision(say(CLAIM), "w0t0p0:AAAA-1111", dir, false, {}, liveStateForSession)).toBeNull();
   });
+  it("(a2) running worker found by the hook's claude session id when the hook has no iTerm id", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cr-"));
+    const id = "20261209-212038-22227";
+    writeFileSync(join(dir, `${id}.status`), JSON.stringify({ id, pid: 1, label: "x", state: "running", turns: 12, started: "2026-12-09 21:20:38", updated: "2026-12-09 21:21:28", term: "w2t0p0:C954B660-AB66", spawnerSession: "91a36aae-0000" }));
+    const run = (term: string, cs: string) => stopDecision(say(CLAIM), term, dir, false, {}, liveStateForSession, cs);
+    expect(run("", "")?.reason).toContain("nothing of this session runs");
+    expect(run("", "91a36aae-0000")).toBeNull();
+    expect(run("w0t0p0:AAAA-1111", "91a36aae-0000")).toBeNull();
+  });
   it("(b) a worker 6 s old with no turns yet counts as running", () => {
     const w = { id: "20261209-121054-55223", pid: 1, label: "x", state: "running", turns: 0, started: new Date(Date.now() - 6000).toISOString(), updated: "" } as WorkerStatus;
     expect(claimedRunningMessage(CLAIM, [w], [], new Set([w.id]))).toBeNull();

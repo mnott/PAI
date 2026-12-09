@@ -571,7 +571,7 @@ async function main() {
   // L0 said work is running while nothing of this session runs: block once with the real state.
   try {
     const logDir = workersLogDir(readWorkersSection().workers);
-    const d = stopDecision(lines, process.env.ITERM_SESSION_ID ?? '', logDir, stopHookActive);
+    const d = stopDecision(lines, process.env.ITERM_SESSION_ID ?? '', logDir, stopHookActive, process.env, undefined, sessionIdFromTranscript(transcriptPath));
     if (d) {
       console.log(JSON.stringify(d));
       return;

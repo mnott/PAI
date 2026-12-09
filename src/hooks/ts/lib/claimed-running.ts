@@ -14,11 +14,13 @@ import { loadRegistry } from "../../../workers/pane.js";
 import { loadPaneRunStatuses, type PaneRunStatus } from "../../../workers/pane-run.js";
 
 /** This session's `pai pane run` jobs whose process still runs (their pid is alive and owns the run). */
-export function livePaneRuns(logDir: string, term: string): PaneRunStatus[] {
+export function livePaneRuns(logDir: string, term: string, claudeSession = ""): PaneRunStatus[] {
   const uuid = itermUuid(term);
-  if (!uuid) return [];
+  if (!uuid && !claudeSession) return [];
   return loadPaneRunStatuses(logDir).filter((r) => {
     if (r.state !== "running") return false;
+    if (claudeSession && r.spawnerSession === claudeSession) return true;
+    if (!uuid) return false;
     if (r.term && itermUuid(r.term) === uuid) return true;
     return !!r.spawnerSession && itermForClaudeSession(logDir, r.spawnerSession) === uuid;
   });
@@ -95,11 +97,14 @@ export function claimedRunningMessage(text: string, workers: WorkerStatus[], pan
 }
 
 /** Workers of this terminal: by its scope, or spawned from its claude session (spawnerSession mapped to this terminal). */
-export function workersOfSession(logDir: string, term: string, all: WorkerStatus[]): WorkerStatus[] {
+export function workersOfSession(logDir: string, term: string, all: WorkerStatus[], claudeSession = ""): WorkerStatus[] {
   const uuid = itermUuid(term);
   const mapped = new Map<string, string | null>();
   const viaSpawner = (w: WorkerStatus): boolean => {
-    if (!uuid || !w.spawnerSession) return false;
+    if (!w.spawnerSession) return false;
+    // the hook's own claude session id names the spawner directly: no iTerm id (absent from a hook's env) needed
+    if (claudeSession && w.spawnerSession === claudeSession) return true;
+    if (!uuid) return false;
     if (!mapped.has(w.spawnerSession)) mapped.set(w.spawnerSession, itermForClaudeSession(logDir, w.spawnerSession));
     return mapped.get(w.spawnerSession) === uuid;
   };
@@ -107,13 +112,13 @@ export function workersOfSession(logDir: string, term: string, all: WorkerStatus
 }
 
 /** This session's worker statuses and open panes; null when they cannot be read (the hook then passes). */
-export function liveStateForSession(logDir: string, term: string): { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string> } | null {
+export function liveStateForSession(logDir: string, term: string, claudeSession = ""): { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string> } | null {
   try {
-    const workers = workersOfSession(logDir, term, loadStatuses(logDir));
+    const workers = workersOfSession(logDir, term, loadStatuses(logDir), claudeSession);
     const panes: { worker: string }[] = [...loadRegistry(logDir, scopeKey(term))];
     const tickets = new Set(queueRows(logDir, {}, undefined, workers).map((q) => q.id));
     // a live `pai pane run` job of this session is running work too
-    for (const r of livePaneRuns(logDir, term)) panes.push({ worker: r.id });
+    for (const r of livePaneRuns(logDir, term, claudeSession)) panes.push({ worker: r.id });
     return { workers, panes, tickets };
   } catch {
     return null;
@@ -144,7 +149,8 @@ export function stopDecision(
   logDir: string,
   stopHookActive: boolean,
   env: NodeJS.ProcessEnv = process.env,
-  live: (logDir: string, term: string) => { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string> } | null = liveStateForSession,
+  live: (logDir: string, term: string, claudeSession?: string) => { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string> } | null = liveStateForSession,
+  claudeSession = "",
 ): { decision: "block"; reason: string } | null {
   if (stopHookActive || isWorkerSession(env)) return null;
   try {
@@ -152,7 +158,7 @@ export function stopDecision(
     if (!claimsRunning(text)) return null;
     const ap = activeAntipattern("claimed-running");
     if (dispositionOf(ap, text, env) !== "enforce") return null;
-    const state = live(logDir, term);
+    const state = live(logDir, term, claudeSession);
     if (!state) return null;
     const reason = claimedRunningMessage(text, state.workers, state.panes, state.tickets);
     return reason ? { decision: "block", reason } : null;
