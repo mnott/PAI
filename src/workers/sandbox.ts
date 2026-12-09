@@ -167,6 +167,10 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
       ],
       allowLocalBinding: true,
       ...(allowedDomains?.length ? { allowedDomains } : {}),
+      // open only: the proxy denies every host outside allowedDomains and ignores other sources. Without it Claude Code
+      // 2.1.331 feeds WebFetch(domain:*) from ~/.claude/settings.json into the proxy list (an open worker reached
+      // an unlisted host over ssh, 2026-12-09). Restricted runs are unchanged (no strictAllowlist).
+      ...(open ? { strictAllowlist: true } : {}),
     },
     filesystem: { allowWrite: sandboxAllowWrite({ ...o, extra: cfg.allowWrite }) },
   };

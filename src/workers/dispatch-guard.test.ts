@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { guardLocalDispatch, isPreciseSpec } from "./dispatch-guard.js";
+import { sandboxSettings } from "./sandbox.js";
 import type { WorkersConfig } from "./config.js";
 
 const config = {
@@ -20,8 +21,12 @@ describe("guardLocalDispatch", () => {
     expect(isPreciseSpec("fix src/router/router.ts", "/r", exists)).toBe(false);
     expect(isPreciseSpec("src/nope.ts:12", "/r", exists)).toBe(false);
   });
-  it("vague implement from L0 goes to orchestrate", () => {
+  it("vague implement from L0 is rerouted to the cloud, class stays implement", () => {
     expect(run(vague)?.kind).toBe("reroute");
+    expect(run(vague)?.note).not.toMatch(/orchestrate/);
+    // the reroute keeps class implement, so the sandbox stays on for the run
+    const o = { cwd: "/wt", logDir: "/l", gitDir: null, className: "implement" };
+    expect(sandboxSettings({ enabled: true, allowWrite: [] }, o, {})).toBeDefined();
   });
   it("precise implement stays local", () => {
     expect(run(precise)).toBeNull();

@@ -285,11 +285,12 @@ export async function runWorker(opts: RunOptions): Promise<number> {
     });
     if (guard && !opts.quiet) process.stderr.write(`pai worker: ${guard.note}\n`);
     if (guard?.kind === "reroute") {
-      opts = { ...opts, className: "orchestrate", orchestrate: true };
+      // Only the route moves to the cloud: the class stays as asked. Turning it into "orchestrate" dropped the
+      // sandbox (isOrchestratorClass) and an unsandboxed L1 did the Bash work itself (probes 2026-12-09).
       route = undefined;
       providerFlag = opts.providerFlag;
       providerWhy = opts.providerFlag ? "flag: --provider" : undefined;
-      const rerouted = await routeRun(config, logDir, { ...opts, className: "orchestrate", ...(frozenModelCloud || forceCloud ? { cloud: true } : {}) });
+      const rerouted = await routeRun(config, logDir, { ...opts, className: routeClassOf(opts), cloud: true });
       if (rerouted) {
         route = rerouted.route;
         providerFlag = rerouted.providerFlag ?? undefined;

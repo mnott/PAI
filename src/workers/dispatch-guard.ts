@@ -123,6 +123,6 @@ export function guardLocalDispatch(input: GuardInput): GuardResult {
 
   return {
     kind: "reroute",
-    note: "vague spec for a local L2 (no existing repo path with function/line): started as orchestrate",
+    note: "vague spec for a local L2 (no existing repo path with function/line): routed to the cloud (class unchanged)",
   };
 }
