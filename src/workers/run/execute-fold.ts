@@ -109,7 +109,7 @@ import {
   printResult,
   loopStopResult,
 } from "./finalise.js";
-import { CLOUD, continuedLocally, fallThroughTarget, tryEscalate, rerunOn, ranLocal } from "./escalate.js";
+import { CLOUD, noEscalateRun, continuedLocally, fallThroughTarget, tryEscalate, rerunOn, ranLocal } from "./escalate.js";
 import { isTerminal } from "../status.js";
 import { runWorker } from "./worker-ref.js";
 import { runGates } from "./gate.js";
@@ -929,7 +929,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
         : null;
       if (escalated !== null) return escalated;
       const why = headless && !reviewed ? fallThroughReasonGuarded(a.route, st, rep, label, ranLocal(a, st), localFirst) : null;
-      if (why && a.route && !st.escalated) {
+      if (why && a.route && !st.escalated && !noEscalateRun(a, st)) {
         // the local-only window or the session's escalate-off: the continuation runs on the same local provider again
         const to = ranLocal(a, st) ? fallThroughTarget(a, st) : CLOUD;
         return rerunOn(a, wid, to === CLOUD ? why : continuedLocally(why), st, to);

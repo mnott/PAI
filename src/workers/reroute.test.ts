@@ -1544,3 +1544,18 @@ describe("progress tools, no-edit note, announce wait", () => {
     });
   });
 });
+
+describe("--no-escalate blocks automatic continuations", () => {
+  it("noEscalateRun reads the run's options and its status", async () => {
+    const { noEscalateRun } = await import("./run/escalate.js");
+    expect(noEscalateRun({ opts: { noEscalate: true } } as never)).toBe(true);
+    expect(noEscalateRun({} as never, { noEscalate: true })).toBe(true);
+    expect(noEscalateRun({ opts: {} } as never, {})).toBe(false);
+  });
+  it("tryEscalate starts nothing for a no-escalate run that hit its deadline", async () => {
+    const { tryEscalate } = await import("./run/escalate.js");
+    const a = { logDir: "/nonexistent", config: { tiers: [{}] }, parsed: { headless: true }, opts: { noEscalate: true } };
+    const st = { state: "failed", timedOut: true, noEscalate: true };
+    expect(await tryEscalate(a as never, "w1", st as never, null, undefined, [], "max-minutes")).toBeNull();
+  });
+});
