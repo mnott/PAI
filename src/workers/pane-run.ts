@@ -14,7 +14,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { join } from "node:path";
 import { invalidateParse } from "../config/parse-cache.js";
 import { paiHomePath } from "../config/pai-home.js";
-import { nowStamp, ownsPidCached } from "./status.js";
+import { dirNames, nowStamp, ownsPidCached } from "./status.js";
 import { fmtElapsed } from "./plan-status.js";
 import { paneTitle, writePaneTitle } from "./pane-title.js";
 import { closeOwnPane, realPaneOps, type PaneOps } from "./pane.js";
@@ -131,7 +131,7 @@ export function loadPaneRunStatuses(logDir: string, now = Date.now()): PaneRunSt
   }
   let keepMs: number | undefined; // the policy reads the config: once per rebuild, and only when an entry has ended
   const raw: PaneCacheEntry["raw"] = [];
-  for (const n of readdirSync(logDir).filter((x) => x.endsWith(".panestatus")).sort()) {
+  for (const n of dirNames(logDir, ".panestatus")) {
     const id = n.slice(0, -".panestatus".length);
     const path = paneRunStatusFile(logDir, id);
     try {

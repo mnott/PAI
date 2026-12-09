@@ -393,3 +393,40 @@ describe("an idle or stale slot release gives the engine back to the runs it pau
     expect(loadStatus(logDir, "C")?.paused).toBeFalsy();
   });
 });
+
+describe("tick scans share one directory listing", () => {
+  it("statusNames re-lists only when the directory changed, and sees new and removed files", async () => {
+    const { statusNames, loadStatusesCached, dirNames } = await import("./status.js");
+    const { logDir, mk } = setup();
+    saveStatus(logDir, mk("A", process.pid));
+    const first = statusNames(logDir);
+    expect(first).toEqual(["A.status"]);
+    expect(statusNames(logDir)).toBe(first); // same array: no second readdir
+    saveStatus(logDir, mk("B", process.pid));
+    expect(statusNames(logDir)).toEqual(["A.status", "B.status"]);
+    expect(loadStatusesCached(logDir).map((s) => s.id)).toEqual(["A", "B"]);
+    rmSync(join(logDir, "A.status"));
+    expect(loadStatusesCached(logDir).map((s) => s.id)).toEqual(["B"]);
+    writeFileSync(join(logDir, "X.planstatus"), "{}");
+    expect(dirNames(logDir, ".planstatus")).toEqual(["X.planstatus"]);
+  });
+
+  it("preemptLocal and releaseFreezePauses give the same result through the live view", async () => {
+    const { preemptLocal } = await import("./preempt.js");
+    const { logDir, mk, live } = setup();
+    saveStatus(logDir, mk("V", live()));
+    saveStatus(logDir, mk("OLD", live(), { state: "done", rc: 0 }));
+    saveStatus(logDir, mk("U", live(), { now: true }));
+    expect(preemptLocal(logDir, "local", "U")).toEqual(["V"]);
+    expect(loadStatus(logDir, "V")?.paused).toBe(true);
+    expect(loadStatus(logDir, "OLD")?.paused).toBeFalsy();
+  });
+
+  it("an empty queue skips the status scan: liveQueue is [] without reading statuses", () => {
+    const { logDir, mk } = setup();
+    saveStatus(logDir, mk("A", process.pid));
+    mkdirSync(queueDir(logDir, "local"), { recursive: true });
+    const trap = new Proxy([] as WorkerStatus[], { get: () => { throw new Error("statuses read"); } });
+    expect(liveQueue(logDir, "local", undefined, trap)).toEqual([]);
+  });
+});

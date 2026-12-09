@@ -3,7 +3,7 @@
  * spawns made iTerm slow enough that osascript timed out) and retries a timed-out open with backoff.
  */
 
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pidAlive } from "./status.js";
 import { setOsascriptTimeout } from "./pane.js";
@@ -136,5 +136,14 @@ export function paneOpenWaiting(logDir: string, id: string, now = Date.now(), al
     return Number.isInteger(m.pid) && now - m.at < WAITING_MAX_MS && alive(m.pid);
   } catch {
     return false;
+  }
+}
+
+/** The ids with a waiting marker file right now, from one listing of the (small) marker dir: a per-run paneOpenWaiting read is only worth making for these. */
+export function paneOpenWaitingIds(logDir: string): ReadonlySet<string> {
+  try {
+    return new Set(readdirSync(join(logDir, "pane-open-waiting")).filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -".json".length)));
+  } catch {
+    return new Set();
   }
 }

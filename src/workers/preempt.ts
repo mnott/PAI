@@ -176,7 +176,7 @@ function otherUrgent(statuses: WorkerStatus[], provider: string, except: string,
 /** Pause every other running, not yet paused worker on `provider` for the now run `by`; returns the ids paused. */
 export function preemptLocal(logDir: string, provider: string, by: string, now = Date.now()): string[] {
   const paused: string[] = [];
-  for (const s of loadStatuses(logDir)) {
+  for (const s of loadLiveStatusesCached(logDir, now)) {
     // urgent workers never pause each other: they share the engine's slots among themselves
     if (s.id === by || s.now || s.provider !== provider || s.state !== "running" || s.paused) continue;
     try {
@@ -197,7 +197,7 @@ export function preemptLocal(logDir: string, provider: string, by: string, now =
  */
 export function resumePreempted(logDir: string, by: string, now = Date.now(), roomFn: RoomFn = roomOn): string[] {
   const released: string[] = [];
-  const all = loadStatuses(logDir);
+  const all = loadLiveStatusesCached(logDir, now); // terminal entries match nothing here: not running/queued, not live as a preemptor
   const room = new Map<string, number>();
   for (const s of all) {
     if (s.pausedBy !== by || (s.state !== "running" && s.state !== "queued") || !loadStatus(logDir, s.id)?.paused) continue;
@@ -427,7 +427,7 @@ export function releaseOrphanPause(logDir: string, worker: string, frozen: boole
 /** Thaw: lift exactly the pauses the freeze caused (pausedBy = freeze). Returns the ids lifted. */
 export function releaseFreezePauses(logDir: string, now = Date.now()): string[] {
   const out: string[] = [];
-  for (const s of loadStatuses(logDir)) {
+  for (const s of loadLiveStatusesCached(logDir, now)) {
     if (!s.paused || s.pausedBy !== FREEZE_CAUSE) continue;
     try {
       if (setWorkerPaused(logDir, s.id, false, "thaw", undefined, now)) out.push(s.id);
