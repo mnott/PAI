@@ -207,6 +207,9 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
   // --sandbox: force the Seatbelt write sandbox for this run despite workers.sandbox.enabled=false, so L0 can
   // test sandboxed workers without flipping the global switch (read by sandboxSettings).
   if (a.sandboxFlag) env.PAI_WORKER_SANDBOX = "1";
+  if (a.sandboxNetwork) env.PAI_WORKER_SANDBOX_NETWORK = a.sandboxNetwork;
+  const sandboxSession = await detectSessionName();
+  if (sandboxSession) env.PAI_WORKER_SANDBOX_SESSION = sandboxSession;
   // the run's declared deliverable: --deliverable, else the class gate. The inherited PAI_WORKER_DELIVERABLE is NOT read: an L1 planner
   // started with findings must not turn its implement children into findings jobs (no-edit stall never fired).
   // read by the no-edit-stall guard and the progress clock: only a "change" job can be asked to edit; a

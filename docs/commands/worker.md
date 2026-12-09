@@ -85,6 +85,7 @@ Give a worker an MCP tool by naming mcp__server__tool in --allowedTools; the ser
 | `--deliverable change|findings` | string | — | What this job hands back (PAI_WORKER_DELIVERABLE): change = a repo commit (default for code classes), findings = a report or answer (scratch files are fine, no commit expected, no-edit-stall off). Without it the class decides |
 | `--code-graph on|off` | string | — | Force the code-graph brief lines in this run's system prompt on or off, overriding PAI_BRIEF_CODE_GRAPH and the default (on for every provider since the 2026-11-24 A/B). Carried across resume/relaunch; recorded on the status |
 | `--sandbox` | flag | — | Force the OS write sandbox (Seatbelt) for THIS run even when workers.sandbox.enabled is off — test a sandboxed worker without flipping the global switch. PAI_WORKER_NO_SANDBOX=1 still opts out; orchestrate/plan classes are never sandboxed |
+| `--sandbox-network open|restricted` | string | — | Let this run's sandboxed Bash reach remote hosts (ssh, dns tools run outside the sandbox) or force restricted; default comes from workers.sandbox / the session's entry |
 | `--prune-file PATH` | string | — | Internal (`pai tests prune --apply` only): one tracked file this worker's delete guard (PAI_WORKER_PRUNE_FILES) allows it to remove; every other tracked-file deletion stays blocked |
 | `--print-cmd` | flag | — | Print the claude command as JSON and exit without starting anything |
 | `--report FORMAT` | string | — | Final report format: json or ag2 (default ag2) |

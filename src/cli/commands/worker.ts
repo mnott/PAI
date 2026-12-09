@@ -149,6 +149,12 @@ function codeGraphOf(v: unknown): "on" | "off" {
   return v;
 }
 
+/** Validate a --sandbox-network value (open|restricted). */
+function sandboxNetworkOf(v: unknown): "open" | "restricted" {
+  if (v !== "open" && v !== "restricted") throw new Error(`--sandbox-network: must be "open" or "restricted" (got ${String(v)})`);
+  return v;
+}
+
 export type RunPlan =
   | { kind: "chain"; chain: Parameters<typeof runChain>[0] }
   | { kind: "run"; run: RunOptions };
@@ -258,6 +264,7 @@ export function buildRunPlan(ctx: RunContext): RunPlan {
       deliverableExplicit: o.deliverable === undefined ? undefined : true,
       codeGraph: o["code-graph"] === undefined ? undefined : codeGraphOf(o["code-graph"]),
       sandboxFlag: o.sandbox === true ? true : undefined,
+      sandboxNetwork: o["sandbox-network"] === undefined ? undefined : sandboxNetworkOf(o["sandbox-network"]),
       // internal: repeatable --prune-file is passed only by `pai tests prune --apply` (src/testgov/prune.ts)
       pruneFiles: ctx.multi?.["prune-file"],
       printCmd: o["print-cmd"] === true || ctx.dryRun ? true : undefined,
@@ -433,6 +440,7 @@ const runCommand: CommandDef = {
     { name: "deliverable", type: "string", value: "change|findings", summary: "What this job hands back (PAI_WORKER_DELIVERABLE): change = a repo commit (default for code classes), findings = a report or answer (scratch files are fine, no commit expected, no-edit-stall off). Without it the class decides" },
     { name: "code-graph", type: "string", value: "on|off", summary: "Force the code-graph brief lines in this run's system prompt on or off, overriding PAI_BRIEF_CODE_GRAPH and the default (on for every provider since the 2026-11-24 A/B). Carried across resume/relaunch; recorded on the status" },
     { name: "sandbox", type: "boolean", summary: "Force the OS write sandbox (Seatbelt) for THIS run even when workers.sandbox.enabled is off — test a sandboxed worker without flipping the global switch. PAI_WORKER_NO_SANDBOX=1 still opts out; orchestrate/plan classes are never sandboxed" },
+    { name: "sandbox-network", type: "string", value: "open|restricted", summary: "Let this run's sandboxed Bash reach remote hosts (ssh, dns tools run outside the sandbox) or force restricted; default comes from workers.sandbox / the session's entry" },
     { name: "prune-file", type: "string", value: "PATH", repeatable: true, hidden: true, summary: "Internal (`pai tests prune --apply` only): one tracked file this worker's delete guard (PAI_WORKER_PRUNE_FILES) allows it to remove; every other tracked-file deletion stays blocked" },
     { name: "print-cmd", type: "boolean", summary: "Print the claude command as JSON and exit without starting anything" },
     { name: "report", type: "string", value: "FORMAT", summary: "Final report format: json or ag2 (default ag2)" },
@@ -612,6 +620,7 @@ const resumeCommand: CommandDef = {
         // the sandbox decision follows the job too: a resumed run of a --sandbox
         // worker stays sandboxed (its continuation must not escape the write jail)
         ...(old.sandbox ? { sandboxFlag: true } : {}),
+        ...(old.sandboxNetwork ? { sandboxNetwork: old.sandboxNetwork } : {}),
         ...(plan.cwd ? { cwd: plan.cwd } : {}),
         onWorkerStart: (wid) => {
           newId = wid;

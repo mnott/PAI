@@ -583,6 +583,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
         deliverable: opts.deliverable,
         deliverableExplicit: opts.deliverableExplicit,
         sandboxFlag: opts.sandboxFlag,
+        sandboxNetwork: opts.sandboxNetwork,
         pruneFiles: opts.pruneFiles,
         opts,
         ...(cloudApproved ? { cloudApproved: true } : {}),
