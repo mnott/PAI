@@ -18,6 +18,7 @@
     "!dist/.prune-manifest.json",
     "templates",
     "scripts/sandbox-shims",
+    "scripts/exit-wrap",
     "bench",
     "antipatterns",
     "plugins",

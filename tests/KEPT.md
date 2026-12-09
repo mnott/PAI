@@ -135,3 +135,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/world-inject.test.ts | c | world block injection ordering, class and opt-out |
 | src/workers/world-grow.test.ts | c | grow after merge is best effort and never throws |
 | src/world/world.test.ts | c | world model file format and prompt block contract that workers' prompts and pai world depend on |
+| src/hooks/ts/lib/grep-exit-wrap.test.ts | a | grep exit-1 rewrite detector and helper, real bash runs |

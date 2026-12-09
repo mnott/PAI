@@ -1,0 +1,25 @@
+#!/bin/sh
+# pai-exit-wrap <A|B> [-- cmd...]: run cmd (default: bash -c "$PAI_EXIT_WRAP_CMD"), stream stdout, pass every exit code through unchanged
+# except exit 1 that only means "grep found nothing":
+#   A: last non-empty stdout line is exactly 0 (grep -c counted 0)
+#   B: stdout is empty (trailing grep/rg matched nothing)
+# Those become exit 0 with a one-line stderr note.
+RULE="$1"; shift
+[ "$1" = "--" ] && shift
+[ $# -eq 0 ] && set -- bash -c "$PAI_EXIT_WRAP_CMD"
+T="${TMPDIR:-/tmp}"
+OUT=$(mktemp "${T%/}/pai-exit-wrap.XXXXXX") || exec "$@"
+ST="$OUT.st"
+trap 'rm -f "$OUT" "$ST"' EXIT
+{ "$@"; echo $? > "$ST"; } | tee "$OUT"
+RC=$(cat "$ST" 2>/dev/null); RC=${RC:-1}
+if [ "$RC" = 1 ]; then
+  case "$RULE" in
+    A)
+      LAST=$(grep -v '^[[:space:]]*$' "$OUT" | tail -n 1 | tr -d '[:space:]')
+      if [ "$LAST" = 0 ]; then echo "[pai] exit 1 was grep -c counting 0 matches; reported as 0" >&2; exit 0; fi ;;
+    B)
+      if [ ! -s "$OUT" ]; then echo "[pai] exit 1 was grep finding no match; reported as 0" >&2; exit 0; fi ;;
+  esac
+fi
+exit "$RC"

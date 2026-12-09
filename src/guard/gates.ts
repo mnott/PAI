@@ -21,6 +21,7 @@ import { headlessReason } from "../hooks/ts/lib/headless-gate.js";
 import { backgroundReason, backgroundRewrite } from "../hooks/ts/lib/background-gate.js";
 import { decideSleepPollGate } from "../hooks/ts/lib/sleep-poll-gate.js";
 import { decideSamplerGate } from "../hooks/ts/lib/sampler-gate.js";
+import { wrapGrepExit } from "../hooks/ts/lib/grep-exit-wrap.js";
 import { raiseWaitTimeout } from "../hooks/ts/lib/wait-timeout.js";
 import { decideWorkerGuard, type WorkerGuardContext } from "../hooks/ts/lib/worker-guard.js";
 import { decideEditGate, decideOrchestratorBash, decideOrchestratorEdit, decidePlannerLockBash, decidePlannerLockEdit } from "../hooks/ts/lib/edit-gate.js";
@@ -180,10 +181,14 @@ export function decidePreGates(c: Call, g: GateSet): Decision | null {
     const sg = decideSamplerGate({ tool_name: c.tool, tool_input: ti });
     if (sg.decision === "deny") return deny(sg.reason, "sampler-gate");
     if (buildRewrite) return { action: "allow", updatedInput: { ...ti, command: buildRewrite.command }, message: [buildRewrite.note, memoNote].filter(Boolean).join("; ") };
-    if (c.env.PAI_WORKER !== "1") {
-      const raised = raiseWaitTimeout(ti);
-      if (raised) return { action: "allow", updatedInput: raised, message: memoNote };
+    let out: Record<string, unknown> | null = null;
+    if (c.env.PAI_WORKER !== "1") out = raiseWaitTimeout(ti);
+    if (isBash && !ti?.run_in_background) {
+      const base = (out?.command ?? ti?.command) as unknown;
+      const wrapped = typeof base === "string" ? wrapGrepExit(base) : null;
+      if (wrapped) out = { ...ti, ...out, command: wrapped };
     }
+    if (out) return { action: "allow", updatedInput: out, message: memoNote };
   }
   return memoNote ? { action: "note", patternId: "memory-bash-gate", message: memoNote } : null;
 }
