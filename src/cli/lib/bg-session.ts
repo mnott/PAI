@@ -6,6 +6,7 @@
  * instead. `claude agents --json` is Claude's own listing of live sessions.
  */
 import { spawnSync } from "node:child_process";
+import { resolveClaudeBin } from "../../workers/claude-bin.js";
 
 export interface BgSession {
   /** Short id `claude attach` takes (e.g. b206a7a3). */
@@ -38,7 +39,7 @@ export function findBackgroundHost(sessions: BgSession[], uuid: string): BgSessi
 }
 
 export function listBackgroundSessions(): BgSession[] {
-  const r = spawnSync("claude", ["agents", "--json"], { encoding: "utf8", timeout: 8000 });
+  const r = spawnSync(resolveClaudeBin(), ["agents", "--json"], { encoding: "utf8", timeout: 8000 });
   if (r.error || r.status !== 0) return [];
   return parseAgentsJson(r.stdout ?? "");
 }

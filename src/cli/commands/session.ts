@@ -4,6 +4,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { resolveClaudeBin } from "../../workers/claude-bin.js";
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -887,7 +888,7 @@ export async function planLocalSession(o: {
     ? undefined
     : await (o.resume ?? (() => resolveLocalResume({ cwd, resumeUuid: o.resumeUuid })))();
   const argv = [
-    "claude",
+    resolveClaudeBin(env),
     "--model",
     model,
     ...args,
@@ -1023,7 +1024,7 @@ export async function runLocalSession(o: {
     out(localSessionPrintText(plan));
     return 0;
   }
-  const r = spawnSync("claude", plan.argv.slice(1), { stdio: "inherit", env: plan.env, cwd });
+  const r = spawnSync(resolveClaudeBin(plan.env), plan.argv.slice(1), { stdio: "inherit", env: plan.env, cwd });
   if (r.error) throw new CliError(`could not start claude: ${r.error.message}`, "pai local --print-cmd   (shows the command)");
   return r.status ?? 0;
 }

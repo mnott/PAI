@@ -8,6 +8,7 @@
  * second `pai`.
  */
 
+import { resolveClaudeBin } from "../../workers/claude-bin.js";
 import { spawnSync } from "node:child_process";
 import { buildLaunchPlan, maskLaunchEnv, type LaunchPlan } from "../../workers/launch.js";
 import type { WorkersConfig } from "../../workers/config.js";
@@ -21,7 +22,7 @@ import { sessionLaunchExtras } from "./launch.js";
 import { effectiveSessionConfigForDir } from "../impl/project/session-config.js";
 
 export interface Harness {
-  cmd: "claude";
+  cmd: string;
   argv: string[];
   env: NodeJS.ProcessEnv;
   cwd: string;
@@ -53,7 +54,7 @@ export async function buildHarness(
   const extras = sessionLaunchExtras(await effectiveSessionConfigForDir(opts.cwd), plan.argv, !plan.argv.includes("--model"));
   Object.assign(plan.env, extras.env);
   return {
-    cmd: "claude",
+    cmd: resolveClaudeBin(plan.env),
     argv: [...plan.argv, ...extras.args],
     env: plan.env,
     cwd: opts.cwd,
@@ -71,7 +72,7 @@ export function execLine(h: Harness): string {
   const token = h.env.ANTHROPIC_AUTH_TOKEN;
   const masked = token ? maskLaunchEnv({ ANTHROPIC_AUTH_TOKEN: token }).ANTHROPIC_AUTH_TOKEN : undefined;
   const hide = (a: string) => (token && masked ? a.split(token).join(masked) : a);
-  return `cd ${quote(h.cwd)} && ${h.cmd} ${h.argv.map((a) => quote(hide(a))).join(" ")}`;
+  return `cd ${quote(h.cwd)} && ${quote(h.cmd)} ${h.argv.map((a) => quote(hide(a))).join(" ")}`;
 }
 
 export function dryRunText(h: Harness): string {

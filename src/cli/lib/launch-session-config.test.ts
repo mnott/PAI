@@ -94,6 +94,28 @@ describe("launch applies the project session config", () => {
     expect(plain.env.IS_SANDBOX).toBeUndefined();
   });
 
+  it("launch builder resolves claude to the native binary, quoted in the exec line", async () => {
+    const { resetClaudeBinCache } = await import("../../workers/claude-bin.js");
+    const a = join(dir, "script bin"); const b = join(dir, "native bin");
+    mkdirSync(a, { recursive: true }); mkdirSync(b, { recursive: true });
+    writeFileSync(join(a, "claude"), "#!/usr/bin/env node\n", { mode: 0o755 });
+    writeFileSync(join(b, "claude"), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]), { mode: 0o755 });
+    const oldPath = process.env.PATH; const oldBin = process.env.PAI_CLAUDE_BIN;
+    delete process.env.PAI_CLAUDE_BIN;
+    process.env.PATH = `${a}:${b}:${oldPath}`;
+    resetClaudeBinCache();
+    try {
+      const workers = { providers: {}, nativeModels: {}, logDir: join(dir, "logs") } as never;
+      const h = await buildHarness(workers, { provider: "anthropic", cwd: await project("nb"), name: "nb" });
+      expect(h.cmd).toBe(join(b, "claude"));
+      expect(dryRunText(h)).toContain(`&& ${JSON.stringify(join(b, "claude"))} `);
+    } finally {
+      process.env.PATH = oldPath;
+      if (oldBin !== undefined) process.env.PAI_CLAUDE_BIN = oldBin;
+      resetClaudeBinCache();
+    }
+  });
+
   it("splits flags shell-safely and does not repeat a flag already present", () => {
     expect(splitFlags(`--allowedTools "Edit Read" --x='a b'`)).toEqual(["--allowedTools", "Edit Read", "--x=a b"]);
     const x = sessionLaunchExtras({ flags: "--name other --verbose", model: "opus" }, ["--name", "n"], true);
@@ -165,7 +187,7 @@ describe("pai session --local plan", () => {
       expect(text).toContain("ANTHROPIC_API_KEY=(not set)");
       expect(text).toContain("mcpServers=aibroker, pai, todoist");
       expect(text).toContain("mcp deferred (tool search): todoist");
-      expect(text).toMatch(/^claude --model gyro-m/m);
+      expect(text).toMatch(/^\S*claude --model gyro-m/m);
       // the user setting source is loaded: /Name resolves against ~/.claude skills,
       // commands and agents; what stays out is neutralised elsewhere — hooks come
       // from --settings alone (the guard filter), MCP from --strict-mcp-config

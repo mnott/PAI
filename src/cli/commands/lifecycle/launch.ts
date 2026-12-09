@@ -13,6 +13,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { resolveClaudeBin } from "../../../workers/claude-bin.js";
 import { createInterface } from "node:readline";
 import {
   readWorkersSection,
@@ -189,7 +190,7 @@ export async function runLaunch(args: string[], opts: LaunchCliOpts): Promise<vo
   });
 
   console.log(dim(`  starting claude on ${ok(plan.providerName)} (${plan.model}) …`));
-  const result = spawnSync("claude", plan.argv, {
+  const result = spawnSync(resolveClaudeBin(plan.env), plan.argv, {
     stdio: "inherit",
     env: plan.env,
     cwd: process.cwd(),

@@ -19,6 +19,7 @@ import { CliError, OPT, type CommandDef } from "../define.js";
 import { colorEnabled, makeStyle, renderTable, suggest, type Style } from "../help.js";
 import { backgroundHostFor } from "../lib/bg-session.js";
 import { spawnSync } from "node:child_process";
+import { resolveClaudeBin } from "../../workers/claude-bin.js";
 import { buildHarness, dryRunText, execHarness, type Harness } from "../lib/harness.js";
 import { providerHealth, readBudget, type Health } from "../lib/health.js";
 import { probeResume } from "../lib/launch.js";
@@ -248,7 +249,7 @@ export async function startSession(a: StartArgs): Promise<number> {
         out(`claude attach ${host.id}`);
         return 0;
       }
-      const r = spawnSync("claude", ["attach", host.id], { cwd, stdio: "inherit" });
+      const r = spawnSync(resolveClaudeBin(), ["attach", host.id], { cwd, stdio: "inherit" });
       if (r.error) throw new CliError(`claude attach failed: ${r.error.message}`, `claude attach ${host.id}`);
       return r.status ?? 0;
     }
