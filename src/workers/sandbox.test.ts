@@ -114,6 +114,9 @@ describe("worker sandbox", () => {
     const domains = sandboxSettings({ enabled: true, allowWrite: [], network: "open", allowedDomains: ["mdf-system.ch"] }, o, {}) as Record<string, any>;
     expect(domains.network.allowedDomains).toEqual(["mdf-system.ch"]);
     expect(domains.network.allowedDomains).not.toContain("*");
+    expect(domains.network.strictAllowlist).toBe(true);
+    const restricted = sandboxSettings({ enabled: true, allowWrite: [], network: "restricted", allowedDomains: ["mdf-system.ch"] }, o, {}) as Record<string, any>;
+    expect(restricted.network.strictAllowlist).toBeUndefined();
   });
 
   it("sessions: a named session opens its own network; another session stays restricted; env PAI_WORKER_SANDBOX_NETWORK overrides", () => {
