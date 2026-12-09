@@ -19,7 +19,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { capContent } from "./rules/cap.js";
 
 export const PRIVATE_CLONE_MARKER = "pai-private-clone";
@@ -202,12 +202,28 @@ function tokenize(segment: string): string[] {
   return (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((t) => t.replace(/^(["'])(.*)\1$/, "$2"));
 }
 
+/** Nearest ancestor of `dir` (inclusive) holding a `.git`, as `git rev-parse --show-toplevel` finds it. */
+function gitToplevel(dir: string): string | null {
+  let d = dir;
+  for (;;) {
+    if (existsSync(join(d, ".git"))) return d;
+    const up = dirname(d);
+    if (up === d) return null;
+    d = up;
+  }
+}
+
 /** A path against `base`; `~` and `$` expansions cannot be resolved here and count as unresolved. */
 function resolveDir(base: string, p: string, vars: Record<string, string> = {}): string {
   const sub = (s: string) => s.replace(/\$\{(\w+)\}|\$(\w+)/g, (m, a: string | undefined, b: string | undefined) => {
     const name = a ?? b ?? "";
     return vars[name] ?? (name === "TMPDIR" ? process.env.TMPDIR : undefined) ?? (name === "HOME" ? homedir() : undefined) ?? m;
   });
+  const top = /\$\(\s*git rev-parse --show-toplevel\s*\)|`\s*git rev-parse --show-toplevel\s*`/;
+  if (top.test(p) && base !== UNKNOWN_DIR) {
+    const t = gitToplevel(base);
+    if (t) p = p.replace(new RegExp(top.source, "g"), () => t);
+  }
   const home = /^~(?=\/|$)/.test(p) ? homedir() + p.slice(1) : p;
   const expanded = sub(sub(home));
   return /^~|\$|`/.test(expanded) ? UNKNOWN_DIR : resolve(base, expanded);
