@@ -37,6 +37,8 @@ export interface RunOptions {
   priority?: "front";
   /** --no-escalate: the stall rule never moves this run to the cloud (continuations keep it). */
   noEscalate?: boolean;
+  /** --no-world: do not inject the per-repo world model into this run's prompt. */
+  noWorld?: boolean;
   /** --model fast without a provider: the routed provider's fast model. */
   modelFast?: boolean;
   /** --model default without a provider: the routed provider's default model, not its worker_model. */
