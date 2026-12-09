@@ -270,3 +270,21 @@ describe("merge keeps a worker's ignored outputs", () => {
     }
   });
 });
+
+describe("gitPaths: special file names", () => {
+  it("returns real names (quote, space, backslash, non-ASCII) and git add of them succeeds", async () => {
+    const { gitPaths, uncommittedPaths } = await import("./worktree.js");
+    const { repo } = setup("gp-special");
+    const names = ['a "int" b.md', "back\\slash.md", "sp ace.md", "ä-uml.md"];
+    for (const n of names) writeFileSync(join(repo, n), "x\n");
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-qm", "special"]);
+    const changed = gitPaths(repo, ["diff", "--name-only", "HEAD~1", "HEAD"]);
+    expect(changed.sort()).toEqual([...names].sort());
+    for (const n of names) writeFileSync(join(repo, n), "y\n");
+    writeFileSync(join(repo, 'new "q".md'), "z\n");
+    expect(uncommittedPaths(repo)).toContain('new "q".md');
+    git(repo, ["add", "-A", "--", ...changed]);
+    expect(git(repo, ["diff", "--cached", "--name-only", "-z"]).split("\0").filter(Boolean).sort()).toEqual([...names].sort());
+  });
+});

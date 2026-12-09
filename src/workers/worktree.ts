@@ -177,6 +177,15 @@ export function git(cwd: string, args: string[], timeoutMs?: number): string {
   return runGit(cwd, args, undefined, timeoutMs);
 }
 
+/**
+ * Paths printed by a git listing command (`diff --name-only`, `ls-files`, ...):
+ * run with `-z` so names come back NUL-separated and unquoted (plain output
+ * C-quotes a name holding `"`, `\\` or non-ASCII, which then fails as a pathspec).
+ */
+export function gitPaths(cwd: string, args: string[], timeoutMs?: number): string[] {
+  return git(cwd, [args[0], "-z", ...args.slice(1)], timeoutMs).split("\0").filter(Boolean);
+}
+
 /** Is `cwd` inside a git repository (a .git dir — worktrees: a .git file)? */
 export function isGitRepo(cwd: string): boolean {
   try {
@@ -1074,10 +1083,8 @@ function removeWorktree(cwd: string, dir: string, force: boolean): void {
  * " M path" and the shared git() helper trims that leading space away.
  */
 export function uncommittedPaths(wtDir: string, timeoutMs?: number): string[] {
-  const tracked = git(wtDir, ["diff", "--name-only", "HEAD"], timeoutMs).split("\n").filter(Boolean);
-  const untracked = git(wtDir, ["ls-files", "--others", "--exclude-standard"], timeoutMs)
-    .split("\n")
-    .filter(Boolean);
+  const tracked = gitPaths(wtDir, ["diff", "--name-only", "HEAD"], timeoutMs);
+  const untracked = gitPaths(wtDir, ["ls-files", "--others", "--exclude-standard"], timeoutMs);
   // the harness's own marker (.pai-keep) is never work: a deleted/added marker is not "dirty"
   return [...tracked, ...untracked].filter((p) => p !== KEEP_FILE);
 }
@@ -1148,7 +1155,7 @@ export function salvageUncommitted(wtDir: string, label: string, timeoutMs?: num
     // staged itself (git rm) are already in the index and ride along.
     const excludes = paths.filter((p) => !toStage.includes(p)).map((p) => `:(exclude,literal)${p}`);
     git(wtDir, ["add", "--ignore-removal", "--", ".", ...excludes], timeoutMs);
-    const deleted = git(wtDir, ["diff", "--cached", "--diff-filter=D", "--name-only"], timeoutMs).split("\n").filter(Boolean);
+    const deleted = gitPaths(wtDir, ["diff", "--cached", "--diff-filter=D", "--name-only"], timeoutMs);
     if (deleted.length > MAX_SALVAGE_DELETES) {
       git(wtDir, ["reset", "-q"], timeoutMs);
       throw new Error(`salvage would delete ${deleted.length} tracked files (${deleted.slice(0, 5).join(", ")}, ...), refused`);
@@ -1194,9 +1201,7 @@ const BUILD_OUTPUT_SEGMENTS = [".build", "node_modules", "DerivedData", "__pycac
  * Names the offending paths and the fix.
  */
 export function assertNoBuildOutput(cwd: string, from: string, to: string): string | null {
-  const added = git(cwd, ["diff", "--name-only", "--diff-filter=A", from, to])
-    .split("\n")
-    .filter(Boolean);
+  const added = gitPaths(cwd, ["diff", "--name-only", "--diff-filter=A", from, to]);
   if (!added.length) return null;
   const hits: string[] = [];
   for (const path of added) {
@@ -1243,7 +1248,7 @@ function dirtyPaths(cwd: string): string[] {
     stdio: ["ignore", "pipe", "pipe"],
   });
   const fields = raw.split("\0");
-  const strip = (p: string) => (p.startsWith('"') && p.endsWith('"') ? p.slice(1, -1) : p);
+  const strip = (p: string) => p; // -z output is never quoted
   const out: string[] = [];
   for (let i = 0; i < fields.length; i++) {
     const f = fields[i];
@@ -1385,7 +1390,7 @@ function mergeSnapshotWorker(
           : `Commit it yourself, or drop everything with: pai worker discard ${id}`)
     );
   }
-  const changedPaths = git(st.cwd, ["diff", "--name-only", snapshot, branch]).split("\n").filter(Boolean);
+  const changedPaths = gitPaths(st.cwd, ["diff", "--name-only", snapshot, branch]);
   assertNoNodeModules(st.cwd, snapshot, branch, id);
   if (targetTree) {
     // the caller is a worker: `git merge` moves committed history fine across a
@@ -2076,7 +2081,7 @@ function branchContentLanded(cwd: string, branch: string, base: string | undefin
     // a branch still at its base holds no worker commits (e.g. a reverted merge's tip): nothing proves it landed
     if (!base || git(cwd, ["rev-parse", branch]) === git(cwd, ["rev-parse", base])) return false;
     const from = base;
-    const files = git(cwd, ["diff", "--name-only", from, branch]).split("\n").filter(Boolean);
+    const files = gitPaths(cwd, ["diff", "--name-only", from, branch]);
     if (files.length === 0) return true;
     git(cwd, ["diff", "--quiet", branch, "HEAD", "--", ...files]);
     return true;
@@ -2168,9 +2173,7 @@ async function mergeWorkerInner(
     );
   }
   const mergeBase = git(st.cwd, ["merge-base", "HEAD", st.branch!]);
-  const incomingPaths = git(st.cwd, ["diff", "--name-only", mergeBase, st.branch!])
-    .split("\n")
-    .filter(Boolean);
+  const incomingPaths = gitPaths(st.cwd, ["diff", "--name-only", mergeBase, st.branch!]);
   assertNoNodeModules(st.cwd, mergeBase, st.branch!, id);
   assertNoDirtyOverlap(st.cwd, incomingPaths, id, st.branch!);
   if (opts.noCommit) return applyNoCommit(st.cwd, id, st.branch!, st.worktreeDir!, mergeBase, incomingPaths);
