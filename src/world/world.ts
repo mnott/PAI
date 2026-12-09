@@ -16,10 +16,32 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export const WORLD_FILES = ["map.md", "conventions.md", "recipes.md", "traps.md"] as const;
 export const CAP_LINES = 150;
+
+/**
+ * Read-side repo for the world model: the run dir when it has .pai/world, else the
+ * main checkout of the same repo (worktrees do not carry the gitignored world dir).
+ */
+export function resolveWorldRepo(repo: string): string {
+  if (existsSync(join(repo, ".pai", "world"))) return repo;
+  try {
+    const common = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (common) {
+      const main = dirname(common);
+      if (main !== repo && existsSync(join(main, ".pai", "world"))) return main;
+    }
+  } catch {
+    /* not a git repo */
+  }
+  return repo;
+}
 
 export const worldDir = (repo: string): string => join(repo, ".pai", "world");
 
@@ -460,6 +482,7 @@ export function trapsFromLedger(lines: string[], sinceIso?: string): string[] {
 }
 
 export function worldPromptBlock(repo: string, maxChars = 8000): string | null {
+  repo = resolveWorldRepo(repo);
   const dir = worldDir(repo);
   if (!existsSync(dir)) return null;
   const files = ["conventions.md", "recipes.md", "traps.md", "map.md"];
@@ -514,6 +537,7 @@ export function withWorld(prompt: string, repo: string, opts?: { noWorld?: boole
 }
 
 export function worldStats(repo: string): { file: string; lines: number; bytes: number; mtime: string | null }[] {
+  repo = resolveWorldRepo(repo);
   const dir = worldDir(repo);
   const out: { file: string; lines: number; bytes: number; mtime: string | null }[] = [];
   for (const name of WORLD_FILES) {
@@ -535,6 +559,7 @@ export function worldStats(repo: string): { file: string; lines: number; bytes: 
 }
 
 export function showWorld(repo: string): string {
+  repo = resolveWorldRepo(repo);
   const dir = worldDir(repo);
   if (!existsSync(dir)) return "no world model: run pai world init";
   const parts: string[] = [];
