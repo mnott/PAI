@@ -4,6 +4,7 @@
  * existing import path keeps working.
  */
 
+import { resolveClaudeBin } from "../claude-bin.js";
 import { spawn, execFileSync } from "node:child_process";
 import { shortText } from "../args.js";
 import { buildRunEnv } from "../run-env.js";
@@ -417,7 +418,7 @@ export function foldContinuationResult(base: StreamEvent, cont: StreamEvent): vo
 }
 
 export async function reaskAg2Report(a: Ag2ReaskArgs): Promise<string> {
-  let cmd: string[] = [...(a.claudeCmd ?? ["claude"])];
+  let cmd: string[] = [...(a.claudeCmd ?? [resolveClaudeBin(a.env)])];
   cmd.push(...modelFlagArgs(true, a.model, a.callerPinnedModel));
   cmd.push(...a.chromeArgs, ...a.mcpArgs, ...a.toolArgs, ...a.toolsFlag, ...(a.slimArgs ?? []));
   cmd.push("--resume", a.sessionId, "-p", a.prompt ?? AG2_REASK_TEXT, ...(a.onEvent ? ["--output-format", "stream-json", "--verbose"] : ["--output-format", "json"]));
