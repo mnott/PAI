@@ -91,6 +91,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | [`pai vm`](vm.md) | Render and check a UI inside a vmac guest (never on the host screen) |
 | [`pai whisper`](whisper.md) | Whisper rule maintenance: prune |
 | [`pai worker`](worker.md) | Run tasks on other providers: run, ps, follow, merge, providers, classes, config, ... |
+| [`pai world`](world.md) | Per-repo world model: init, show, stats |
 | [`pai zettel`](zettel.md) | Explore the links between your notes |
 
 ## All commands
@@ -606,6 +607,10 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai worker wait-url` | Wait for a server to answer HTTP |
 | `pai worker watch` | Stream evidence about workers, one line per event (for a monitor) |
 | `pai worker watch` | Stream evidence about workers, one line per event (for a monitor) |
+| `pai world` | Per-repo world model: init, show, stats |
+| `pai world init` | Create the world model files for a repo |
+| `pai world show` | Print the world model |
+| `pai world stats` | File sizes and last update of the world model |
 | `pai zettel` | Explore the links between your notes |
 | `pai zettel converse` | Ask the vault a question |
 | `pai zettel explore` | Follow link chains from a note |
