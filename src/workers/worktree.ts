@@ -1323,17 +1323,46 @@ function workingBlob(cwd: string, path: string): string | null {
   }
 }
 
+/** Like workingBlob, but a submodule checkout (gitlink) yields its HEAD commit. */
+function currentBlob(cwd: string, path: string): string | null {
+  const abs = join(cwd, path);
+  if (existsSync(join(abs, ".git"))) {
+    try {
+      return git(abs, ["rev-parse", "HEAD"]);
+    } catch {
+      return null;
+    }
+  }
+  return workingBlob(cwd, path);
+}
+
 /**
  * Refuse a snapshot merge when the checkout differs from the snapshot the
  * worker branched from, for any path the branch touched: the operator edited
  * it, or it was created/deleted since — applying the branch's diff on top
  * would silently discard that. Absent-in-both counts as equal.
  */
-function assertNoSnapshotDrift(cwd: string, snapshot: string, paths: string[], id: string): void {
+function assertNoSnapshotDrift(
+  cwd: string,
+  snapshot: string,
+  branch: string,
+  paths: string[],
+  id: string
+): string[] {
+  const already: string[] = [];
   const drifted = paths
-    .filter((p) => blobAt(cwd, snapshot, p) !== workingBlob(cwd, p))
+    .filter((p) => {
+      const cur = currentBlob(cwd, p);
+      if (cur === blobAt(cwd, snapshot, p)) return false;
+      // the checkout already holds the branch's version: nothing to apply, no conflict
+      if (cur === blobAt(cwd, branch, p)) {
+        already.push(p);
+        return false;
+      }
+      return true;
+    })
     .sort();
-  if (!drifted.length) return;
+  if (!drifted.length) return already;
   throw new Error(
     `worker ${id}: the checkout ${cwd} has changed since the worktree's snapshot in paths the branch touches: ` +
       `${drifted.join(", ")}. Resolve by hand, then re-run: pai worker merge ${id}. ` +
@@ -1467,8 +1496,9 @@ function mergeSnapshotWorker(
       `merged ${branch} into the caller's branch in ${targetTree}${keepLive ? " (worker still running: worktree and branch kept, gc reclaims them once it ends)" : " (worktree removed"}${autoNote ? `; auto-resolved conflicts: ${autoNote}` : ""})`
     );
   }
-  assertNoSnapshotDrift(st.cwd, snapshot, changedPaths, id);
-  const diff = execFileSync("git", ["-C", st.cwd, "diff", "--binary", snapshot, branch], {
+  const alreadyThere = assertNoSnapshotDrift(st.cwd, snapshot, branch, changedPaths, id);
+  const skipSpecs = alreadyThere.length ? ["--", ".", ...alreadyThere.map((p) => `:(exclude,literal)${p}`)] : [];
+  const diff = execFileSync("git", ["-C", st.cwd, "diff", "--binary", snapshot, branch, ...skipSpecs], {
     encoding: "buffer",
     timeout: 30_000,
     maxBuffer: GIT_MAX_BUFFER,

@@ -660,6 +660,33 @@ describe("snapshot merge keeps the worker's commit message", () => {
   });
 });
 
+describe("snapshot merge drift check", () => {
+  const opts = { verifyTests: false, rebuild: false, cliRoot: null } as const;
+  it("a checkout file identical to the branch's version does not block the merge", async () => {
+    const { repo, logDir } = fixture();
+    makeSnapshotWorker(repo, logDir, "drift-same", [{ subject: "feat-same" }]);
+    writeFileSync(join(repo, "feat-same.txt"), "feat-same\n");
+    await mergeWorker(logDir, "drift-same", opts);
+    expect(readFileSync(join(repo, "feat-same.txt"), "utf8")).toBe("feat-same\n");
+    expect(loadStatus(logDir, "drift-same")?.merged).toBe(true);
+  });
+  it("a checkout edit in a path the worker did not touch is kept", async () => {
+    const { repo, logDir } = fixture();
+    makeSnapshotWorker(repo, logDir, "drift-other", [{ subject: "feat-other" }]);
+    writeFileSync(join(repo, "f.txt"), "edited in checkout\n");
+    await mergeWorker(logDir, "drift-other", opts);
+    expect(readFileSync(join(repo, "f.txt"), "utf8")).toBe("edited in checkout\n");
+    expect(existsSync(join(repo, "feat-other.txt"))).toBe(true);
+  });
+  it("a checkout file that differs from the branch in a path the worker changed still refuses, naming only it", async () => {
+    const { repo, logDir } = fixture();
+    makeSnapshotWorker(repo, logDir, "drift-real", [{ subject: "feat-real" }, { subject: "feat-ok" }]);
+    writeFileSync(join(repo, "feat-real.txt"), "someone else\n");
+    writeFileSync(join(repo, "feat-ok.txt"), "feat-ok\n");
+    await expect(mergeWorker(logDir, "drift-real", opts)).rejects.toThrow(/paths the branch touches: feat-real\.txt\. /);
+  });
+});
+
 describe("addWorktree snapshot content", () => {
   it("skips untracked build output, carries tracked edits and small untracked sources", () => {
     const { repo, logDir } = fixture();
