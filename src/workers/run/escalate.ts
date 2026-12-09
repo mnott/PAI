@@ -262,6 +262,7 @@ export async function rerunOn(a: RerunSource, wid: string, why: string, st: Work
     ...(st.noEscalate ? { noEscalate: true } : {}),
     // the sandbox decision follows the job: a fall-through of a --sandbox run stays sandboxed (2026-11-30 incident: a continuation ran unsandboxed)
     ...(st.sandbox ? { sandboxFlag: true } : {}),
+    ...(st.sandboxNetwork ? { sandboxNetwork: st.sandboxNetwork } : {}),
     _route: { policy: a.route?.policy ?? "auto", reason: `${to === CLOUD ? "fall-through" : "rerouted"} (${why})`, local: false },
     _fallThroughOf: wid,
     ...(st.term ? { _hostTerm: st.term } : {}),
