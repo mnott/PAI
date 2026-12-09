@@ -51,6 +51,25 @@ export const SANDBOX_HOME_CACHES = [
 /** Network CLIs that need raw DNS/TCP; run outside the sandbox when workers.sandbox.network is "open". */
 export const SANDBOX_NETWORK_COMMANDS = ["ssh", "dscacheutil", "getent", "nslookup", "dig", "host", "ping", "nc"];
 
+/**
+ * Expand a bare command name into the prefix pattern Claude Code expects: a bare
+ * `ssh` matches only the exact command `ssh`, so it becomes both `ssh` and `ssh:*`.
+ * Entries that already look like permission-rule patterns (contain space, `:`, `*`
+ * or `(`) pass through unchanged.
+ */
+export function expandExcludedCommand(entry: string): string[] {
+  const e = entry.trim();
+  if (!e) return [];
+  if (/[\s:*(]/.test(e)) return [e];
+  return [e, `${e}:*`];
+}
+
+function expandExcludedCommands(entries: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const e of entries) for (const x of expandExcludedCommand(e)) if (!out.includes(x)) out.push(x);
+  return out;
+}
+
 /** The shared git dir of a worktree (commits write objects and refs there); null outside git. */
 function gitCommonDir(cwd: string): string | null {
   try {
@@ -129,7 +148,7 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
   const ses = env.PAI_WORKER_SANDBOX_SESSION ? cfg.sessions?.[env.PAI_WORKER_SANDBOX_SESSION] : undefined;
   const network = env.PAI_WORKER_SANDBOX_NETWORK === "open" || env.PAI_WORKER_SANDBOX_NETWORK === "restricted" ? env.PAI_WORKER_SANDBOX_NETWORK : ses?.network ?? cfg.network ?? "restricted";
   const open = network === "open";
-  const excludedCommands = open ? [...new Set([...SANDBOX_NETWORK_COMMANDS, ...(cfg.excludedCommands ?? []), ...(ses?.excludedCommands ?? [])])] : undefined;
+  const excludedCommands = open ? expandExcludedCommands([...SANDBOX_NETWORK_COMMANDS, ...(cfg.excludedCommands ?? []), ...(ses?.excludedCommands ?? [])]) : undefined;
   const allowedDomains = open ? [...new Set([...(cfg.allowedDomains ?? []), ...(ses?.allowedDomains ?? [])])] : undefined;
   return {
     enabled: true,

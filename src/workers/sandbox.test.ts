@@ -74,6 +74,21 @@ describe("worker sandbox", () => {
     expect(r.filesystem.allowWrite).toEqual(open.filesystem.allowWrite);
   });
 
+  it("open: bare excludedCommands expand to `name:*` patterns; permission-rule patterns pass through unchanged", () => {
+    const o = { cwd: "/wt", logDir: "/l", gitDir: null };
+    const open = sandboxSettings({ enabled: true, allowWrite: [], network: "open" }, o, {}) as Record<string, any>;
+    expect(open.excludedCommands).toContain("ssh");
+    expect(open.excludedCommands).toContain("ssh:*");
+    const rsync = sandboxSettings({ enabled: true, allowWrite: [], network: "open", excludedCommands: ["rsync"] }, o, {}) as Record<string, any>;
+    expect(rsync.excludedCommands).toContain("rsync");
+    expect(rsync.excludedCommands).toContain("rsync:*");
+    const pattern = sandboxSettings({ enabled: true, allowWrite: [], network: "open", excludedCommands: ["git push:*"] }, o, {}) as Record<string, any>;
+    expect(pattern.excludedCommands).toContain("git push:*");
+    expect(pattern.excludedCommands).not.toContain("git push:*:*");
+    const restricted = sandboxSettings({ enabled: true, allowWrite: [], network: "restricted", excludedCommands: ["rsync"] }, o, {}) as Record<string, any>;
+    expect(restricted.excludedCommands).toBeUndefined();
+  });
+
   it("open + excludedCommands excludes them; open + allowedDomains allows exactly those, never *", () => {
     const o = { cwd: "/wt", logDir: "/l", gitDir: null };
     const rsync = sandboxSettings({ enabled: true, allowWrite: [], network: "open", excludedCommands: ["rsync"] }, o, {}) as Record<string, any>;
