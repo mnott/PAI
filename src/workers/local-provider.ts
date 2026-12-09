@@ -34,7 +34,7 @@ import {
 } from "./config.js";
 import { isLoopbackProvider } from "./run-env.js";
 import { readLocalConfig } from "./local-tiers.js";
-import { loadStatuses } from "./status.js";
+import { loadStatusesCached } from "./status.js";
 import { workersYamlPath } from "./workers-config.js";
 import { workersLogDir } from "./paths.js";
 import { effectiveCap } from "./capacity.js";
@@ -112,7 +112,7 @@ export function readLocalPreference(yamlPath: string = workersYamlPath()): strin
 /** Stamp of the newest worker status of this provider, "" when it has none. */
 function lastActivity(logDir: string, name: string): string {
   let latest = "";
-  for (const s of loadStatuses(logDir)) {
+  for (const s of loadStatusesCached(logDir)) {
     if (s.provider !== name) continue;
     const at = s.updated || s.started || "";
     if (at > latest) latest = at;

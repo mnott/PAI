@@ -11,7 +11,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { nowStamp, pidAlive } from "./status.js";
+import { dirNames, nowStamp, pidAlive } from "./status.js";
 
 export interface PlanRunStatus {
   kind: "plan";
@@ -63,9 +63,7 @@ export function loadPlanStatus(logDir: string, id: string): PlanRunStatus | null
 
 export function loadPlanStatuses(logDir: string): PlanRunStatus[] {
   if (!existsSync(logDir)) return [];
-  return readdirSync(logDir)
-    .filter((n) => n.endsWith(".planstatus"))
-    .sort()
+  return dirNames(logDir, ".planstatus")
     .map((n) => loadPlanStatus(logDir, n.slice(0, -".planstatus".length)))
     .filter((s): s is PlanRunStatus => !!s);
 }

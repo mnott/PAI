@@ -610,6 +610,38 @@ function statusFileIdentity(path: string): { mtimeNs: bigint; ctimeNs: bigint; i
   return { mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, ino: Number(st.ino) };
 }
 
+/** Sorted `.status` names per directory, re-listed only when the directory's own mtime/ctime/inode changed (a create, rename or delete). A readdir of ~36k entries costs ~40 ms and every daemon tick used to pay it. */
+interface StatusNames {
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  ino: number;
+  names: string[];
+  paths: string[];
+  /** every entry of the directory, sorted: other suffixes (dirNames) filter this instead of listing 36k entries again */
+  all: string[];
+  /** loadStatusesCached already dropped the cache entries of files that left this listing. */
+  pruned: boolean;
+}
+const statusNameCache = new Map<string, StatusNames>();
+function statusListing(logDir: string): StatusNames {
+  const st = statSync(logDir, { bigint: true });
+  const hit = statusNameCache.get(logDir);
+  if (hit && hit.mtimeNs === st.mtimeNs && hit.ctimeNs === st.ctimeNs && hit.ino === Number(st.ino)) return hit;
+  const all = readdirSync(logDir).sort();
+  const names = all.filter((n) => n.endsWith(".status"));
+  const fresh: StatusNames = { mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, ino: Number(st.ino), all, names, paths: names.map((n) => join(logDir, n)), pruned: false };
+  statusNameCache.set(logDir, fresh);
+  return fresh;
+}
+export function statusNames(logDir: string): string[] {
+  return statusListing(logDir).names;
+}
+/** Sorted names in the worker log dir ending in `suffix`, from the same listing the status readers share (re-listed only when the directory changed). */
+export function dirNames(logDir: string, suffix: string): string[] {
+  const l = statusListing(logDir);
+  return suffix === ".status" ? l.names : l.all.filter((n) => n.endsWith(suffix));
+}
+
 /** Whether a cache entry still describes the bytes on disk (ns times + inode unchanged). */
 function statusEntryFresh(hit: StatusCacheEntry, id: { mtimeNs: bigint; ctimeNs: bigint; ino: number }): boolean {
   return hit.mtimeNs === id.mtimeNs && hit.ctimeNs === id.ctimeNs && hit.ino === id.ino;
@@ -633,12 +665,9 @@ export function invalidateStatusCache(logDir: string, id: string): void {
 export function loadStatusesCached(logDir: string, now = Date.now()): WorkerStatus[] {
   if (!existsSync(logDir)) return [];
   const out: WorkerStatus[] = [];
-  const seen = new Set<string>();
+  const listing = statusListing(logDir);
   // the recheck window is a trust bound, not a duty: a cached terminal entry stays fresh until its file changes (the stat below catches that), and loadLiveStatusesCached skips its stat entirely for sweeps that only want live entries.
-  for (const name of readdirSync(logDir).sort()) {
-    if (!name.endsWith(".status")) continue;
-    const path = join(logDir, name);
-    seen.add(path);
+  for (const path of listing.paths) {
     try {
       let hit = statusCache.get(path);
       if (hit?.status && isTerminal(hit.status.state)) {
@@ -665,7 +694,11 @@ export function loadStatusesCached(logDir: string, now = Date.now()): WorkerStat
       statusCache.delete(path);
     }
   }
-  for (const k of statusCache.keys()) if (k.startsWith(logDir) && !seen.has(k)) statusCache.delete(k);
+  if (!listing.pruned) {
+    const seen = new Set(listing.paths);
+    for (const k of statusCache.keys()) if (k.startsWith(logDir) && !seen.has(k)) statusCache.delete(k);
+    listing.pruned = true;
+  }
   return out;
 }
 
@@ -687,8 +720,7 @@ export function loadRecentStatusesCached(logDir: string, sinceMs: number, now = 
   }
   const out: WorkerStatus[] = [];
   const present = new Set<string>();
-  for (const name of readdirSync(logDir)) {
-    if (!name.endsWith(".status")) continue;
+  for (const name of statusNames(logDir)) {
     present.add(name);
     if (old.names.has(name)) continue;
     const path = join(logDir, name);
@@ -753,9 +785,7 @@ export function loadStatusesShared(logDir: string, now = Date.now()): WorkerStat
 export function loadLiveStatusesCached(logDir: string, now = Date.now()): WorkerStatus[] {
   if (!existsSync(logDir)) return [];
   const out: WorkerStatus[] = [];
-  for (const name of readdirSync(logDir).sort()) {
-    if (!name.endsWith(".status")) continue;
-    const path = join(logDir, name);
+  for (const path of statusListing(logDir).paths) {
     const hit = statusCache.get(path);
     if (hit?.status && isTerminal(hit.status.state)) continue; // trusted terminal: no stat, not wanted anyway
     try {

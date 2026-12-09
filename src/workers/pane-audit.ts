@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { closePaneForWorker, closePanesBatch, dropPaneEntry, loadRegistry, openPaneForWorker, osascriptListing, saveEntry, type PaneEntry } from "./pane.js";
 import { readWorkersSection } from "./config.js";
 import { exitFilePath, listRecords, pidAlive, readExit, readRecord, recordPath, type ExitRecord, type LaunchRecord } from "./pane-exec.js";
-import { paneOpenWaiting } from "./pane-open-lock.js";
+import { paneOpenWaiting, paneOpenWaitingIds } from "./pane-open-lock.js";
 import { itermUuid, scopeKey } from "./scope.js";
 import { appendLedger } from "./ledger.js";
 import { ledgerPath } from "./paths.js";
@@ -160,13 +160,13 @@ export const AUDIT_RECENT_MS = 24 * 3600_000;
 /** runningProcs without blocking the daemon loop: ownership checks are awaited, one at a time. */
 export async function runningProcsAsync(logDir: string, nowMs = Date.now()): Promise<AuditProc[]> {
   const procs: AuditProc[] = [];
-  const launches = new Map<string, LaunchRecord>();
-  for (const r of listRecords()) launches.set(r.id, r);
+  // read per recent worker, not the whole record dir: every record ever written was parsed each tick (~95 ms at 7k records)
+  const waitingIds = paneOpenWaitingIds(logDir);
   for (const s of loadRecentStatusesCached(logDir, nowMs - AUDIT_RECENT_MS, nowMs)) {
     if (isChatPane(s) || s.state === "queued" || (s.pane?.opened === false && !s.pane.failed)) continue;
     if (s.rerouted && s.fallThroughTo) continue;
-    const r = launches.get(s.id);
-    procs.push({ id: s.id, kind: "worker", host: s.term || undefined, startedMs: spawnTimeOf(s) ?? stampMs(s.started, false), ...(r ? { launchMs: Math.max(r.openedMs ?? 0, r.startedMs) } : {}), ...((r && (pidAlive(r.wrapper) || pidAlive(r.caller))) || paneOpenWaiting(logDir, s.id, nowMs) ? { launching: true } : {}), live: await isLiveAsync(s, ownsPidCachedAsync), ...(s.state !== "running" ? { endedMs: stampMs(s.updated, false) } : {}), ...(s.pane?.failed && s.pane.reason ? { noPaneReason: s.pane.reason } : {}) });
+    const r = readRecord(s.id);
+    procs.push({ id: s.id, kind: "worker", host: s.term || undefined, startedMs: spawnTimeOf(s) ?? stampMs(s.started, false), ...(r ? { launchMs: Math.max(r.openedMs ?? 0, r.startedMs) } : {}), ...((r && (pidAlive(r.wrapper) || pidAlive(r.caller))) || (waitingIds.has(s.id) && paneOpenWaiting(logDir, s.id, nowMs)) ? { launching: true } : {}), live: await isLiveAsync(s, ownsPidCachedAsync), ...(s.state !== "running" ? { endedMs: stampMs(s.updated, false) } : {}), ...(s.pane?.failed && s.pane.reason ? { noPaneReason: s.pane.reason } : {}) });
   }
   for (const p of loadPlanStatuses(logDir)) if (p.state === "running" && p.hasPane) procs.push({ id: p.id, kind: "plan", startedMs: stampMs(p.started, false) });
   for (const p of loadPaneRunStatuses(logDir)) if (p.state === "running" || !(p.startedMs < nowMs - AUDIT_RECENT_MS)) procs.push({ id: p.id, kind: "pane", startedMs: p.startedMs, ended: p.state !== "running" });
@@ -176,13 +176,12 @@ export async function runningProcsAsync(logDir: string, nowMs = Date.now()): Pro
 export function runningProcs(logDir: string, nowMs = Date.now()): AuditProc[] {
   const procs: AuditProc[] = [];
   // the pane launcher's own view, read once per tick: a run whose wrapper or caller still lives is mid-launch
-  const launches = new Map<string, LaunchRecord>();
-  for (const r of listRecords()) launches.set(r.id, r);
+  // read per recent worker, not the whole record dir: every record ever written was parsed each tick (~95 ms at 7k records)
   for (const s of loadRecentStatusesCached(logDir, nowMs - AUDIT_RECENT_MS, nowMs)) {
     if (isChatPane(s) || s.state === "queued" || (s.pane?.opened === false && !s.pane.failed)) continue;
     // a rerouted old run handed its task to the restart: it is not judged over a pane it no longer owns
     if (s.rerouted && s.fallThroughTo) continue;
-    const r = launches.get(s.id);
+    const r = readRecord(s.id);
     procs.push({ id: s.id, kind: "worker", host: s.term || undefined, startedMs: spawnTimeOf(s) ?? stampMs(s.started, false), ...(r ? { launchMs: Math.max(r.openedMs ?? 0, r.startedMs) } : {}), ...(r && (pidAlive(r.wrapper) || pidAlive(r.caller)) ? { launching: true } : {}), live: isLive(s, ownsPidCached), ...(s.state !== "running" ? { endedMs: stampMs(s.updated, false) } : {}), ...(s.pane?.failed && s.pane.reason ? { noPaneReason: s.pane.reason } : {}) });
   }
   for (const p of loadPlanStatuses(logDir)) if (p.state === "running" && p.hasPane) procs.push({ id: p.id, kind: "plan", startedMs: stampMs(p.started, false) });
