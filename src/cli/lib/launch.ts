@@ -45,6 +45,7 @@ import {
   type WorkerProvider,
 } from "../../workers/config.js";
 import { buildRunEnv, nativeLaunchEnv, claudeCommand, pinnedSettingsArgs, nativeLaunchSettingsArgs, nativeRoutePreflight, routeVerdictLine } from "../../workers/run-env.js";
+import { resolveClaudeBin } from "../../workers/claude-bin.js";
 import { SESSION_PROVIDER_ENV } from "../../workers/session-provider.js";
 import { stripModelVariant } from "../../utils/model-window.js";
 import { printExitDir } from "./exit-dir.js";
@@ -248,7 +249,7 @@ export function probeResume(uuid: string, cwd: string, home?: string): ProbeResu
   }
 
   const result = spawnSync(
-    "claude",
+    resolveClaudeBin(nativeLaunchEnv()),
     ["--resume", uuid, "--print", "--output-format=json", "_"],
     { cwd, timeout: 30_000, env: nativeLaunchEnv(), stdio: ["ignore", "ignore", "pipe"] }
   );
@@ -888,7 +889,7 @@ export async function launchInDir(dir: string, name: string, opts: LaunchOpts = 
         return;
       }
       console.log(chalk.dim(`Session is running in the background (${host.id}): attaching.`));
-      const result = spawnSync("claude", ["attach", host.id], { cwd, stdio: "inherit", env: withEnv(nativeLaunchEnv()) });
+      const result = spawnSync(resolveClaudeBin(nativeLaunchEnv()), ["attach", host.id], { cwd, stdio: "inherit", env: withEnv(nativeLaunchEnv()) });
       if (result.error) {
         console.error(err(`Failed to run claude attach: ${result.error.message}`));
         process.exitCode = 1;
@@ -956,7 +957,7 @@ export async function launchInDir(dir: string, name: string, opts: LaunchOpts = 
   }
 
   const fresh = () => {
-    const result = spawnSync("claude", [...nativeLaunchSettingsArgs(process.env), "--name", name, ...freshPromptArgs, ...extras.args], {
+    const result = spawnSync(resolveClaudeBin(nativeLaunchEnv()), [...nativeLaunchSettingsArgs(process.env), "--name", name, ...freshPromptArgs, ...extras.args], {
       cwd,
       stdio: "inherit",
       env: withEnv(nativeLaunchEnv()),
@@ -985,7 +986,7 @@ export async function launchInDir(dir: string, name: string, opts: LaunchOpts = 
             [...plan.cmd.slice(1), "--resume", opts.resumableUuid!, "--name", name, ...promptArgs, ...extras.args],
             { cwd, stdio: "inherit", env: withEnv(plan.env) }
           )
-        : spawnSync("claude", [...nativeLaunchSettingsArgs(process.env), "--resume", opts.resumableUuid!, "--name", name, ...promptArgs, ...extras.args], {
+        : spawnSync(resolveClaudeBin(nativeLaunchEnv()), [...nativeLaunchSettingsArgs(process.env), "--resume", opts.resumableUuid!, "--name", name, ...promptArgs, ...extras.args], {
             cwd,
             stdio: "inherit",
             env: withEnv(nativeLaunchEnv()),
@@ -999,7 +1000,7 @@ export async function launchInDir(dir: string, name: string, opts: LaunchOpts = 
         // Reactive guard: the host may have appeared between the check and the resume.
         const late = backgroundHostFor(opts.resumableUuid!);
         if (late) {
-          const r2 = spawnSync("claude", ["attach", late.id], { cwd, stdio: "inherit", env: withEnv(nativeLaunchEnv()) });
+          const r2 = spawnSync(resolveClaudeBin(nativeLaunchEnv()), ["attach", late.id], { cwd, stdio: "inherit", env: withEnv(nativeLaunchEnv()) });
           process.exitCode = r2.status ?? 0;
           return;
         }
