@@ -432,6 +432,8 @@ export interface FreezeDeps {
   self: number;
   now: () => number;
   note: (logDir: string, id: string, text: string) => void;
+  /** Pids of running `pai pane run` jobs (the pane-run registry): their process trees are never stopped. */
+  paneRunPids?: () => number[];
 }
 
 /** The live deps. Nothing is read here: building them must cost nothing, so a caller that may not need them (the daemon tick's auto-thaw check) pays only for what it actually calls. `servers` loads the model-server lookup on first use — it lives in the CLI module. */
@@ -455,6 +457,15 @@ export function realFreezeDeps(): FreezeDeps {
     self: process.pid,
     now: () => Date.now(),
     note: (d, id, t) => void setWorkerNote(d, id, t),
+    paneRunPids: () => {
+      if (freezeTestMode()) return [];
+      try {
+        const { loadPaneRunStatuses, paneRunLogDir } = require("./pane-run.js") as typeof import("./pane-run.js");
+        return loadPaneRunStatuses(paneRunLogDir()).filter((r) => r.state === "running").map((r) => r.pid);
+      } catch {
+        return [];
+      }
+    },
     // lazy: building deps must stay free of config reads
     spareRuntimes: () => {
       try {
@@ -491,11 +502,13 @@ export interface FreezeReport {
 }
 
 /** What to stop: worker trees deepest first, then model servers. Pure given its inputs. */
-export function planFreeze(statuses: WorkerStatus[], rows: ProcRow[], servers: { pid: number; label: string }[], self: number): FrozenEntry[] {
+export function planFreeze(statuses: WorkerStatus[], rows: ProcRow[], servers: { pid: number; label: string }[], self: number, paneRunPids: number[] = []): FrozenEntry[] {
   const byPid = new Map(rows.map((r) => [r.pid, r]));
   const safe = ancestors(rows, self);
   const protectedPid = (r: ProcRow): boolean => safe.has(r.pid) || PROTECTED.test(r.command);
+  const memberProtected = (r: ProcRow): boolean => protectedPid(r) || paneOwned.has(r.pid);
   const roots = statuses
+    .filter((s) => !s.now)
     .map((s) => ({
       s,
       // the status pid is the runner; the claude itself lives under the follow pane's `pai pane exec <id>`
@@ -507,6 +520,15 @@ export function planFreeze(statuses: WorkerStatus[], rows: ProcRow[], servers: {
       ].filter((p) => byPid.has(p) && !protectedPid(byPid.get(p)!)),
     }))
     .filter((w) => w.pids.length > 0);
+  // a `pai pane run` job (pane-run registry pid, or the `pane exec pane-<id>` wrapper) and everything under it is not a worker's: never stopped.
+  // A worker started from inside such a job keeps its own tree (its roots are subtracted).
+  const paneRoots = new Set<number>(paneRunPids);
+  for (const r of rows) if (/\bpane exec pane-[\w.-]+/.test(r.command)) paneRoots.add(r.pid);
+  const paneOwned = new Set<number>();
+  for (const p of paneRoots) if (byPid.has(p)) { paneOwned.add(p); for (const k of descendants(rows, p)) paneOwned.add(k.pid); }
+  for (const w of roots) for (const p of w.pids) if (paneOwned.has(p)) { paneOwned.delete(p); for (const k of descendants(rows, p)) paneOwned.delete(k.pid); }
+  // urgent (--now) workers pass a freeze, like new --now runs: their own trees are never members of anyone else's
+  for (const s of statuses) if (s.now) for (const p of statusPids({ pid: s.pid, runPid: s.runPid, pool: s.pool })) if (byPid.has(p)) { paneOwned.add(p); for (const k of descendants(rows, p)) paneOwned.add(k.pid); }
   const rootPids = new Map<number, string>();
   for (const w of roots) for (const p of w.pids) rootPids.set(p, w.s.id);
   // depth: how many other workers' roots sit above this one in the process tree (or its chain parent)
@@ -526,7 +548,7 @@ export function planFreeze(statuses: WorkerStatus[], rows: ProcRow[], servers: {
     for (const p of w.pids) members.push(byPid.get(p)!);
     for (const p of w.pids) members.push(...descendants(rows, p));
     for (const r of members) {
-      if (claimed.has(r.pid) || protectedPid(r)) continue;
+      if (claimed.has(r.pid) || memberProtected(r)) continue;
       claimed.add(r.pid);
       out.push({ pid: r.pid, lstart: r.lstart, kind: "worker", id: w.s.id, role, depth });
     }
@@ -593,10 +615,20 @@ export async function freezeAll(logDir: string, by: string, forMs: number | unde
     if (hit) throw new Error(`a worker cannot freeze its siblings: this process runs inside the running worker ${hit.id} (pid ${hit.pid})`);
   }
   const existing = readFreeze();
+  if (existing && forMs) {
+    // a second `--for` renews the deadline instead of failing: new = max(old, now+X); an open-ended freeze stays open-ended
+    const at = d.now() + forMs;
+    const until = existing.until === undefined ? undefined : Math.max(existing.until, at);
+    writeJson(freezePath(), { ...existing, ...(until !== undefined ? { until } : {}) });
+    appendFreezeHistory({ action: "extend", by, forMs, ...(until !== undefined ? { until } : {}) });
+    const line = until === undefined ? "already frozen with no deadline; `--for` leaves it open-ended (`pai thaw` ends it)" : `already frozen: auto-thaw deadline ${until > (existing.until as number) ? "extended" : "kept"} at ${new Date(until).toISOString()}`;
+    return { lines: [line], total: 0, marker: { ...existing, ...(until !== undefined ? { until } : {}) } };
+  }
   if (existing) throw new Error(`already frozen since ${new Date(existing.since).toISOString()} by ${existing.by}; \`pai thaw\` first`);
   const statuses = d.statuses(logDir);
   const spared = except && (except.ids?.length || except.session) ? familyIds(statuses, except) : new Set<string>();
   const live = statuses.filter((s) => s.state === "running" && s.pid > 0 && (!only || only.includes(s.id)) && !spared.has(s.id) && d.owns(s));
+  // urgent (--now) workers pass a freeze, like new --now runs: planFreeze skips their trees (even when nested under a frozen L1)
   // a model server an excepted worker runs on keeps serving it
   const sparedLive = statuses.filter((s) => spared.has(s.id) && s.state === "running");
   const sigs = (e: FrozenEntry): boolean => {
@@ -634,7 +666,7 @@ export async function freezeAll(logDir: string, by: string, forMs: number | unde
       }
       return true;
     });
-    const plan = planFreeze(live, rows, servers, d.self).filter((e) => !wanted.has(e.pid));
+    const plan = planFreeze(live, rows, servers, d.self, d.paneRunPids?.() ?? []).filter((e) => !wanted.has(e.pid));
     // a worker's tree root first (no new children), model servers last
     for (const e of plan) {
       wanted.add(e.pid);
