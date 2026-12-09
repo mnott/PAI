@@ -185,6 +185,16 @@ describe("escalationReason queued", () => {
     expect(escalationReason(r, NOW, pol(0))).toContain("no edit or commit");
     expect(escalationReason(job({ state: "running", consecFails: 6 } as never), NOW, pol(0))).toContain("failed tool calls");
   });
+  it("a local write run stopped for review at its no-progress allowance is overdue like a stall", () => {
+    const rv = (o: Partial<WorkerStatus>): WorkerStatus =>
+      job({ state: "review", needsReview: true, route: { local: true }, last: "no progress in its 20-min allowance (42 turns, load 1.0)", ...o } as never);
+    expect(escalationReason(rv({}), NOW, pol(0))).toContain("no edit or commit");
+    expect(escalationReason(rv({ route: { local: false } } as never), NOW, pol(0))).toBeNull();
+    expect(escalationReason(rv({ readOnly: true } as never), NOW, pol(0))).toBeNull();
+    expect(escalationReason(rv({ noEscalate: true }), NOW, pol(0))).toBeNull();
+    expect(escalationReason(rv({ rerouted: "anthropic: x" } as never), NOW, pol(0))).toBeNull();
+    expect(escalationReason(rv({ last: "out of time at the 80-min cap: 2 commits" }), NOW, pol(0))).toBeNull();
+  });
 });
 
 describe("convergence rule (local runs)", () => {
