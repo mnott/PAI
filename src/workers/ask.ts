@@ -15,12 +15,12 @@
  * the daemon pass; nothing here polls or waits.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { appendHandoff, deliverHandoff, type Handoff } from "./handoff.js";
 import { appendLedger } from "./ledger.js";
 import { ledgerPath } from "./paths.js";
-import { loadStatus, loadStatuses, nowStamp, saveStatus, type WorkerStatus } from "./status.js";
+import { loadStatus, loadStatuses, loadStatusesCached, nowStamp, saveStatus, type WorkerStatus } from "./status.js";
 import { followSupersedeChain } from "./worktree.js";
 import { currentWorkerId } from "./worker-id.js";
 
@@ -211,7 +211,16 @@ export function askTimeoutMinutes(): number {
 export async function escalateIfDue(logDir: string, now: Date = new Date(), timeoutMs?: number, send: AskSend = defaultSend): Promise<string[]> {
   const limit = timeoutMs ?? askTimeoutMinutes() * 60_000;
   const out: string[] = [];
-  for (const s of loadStatusesSafe(logDir)) {
+  // no ask directory, no question anywhere: skip the walk over every historical worker
+  let asking: Set<string>;
+  try {
+    asking = new Set(readdirSync(join(logDir, "workers")));
+  } catch {
+    return out;
+  }
+  // the pass reads id/parent only and re-loads what it writes: the cached view is enough (and costs no parse per tick)
+  for (const s of loadStatusesCachedSafe(logDir)) {
+    if (!asking.has(`${s.id}.ask.jsonl`)) continue; // one readdir instead of an existsSync per worker
     const q = openAsk(logDir, s.id);
     if (!q || q.escalatedAt) continue;
     const asked = Date.parse((q.askedAt ?? "").replace(" ", "T"));
@@ -265,6 +274,15 @@ export function sessionAskText(s: WorkerStatus, question: string, escalated: boo
 function loadStatusesSafe(logDir: string): WorkerStatus[] {
   try {
     return loadStatuses(logDir);
+  } catch {
+    return [];
+  }
+}
+
+/** loadStatusesCached that never throws on a missing log dir (read-only result). */
+function loadStatusesCachedSafe(logDir: string): WorkerStatus[] {
+  try {
+    return loadStatusesCached(logDir);
   } catch {
     return [];
   }
