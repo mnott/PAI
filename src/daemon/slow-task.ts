@@ -1,3 +1,5 @@
+import { AsyncLocalStorage, createHook } from "node:async_hooks";
+
 /**
  * slow-task.ts — a periodic daemon task has a time budget. Wall time alone
  * cannot tell a task that blocks the event loop (the daemon goes unresponsive:
@@ -24,9 +26,6 @@ export const ALWAYS_LOG_BLOCKED_MS = 1_000;
 
 /** One wall-time line per task name per window, unless blocked past ALWAYS_LOG_BLOCKED_MS. */
 export const SLOW_TASK_LOG_WINDOW_MS = 10 * 60_000;
-
-/** Tick period of the continuation sampler. */
-const TICK_MS = 10;
 
 export function slowTaskLine(name: string, wallMs: number, blockedMs: number, budgetMs: number): string {
   return `[pai-daemon] SLOW-TASK ${name} wall ${Math.round(wallMs)}ms (blocked ${Math.round(blockedMs)}ms) (budget ${budgetMs}ms)\n`;
@@ -63,8 +62,6 @@ interface Run {
 }
 
 const openRuns = new Set<Run>();
-let tickTimer: ReturnType<typeof setTimeout> | undefined;
-let expectedAt = 0;
 
 /** Names of the tasks running right now (the event-loop watchdog reports them when the loop stalls). */
 export function openTaskNames(): string[] {
@@ -77,24 +74,37 @@ export function setTaskOpenListener(fn: (() => void) | undefined): void {
   onOpen = fn;
 }
 
-/** Credit the loop's overshoot since the last expected tick to the sole open run. */
-function creditLag(nowMs: number): void {
-  if (openRuns.size !== 1 || !tickTimer) return;
-  const lag = nowMs - expectedAt;
-  const run = openRuns.values().next().value as Run;
-  if (lag > run.blocked) run.blocked = lag;
-}
-
-function armTick(): void {
-  if (tickTimer) return;
-  expectedAt = performance.now() + TICK_MS;
-  tickTimer = setTimeout(() => {
-    creditLag(performance.now());
-    tickTimer = undefined;
-    if (openRuns.size > 0) armTick();
-  }, TICK_MS);
-  tickTimer.unref?.();
-}
+/**
+ * Per-run attribution: every async resource created while a run is the ALS
+ * store is mapped to that run; its before/after hooks time each synchronous
+ * segment (the continuation after an await, a timer callback, ...) and credit
+ * it to that run only. A task that merely awaits is never charged for what
+ * others hold. The hook is enabled only while a run is open.
+ */
+const als = new AsyncLocalStorage<Run>();
+const owner = new Map<number, Run>();
+const segStart = new Map<number, number>();
+const hook = createHook({
+  init(id) {
+    const r = als.getStore();
+    if (r) owner.set(id, r);
+  },
+  before(id) {
+    if (owner.has(id)) segStart.set(id, performance.now());
+  },
+  after(id) {
+    const t = segStart.get(id);
+    if (t === undefined) return;
+    segStart.delete(id);
+    const r = owner.get(id);
+    const d = performance.now() - t;
+    if (r && d > r.blocked) r.blocked = d;
+  },
+  destroy(id) {
+    owner.delete(id);
+  },
+});
+let hookOn = false;
 
 /**
  * Run `fn`, timing it to its settle (sync or async). Returns fn's result; a
@@ -110,14 +120,12 @@ export function timedTask<T>(
 ): T {
   const t0 = now();
   const run: Run = { name, blocked: 0 };
-  // a tick armed by an earlier run may already be overdue: its lag is not ours
-  if (tickTimer) { clearTimeout(tickTimer); tickTimer = undefined; }
   openRuns.add(run);
+  if (!hookOn) { hook.enable(); hookOn = true; }
   onOpen?.();
-  armTick();
   const done = (): void => {
-    creditLag(performance.now()); // a block just before settle: the next tick has not fired yet
     openRuns.delete(run);
+    if (openRuns.size === 0 && hookOn) { hook.disable(); hookOn = false; owner.clear(); segStart.clear(); }
     const wall = now() - t0;
     if (wall <= budgetMs) return;
     if (run.blocked >= ALWAYS_LOG_BLOCKED_MS || limiter.allow(name, Date.now())) {
@@ -127,7 +135,7 @@ export function timedTask<T>(
   };
   let r: T;
   try {
-    r = fn();
+    r = als.run(run, fn);
   } catch (e) {
     run.blocked = Math.max(run.blocked, now() - t0);
     done();
