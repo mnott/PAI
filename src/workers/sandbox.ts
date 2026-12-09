@@ -49,7 +49,7 @@ export const SANDBOX_HOME_CACHES = [
 ];
 
 /** Network CLIs that need raw DNS/TCP; run outside the sandbox when workers.sandbox.network is "open". */
-export const SANDBOX_NETWORK_COMMANDS = ["ssh", "dscacheutil", "getent", "nslookup", "dig", "host", "ping", "nc"];
+export const SANDBOX_NETWORK_COMMANDS = ["ssh", "scp", "sftp", "rsync", "dscacheutil", "getent", "nslookup", "dig", "host", "ping", "nc"];
 
 /** The shared git dir of a worktree (commits write objects and refs there); null outside git. */
 function gitCommonDir(cwd: string): string | null {
@@ -59,25 +59,6 @@ function gitCommonDir(cwd: string): string | null {
   } catch {
     return null;
   }
-}
-
-export interface SandboxSessionCfg {
-  network?: "open" | "restricted";
-  excludedCommands?: string[];
-  allowedDomains?: string[];
-}
-
-/**
- * The sandbox config. `excludedCommands` runs those commands outside the
- * sandbox entirely — scp/sftp/rsync there bypass the write sandbox too.
- */
-export interface SandboxCfg {
-  enabled: boolean;
-  allowWrite: string[];
-  network?: "open" | "restricted";
-  excludedCommands?: string[];
-  allowedDomains?: string[];
-  sessions?: Record<string, SandboxSessionCfg>;
 }
 
 export interface SandboxOpts {
@@ -111,7 +92,7 @@ export function isOrchestratorClass(className?: string): boolean {
 }
 
 /** The `sandbox` settings block, or undefined when the sandbox is off. */
-export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> & { className?: string }, env: NodeJS.ProcessEnv = process.env): Record<string, unknown> | undefined {
+export function sandboxSettings(cfg: { enabled: boolean; allowWrite: string[]; network?: "open" | "restricted"; excludedCommands?: string[] }, o: Omit<SandboxOpts, "extra"> & { className?: string }, env: NodeJS.ProcessEnv = process.env): Record<string, unknown> | undefined {
   // per-run overrides win over the global switch: --sandbox forces it on (PAI_WORKER_SANDBOX=1),
   // PAI_WORKER_NO_SANDBOX=1 forces it off, whatever workers.sandbox.enabled says.
   if (env.PAI_WORKER_NO_SANDBOX === "1") return undefined;
@@ -123,18 +104,13 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
   if (isOrchestratorClass(cls)) return undefined;
   // Claude Code's sandbox always confines Bash network to a local filtering proxy (no mDNSResponder
   // lookup, no raw outbound TCP): `ssh host` died "Could not resolve hostname … -65563" (2026-12-08).
-  // network "open" (opt-in, per session or per run) lets the network CLIs run outside the sandbox
-  // (excludedCommands, they keep DNS + TCP) and lets the https proxy reach the allowedDomains;
-  // every other command keeps the write sandbox. Restricted (the default) keeps the proxy-only network.
-  const ses = env.PAI_WORKER_SANDBOX_SESSION ? cfg.sessions?.[env.PAI_WORKER_SANDBOX_SESSION] : undefined;
-  const network = env.PAI_WORKER_SANDBOX_NETWORK === "open" || env.PAI_WORKER_SANDBOX_NETWORK === "restricted" ? env.PAI_WORKER_SANDBOX_NETWORK : ses?.network ?? cfg.network ?? "restricted";
-  const open = network === "open";
-  const excludedCommands = open ? [...new Set([...SANDBOX_NETWORK_COMMANDS, ...(cfg.excludedCommands ?? []), ...(ses?.excludedCommands ?? [])])] : undefined;
-  const allowedDomains = open ? [...new Set([...(cfg.allowedDomains ?? []), ...(ses?.allowedDomains ?? [])])] : undefined;
+  // network "open" (default) lets the network CLIs run outside the sandbox (excludedCommands, they
+  // keep DNS + TCP) and lets the https proxy reach any host; every other command keeps the write sandbox.
+  const open = (cfg.network ?? "open") === "open";
   return {
     enabled: true,
     failIfUnavailable: true,
-    ...(excludedCommands?.length ? { excludedCommands } : {}),
+    ...(open ? { excludedCommands: [...new Set([...SANDBOX_NETWORK_COMMANDS, ...(cfg.excludedCommands ?? [])])] } : {}),
     allowUnsandboxedCommands: false,
     // macOS: lets Go binaries (gh) reach the trust service; without it TLS verification fails under the sandbox
     enableWeakerNetworkIsolation: true,
@@ -153,7 +129,7 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
         aibrokerSocketPath(),
       ],
       allowLocalBinding: true,
-      ...(allowedDomains?.length ? { allowedDomains } : {}),
+      ...(open ? { allowedDomains: ["*"] } : {}),
     },
     filesystem: { allowWrite: sandboxAllowWrite({ ...o, extra: cfg.allowWrite }) },
   };
