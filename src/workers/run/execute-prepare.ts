@@ -25,7 +25,7 @@ import { tenantForProject } from "../../tenants/tenants.js";
 import { probeRouter } from "../../router/supervisor.js";
 import { appendLedger } from "../ledger.js";
 import { ensureNoMcpConfig, ledgerPath } from "../paths.js";
-import { slimProfileArgs, WORKER_BRIEF } from "../slim-profile.js";
+import { sandboxShimPath, slimProfileArgs, WORKER_BRIEF } from "../slim-profile.js";
 import { newWorkerId } from "../status.js";
 import { itermUuid, resolveSession, resolveSpawnerSession } from "../scope.js";
 import { applySessionProviderEnv } from "../session-provider.js";
@@ -381,6 +381,8 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
   cmd.push(...modelFlagArgs(headless, model, Boolean(parsed.callerModel)));
   const basePin = pinnedSettings(env, undefined, claudeSettingsExtra(env));
   const pinSettings = { ...basePin, env: { ...basePin.env, ...sizeEnv } }; // settings env outranks the process env
+  const shimPath = headless ? sandboxShimPath(logDir, worktree?.dir ?? cwd, env, a.className) : undefined;
+  if (shimPath) env.PATH = shimPath;
   const slimArgs = headless ? slimProfileArgs(logDir, wid, parsed.rest, env, undefined, target.provider, pinSettings, worktree?.dir ?? cwd, a.className) : [];
   cmd.push(...chromeArgs, ...mcpArgs, ...toolArgs, ...toolsFlag, ...slimArgs, ...restArgs);
   if (headless) {

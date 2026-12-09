@@ -1,0 +1,15 @@
+#!/bin/sh
+# ssh shim for sandboxed workers (network "open"): Claude Code's sandbox blocks raw DNS/TCP but
+# exposes a filtering proxy via SRT_SSH_PROXY_COMMAND. Route ssh through it (honours
+# network.allowedDomains). Without the proxy, or with an explicit ProxyCommand/jump host, plain ssh.
+REAL="${PAI_SSH_SHIM_REAL:-/usr/bin/ssh}"
+if [ -n "${SRT_SSH_PROXY_COMMAND:-}" ]; then
+  for a in "$@"; do
+    case "$a" in
+      -J|-J*|*ProxyCommand*|*proxycommand*|*ProxyJump*|*proxyjump*) exec "$REAL" "$@" ;;
+    esac
+  done
+  exec "$REAL" -o ControlMaster=no -o ControlPath=none \
+    -o "ProxyCommand=/bin/sh -c 'eval \"\${SRT_SSH_PROXY_COMMAND}\"' sh '%h' %p" "$@"
+fi
+exec "$REAL" "$@"

@@ -131,8 +131,8 @@ workers:
     allowWrite: []
     # restricted (default): proxy-only network — no ssh, no DNS. Writes stay confined either way.
     # open is opt-in: per session (sessions.<name>.network: open) or per run (--sandbox-network open).
-    # excludedCommands run outside the sandbox entirely; scp/sftp/rsync there bypass the write sandbox.
-    # Entries may be bare command names (expanded to `name:*`) or permission-rule patterns.
+    # open: plain `ssh` goes through the sandbox proxy (PATH shim), limited to allowedDomains.
+    # Claude Code ignores excludedCommands in headless runs (no prompt can approve them); entries pass through unchanged.
     network: restricted
     excludedCommands: []
     allowedDomains: []

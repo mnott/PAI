@@ -27,6 +27,7 @@ import { execFileSync } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
+import { resolveFromModule } from "../module-paths.js";
 import { paiHomePath } from "../config/pai-home.js";
 import { aibrokerSocketPath, paiSocketPath } from "../runtime-paths.js";
 
@@ -47,28 +48,6 @@ export const SANDBOX_HOME_CACHES = [
   "Library/Caches",
   "Library/Developer/Xcode/DerivedData",
 ];
-
-/** Network CLIs that need raw DNS/TCP; run outside the sandbox when workers.sandbox.network is "open". */
-export const SANDBOX_NETWORK_COMMANDS = ["ssh", "dscacheutil", "getent", "nslookup", "dig", "host", "ping", "nc"];
-
-/**
- * Expand a bare command name into the prefix pattern Claude Code expects: a bare
- * `ssh` matches only the exact command `ssh`, so it becomes both `ssh` and `ssh:*`.
- * Entries that already look like permission-rule patterns (contain space, `:`, `*`
- * or `(`) pass through unchanged.
- */
-export function expandExcludedCommand(entry: string): string[] {
-  const e = entry.trim();
-  if (!e) return [];
-  if (/[\s:*(]/.test(e)) return [e];
-  return [e, `${e}:*`];
-}
-
-function expandExcludedCommands(entries: readonly string[]): string[] {
-  const out: string[] = [];
-  for (const e of entries) for (const x of expandExcludedCommand(e)) if (!out.includes(x)) out.push(x);
-  return out;
-}
 
 /** The shared git dir of a worktree (commits write objects and refs there); null outside git. */
 function gitCommonDir(cwd: string): string | null {
@@ -129,6 +108,22 @@ export function isOrchestratorClass(className?: string): boolean {
   return className === "orchestrate" || className === "plan";
 }
 
+function sandboxNetworkOpen(cfg: SandboxCfg, env: NodeJS.ProcessEnv): boolean {
+  const ses = env.PAI_WORKER_SANDBOX_SESSION ? cfg.sessions?.[env.PAI_WORKER_SANDBOX_SESSION] : undefined;
+  const network = env.PAI_WORKER_SANDBOX_NETWORK === "open" || env.PAI_WORKER_SANDBOX_NETWORK === "restricted" ? env.PAI_WORKER_SANDBOX_NETWORK : ses?.network ?? cfg.network ?? "restricted";
+  return network === "open";
+}
+
+/** Directory with the ssh shim to put first on PATH, or undefined unless this run is sandboxed with network open. */
+export function sandboxShimDir(cfg: SandboxCfg, o: { cwd?: string; logDir: string; className?: string }, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (!sandboxSettings(cfg, o, env) || !sandboxNetworkOpen(cfg, env)) return undefined;
+  try {
+    return resolveFromModule(import.meta.url, "scripts/sandbox-shims");
+  } catch {
+    return undefined;
+  }
+}
+
 /** The `sandbox` settings block, or undefined when the sandbox is off. */
 export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> & { className?: string }, env: NodeJS.ProcessEnv = process.env): Record<string, unknown> | undefined {
   // per-run overrides win over the global switch: --sandbox forces it on (PAI_WORKER_SANDBOX=1),
@@ -142,13 +137,12 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
   if (isOrchestratorClass(cls)) return undefined;
   // Claude Code's sandbox always confines Bash network to a local filtering proxy (no mDNSResponder
   // lookup, no raw outbound TCP): `ssh host` died "Could not resolve hostname … -65563" (2026-12-08).
-  // network "open" (opt-in, per session or per run) lets the network CLIs run outside the sandbox
-  // (excludedCommands, they keep DNS + TCP) and lets the https proxy reach the allowedDomains;
-  // every other command keeps the write sandbox. Restricted (the default) keeps the proxy-only network.
+  // network "open" (opt-in, per session or per run) lets the proxy reach the allowedDomains, and ssh goes
+  // through it via the scripts/sandbox-shims/ssh shim (sandboxShimDir). Restricted (the default) has neither.
   const ses = env.PAI_WORKER_SANDBOX_SESSION ? cfg.sessions?.[env.PAI_WORKER_SANDBOX_SESSION] : undefined;
-  const network = env.PAI_WORKER_SANDBOX_NETWORK === "open" || env.PAI_WORKER_SANDBOX_NETWORK === "restricted" ? env.PAI_WORKER_SANDBOX_NETWORK : ses?.network ?? cfg.network ?? "restricted";
-  const open = network === "open";
-  const excludedCommands = open ? expandExcludedCommands([...SANDBOX_NETWORK_COMMANDS, ...(cfg.excludedCommands ?? []), ...(ses?.excludedCommands ?? [])]) : undefined;
+  const open = sandboxNetworkOpen(cfg, env);
+  // Claude Code ignores excludedCommands in headless runs (no prompt can approve them); config entries pass through unchanged.
+  const excludedCommands = open ? [...new Set([...(cfg.excludedCommands ?? []), ...(ses?.excludedCommands ?? [])])] : undefined;
   const allowedDomains = open ? [...new Set([...(cfg.allowedDomains ?? []), ...(ses?.allowedDomains ?? [])])] : undefined;
   return {
     enabled: true,
