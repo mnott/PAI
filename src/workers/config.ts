@@ -690,7 +690,7 @@ export interface WorkersConfig {
   /** Milliseconds the end-of-run rule scan may take before it is skipped (workers.scanBudgetMs); default 5000. */
   scanBudgetMs?: number;
   /** OS write sandbox for a worker's Bash (workers.sandbox, sandbox.ts): on by default; allowWrite extends the built-in write allowlist. */
-  sandbox: { enabled: boolean; allowWrite: string[]; network: "open" | "restricted"; excludedCommands: string[] };
+  sandbox: { enabled: boolean; allowWrite: string[]; network: "open" | "restricted"; excludedCommands: string[]; allowedDomains: string[]; sessions: Record<string, { network?: "open" | "restricted"; excludedCommands?: string[]; allowedDomains?: string[] }> };
   /** Start gate for same-provider runs (workers.stagger); see stagger.ts. */
   stagger: StaggerConfig;
   /** Per-provider concurrency cap (workers.capacity); see capacity.ts. */
@@ -832,8 +832,10 @@ export function defaultWorkersConfig(): WorkersConfig {
     sandbox: {
       enabled: bool(obj(w.sandbox).enabled, true),
       allowWrite: Array.isArray(obj(w.sandbox).allowWrite) ? (obj(w.sandbox).allowWrite as unknown[]).filter((x): x is string => typeof x === "string") : [],
-      network: obj(w.sandbox).network === "restricted" ? "restricted" : "open",
+      network: obj(w.sandbox).network === "open" ? "open" : "restricted",
       excludedCommands: Array.isArray(obj(w.sandbox).excludedCommands) ? (obj(w.sandbox).excludedCommands as unknown[]).filter((x): x is string => typeof x === "string") : [],
+      allowedDomains: Array.isArray(obj(w.sandbox).allowedDomains) ? (obj(w.sandbox).allowedDomains as unknown[]).filter((x): x is string => typeof x === "string") : [],
+      sessions: parseSandboxSessions(obj(w.sandbox).sessions),
     },
     stagger: {
       enabled: bool(stagger.enabled, true),
@@ -891,6 +893,22 @@ export function defaultWorkersConfig(): WorkersConfig {
 // ---------------------------------------------------------------------------
 
 export class WorkersConfigError extends Error {}
+
+/** Parse a sandbox `sessions` map (name → {network, excludedCommands, allowedDomains}); tolerant of missing/invalid entries in the shipped defaults file. */
+function parseSandboxSessions(v: unknown): Record<string, { network?: "open" | "restricted"; excludedCommands?: string[]; allowedDomains?: string[] }> {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return {};
+  const out: Record<string, { network?: "open" | "restricted"; excludedCommands?: string[]; allowedDomains?: string[] }> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof x !== "object" || x === null || Array.isArray(x)) continue;
+    const o = x as Record<string, unknown>;
+    const entry: { network?: "open" | "restricted"; excludedCommands?: string[]; allowedDomains?: string[] } = {};
+    if (o.network === "open" || o.network === "restricted") entry.network = o.network;
+    if (Array.isArray(o.excludedCommands)) entry.excludedCommands = (o.excludedCommands as unknown[]).filter((s): s is string => typeof s === "string" && !!s);
+    if (Array.isArray(o.allowedDomains)) entry.allowedDomains = (o.allowedDomains as unknown[]).filter((s): s is string => typeof s === "string" && !!s);
+    out[k] = entry;
+  }
+  return out;
+}
 
 /** Does this provider's endpoint live on this machine? */
 export function isLocalProvider(baseUrl: string): boolean {
@@ -1662,9 +1680,9 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     }
     scanBudgetMs = w.scanBudgetMs;
   }
-  const sandbox = { enabled: d.sandbox?.enabled ?? true, allowWrite: [...(d.sandbox?.allowWrite ?? [])], network: (d.sandbox?.network ?? "open") as "open" | "restricted", excludedCommands: [...(d.sandbox?.excludedCommands ?? [])] };
+  const sandbox = { enabled: d.sandbox?.enabled ?? true, allowWrite: [...(d.sandbox?.allowWrite ?? [])], network: (d.sandbox?.network ?? "restricted") as "open" | "restricted", excludedCommands: [...(d.sandbox?.excludedCommands ?? [])], allowedDomains: [...(d.sandbox?.allowedDomains ?? [])], sessions: { ...(d.sandbox?.sessions ?? {}) } };
   if (w.sandbox !== undefined) {
-    if (typeof w.sandbox !== "object" || w.sandbox === null || Array.isArray(w.sandbox)) bad(".sandbox", "must be an object {enabled, allowWrite}");
+    if (typeof w.sandbox !== "object" || w.sandbox === null || Array.isArray(w.sandbox)) bad(".sandbox", "must be an object {enabled, allowWrite, network, excludedCommands, allowedDomains, sessions}");
     const sb = w.sandbox as Record<string, unknown>;
     if (sb.enabled !== undefined) {
       if (typeof sb.enabled !== "boolean") bad(".sandbox.enabled", "must be true or false");
@@ -1681,6 +1699,33 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     if (sb.excludedCommands !== undefined) {
       if (!Array.isArray(sb.excludedCommands) || sb.excludedCommands.some((x) => typeof x !== "string" || !x)) bad(".sandbox.excludedCommands", "must be a list of command names");
       sandbox.excludedCommands = [...(sb.excludedCommands as string[])];
+    }
+    if (sb.allowedDomains !== undefined) {
+      if (!Array.isArray(sb.allowedDomains) || sb.allowedDomains.some((x) => typeof x !== "string" || !x)) bad(".sandbox.allowedDomains", "must be a list of domain names");
+      sandbox.allowedDomains = [...(sb.allowedDomains as string[])];
+    }
+    if (sb.sessions !== undefined) {
+      if (typeof sb.sessions !== "object" || sb.sessions === null || Array.isArray(sb.sessions)) bad(".sandbox.sessions", "must be a map of session name to {network, excludedCommands, allowedDomains}");
+      const sessions: Record<string, { network?: "open" | "restricted"; excludedCommands?: string[]; allowedDomains?: string[] }> = {};
+      for (const [name, v] of Object.entries(sb.sessions as Record<string, unknown>)) {
+        if (typeof v !== "object" || v === null || Array.isArray(v)) bad(`.sandbox.sessions.${name}`, "must be an object {network, excludedCommands, allowedDomains}");
+        const s = v as Record<string, unknown>;
+        const entry: { network?: "open" | "restricted"; excludedCommands?: string[]; allowedDomains?: string[] } = {};
+        if (s.network !== undefined) {
+          if (s.network !== "open" && s.network !== "restricted") bad(`.sandbox.sessions.${name}.network`, "must be open or restricted");
+          entry.network = s.network as "open" | "restricted";
+        }
+        if (s.excludedCommands !== undefined) {
+          if (!Array.isArray(s.excludedCommands) || s.excludedCommands.some((x) => typeof x !== "string" || !x)) bad(`.sandbox.sessions.${name}.excludedCommands`, "must be a list of command names");
+          entry.excludedCommands = [...(s.excludedCommands as string[])];
+        }
+        if (s.allowedDomains !== undefined) {
+          if (!Array.isArray(s.allowedDomains) || s.allowedDomains.some((x) => typeof x !== "string" || !x)) bad(`.sandbox.sessions.${name}.allowedDomains`, "must be a list of domain names");
+          entry.allowedDomains = [...(s.allowedDomains as string[])];
+        }
+        sessions[name] = entry;
+      }
+      sandbox.sessions = sessions;
     }
   }
   const stagger = { ...d.stagger };
