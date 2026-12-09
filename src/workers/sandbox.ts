@@ -108,7 +108,7 @@ export function isOrchestratorClass(className?: string): boolean {
   return className === "orchestrate" || className === "plan";
 }
 
-function sandboxNetworkOpen(cfg: SandboxCfg, env: NodeJS.ProcessEnv): boolean {
+export function sandboxNetworkOpen(cfg: SandboxCfg, env: NodeJS.ProcessEnv): boolean {
   const ses = env.PAI_WORKER_SANDBOX_SESSION ? cfg.sessions?.[env.PAI_WORKER_SANDBOX_SESSION] : undefined;
   const network = env.PAI_WORKER_SANDBOX_NETWORK === "open" || env.PAI_WORKER_SANDBOX_NETWORK === "restricted" ? env.PAI_WORKER_SANDBOX_NETWORK : ses?.network ?? cfg.network ?? "restricted";
   return network === "open";
