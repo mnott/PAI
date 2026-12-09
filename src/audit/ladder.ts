@@ -12,6 +12,7 @@
  *   L3  plain: none of --strict-mcp-config / --mcp-config / --tools
  */
 
+import { resolveClaudeBin } from "../workers/claude-bin.js";
 import { spawn } from "node:child_process";
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -106,7 +107,7 @@ function runRung(rung: LadderRung, cwd: string): Promise<{ firstTurnContext: num
   return new Promise((resolvePromise) => {
     const env = ladderChildEnv(process.env);
 
-    const proc = spawn("claude", rung.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const proc = spawn(resolveClaudeBin(env), rung.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let timedOut = false;
     const timer = setTimeout(() => {

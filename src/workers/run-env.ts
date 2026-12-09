@@ -6,6 +6,7 @@
  * runner uses, instead of importing the whole runner into the daemon.
  */
 
+import { resolveClaudeBin } from "./claude-bin.js";
 import { stripApiKey } from "./strip-api-key.js";
 import { withBunOnPath } from "../bun-path.js";
 import { execFile, spawnSync } from "node:child_process";
@@ -469,7 +470,7 @@ export function routerUrl(): string {
  * pinned to api.anthropic.com so a global route cannot pull it in either.
  */
 export function claudeCommand(env: NodeJS.ProcessEnv, routerEnabled?: boolean): string[] {
-  return ["claude", ...pinnedSettingsArgs(env, routerEnabled, claudeSettingsExtra(env))];
+  return [resolveClaudeBin(env), ...pinnedSettingsArgs(env, routerEnabled, claudeSettingsExtra(env))];
 }
 
 /** Settings keys beyond the route that a spawn pins: set by buildRunEnv for a headless non-anthropic worker (no operator output style). */

@@ -9,6 +9,7 @@ import {
   assertProviderRunnable,
   type WorkerProvider,
 } from "../config.js";
+import { resolveClaudeBin } from "../claude-bin.js";
 import { buildRunEnv, claudeCommand } from "../run-env.js";
 import { codexInstalled } from "../codex.js";
 import { opencodeInstalled } from "../opencode.js";
@@ -85,7 +86,7 @@ async function testNativeClaude(
   // the CLI's own login: a bare `claude`, no provider env and no --settings
   // pin — and the API key never crosses into the spawn (buildRunEnv strips it)
   const loginEnv = buildRunEnv(provider, true, undefined, providerName);
-  const version = await run(["claude", "--version"], loginEnv, 10_000);
+  const version = await run([resolveClaudeBin(loginEnv), "--version"], loginEnv, 10_000);
   if (version.rc !== 0) {
     return {
       ...base,
@@ -96,7 +97,7 @@ async function testNativeClaude(
   }
   const t0 = Date.now();
   const pong = await run(
-    ["claude", "--model", model, "--strict-mcp-config", "--mcp-config", ensureNoMcpConfig(logDir), "-p", "Reply with exactly one word: pong", "--output-format", "json"],
+    [resolveClaudeBin(loginEnv), "--model", model, "--strict-mcp-config", "--mcp-config", ensureNoMcpConfig(logDir), "-p", "Reply with exactly one word: pong", "--output-format", "json"],
     loginEnv,
     timeoutMs
   );
