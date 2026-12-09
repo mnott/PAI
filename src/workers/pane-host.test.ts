@@ -387,3 +387,73 @@ describe("openPaneForWorker: iTerm unreachable falls back to AIBroker pane_open"
     expect(loadRegistry(dir, UID)).toHaveLength(0);
   });
 });
+
+// 2026-12-09: a pane placed in a minimised / off-screen window stayed invisible; the window is brought back once.
+describe("hidden pane window is brought back", () => {
+  const UID = "11111111-2222-3333-4444-555555555555";
+  const env = { ITERM_SESSION_ID: `w0t0p0:${UID}` } as NodeJS.ProcessEnv;
+  const base = {
+    listingDenied: () => true,
+    hostSelected: async () => true,
+    split: (async () => ({ session: "S1", message: "pane opened" })) as never,
+  };
+  const HIDDEN = "window 1592 [-2560,-360,1280,1440] tab 1/1, pane 76x64, /dev/ttys005 MINIMISED OFF SCREEN";
+  const CLEAN = "window 1592 [0,0,1280,1080] tab 1/1, pane 76x64, /dev/ttys005";
+
+  it("minimised + off-screen: un-minimised, bounds inside the display, second verify clean", async () => {
+    const { openVerifiedPane, ensureWindowVisible } = await import("./pane.js");
+    const calls: string[][] = [];
+    const run = async (script: string, args: string[]) => {
+      calls.push(args);
+      return script.includes("main:")
+        ? { stdout: JSON.stringify({ miniaturized: true, bounds: [-2560, -360, 1280, 1440], main: [0, 25, 1920, 1055] }), stderr: "" }
+        : { stdout: JSON.stringify({ ok: true }), stderr: "" };
+    };
+    let verifies = 0;
+    const out = await openVerifiedPane(process.env.TMPDIR ?? "/tmp", {} as never, "w1", "", { ...env, PAI_T: "a" }, {} as never, {
+      ...base,
+      verify: (async () => (++verifies === 1 ? HIDDEN : CLEAN)) as never,
+      fixWindow: (id: string) => ensureWindowVisible(id + "-a", run),
+    });
+    expect(verifies).toBe(2);
+    expect(out).not.toMatch(/MINIMISED|OFF SCREEN/);
+    expect(calls[1]).toEqual(["1592-a", "0", "25", "1280", "1055"]);
+  });
+
+  it("window fully on screen but minimised: un-minimised, bounds untouched", async () => {
+    const { ensureWindowVisible } = await import("./pane.js");
+    const calls: string[][] = [];
+    const run = async (script: string, args: string[]) => {
+      calls.push(args);
+      return script.includes("main:")
+        ? { stdout: JSON.stringify({ miniaturized: true, bounds: [100, 100, 800, 600], main: [0, 25, 1920, 1055] }), stderr: "" }
+        : { stdout: JSON.stringify({ ok: true }), stderr: "" };
+    };
+    await ensureWindowVisible("77", run);
+    expect(calls[1]).toEqual(["77"]);
+  });
+
+  it("visible window: no fix attempted", async () => {
+    const { openVerifiedPane } = await import("./pane.js");
+    let fixed = 0;
+    await openVerifiedPane("/l", {} as never, "w1", "", env, {} as never, {
+      ...base,
+      verify: (async () => CLEAN) as never,
+      fixWindow: async () => { fixed++; return true; },
+    });
+    expect(fixed).toBe(0);
+  });
+
+  it("osascript failure: marks stay, start continues", async () => {
+    const { openVerifiedPane, ensureWindowVisible } = await import("./pane.js");
+    const run = async () => ({ stdout: "", stderr: "osascript error" });
+    let verifies = 0;
+    const out = await openVerifiedPane(process.env.TMPDIR ?? "/tmp", {} as never, "w1", "", env, {} as never, {
+      ...base,
+      verify: (async () => { verifies++; return HIDDEN; }) as never,
+      fixWindow: (id: string) => ensureWindowVisible(id + "-b", run),
+    });
+    expect(verifies).toBe(1);
+    expect(out).toMatch(/MINIMISED OFF SCREEN/);
+  });
+});

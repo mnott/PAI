@@ -2111,6 +2111,65 @@ export async function verifyPane(
   throw new Error(`pane verification failed: \`worker follow ${wid}\` is not running in the pane (${last})`);
 }
 
+
+const WINDOW_STATE_SCRIPT = `function run(argv) {
+    var app = Application("iTerm2");
+    var ws = app.windows(), w = null;
+    for (var i = 0; i < ws.length; i++) if (String(ws[i].id()) === argv[0]) w = ws[i];
+    if (!w) return JSON.stringify({ fail: "window " + argv[0] + " is gone" });
+    ObjC.import("AppKit");
+    var scr = $.NSScreen.screens, top = scr.objectAtIndex(0).frame.size.height;
+    var vf = scr.objectAtIndex(0).visibleFrame, b = w.bounds();
+    return JSON.stringify({
+        miniaturized: w.miniaturized(), bounds: [b.x, b.y, b.width, b.height],
+        main: [vf.origin.x, top - vf.origin.y - vf.size.height, vf.size.width, vf.size.height]
+    });
+}`;
+
+const WINDOW_SET_SCRIPT = `function run(argv) {
+    var app = Application("iTerm2");
+    var ws = app.windows(), w = null;
+    for (var i = 0; i < ws.length; i++) if (String(ws[i].id()) === argv[0]) w = ws[i];
+    if (!w) return JSON.stringify({ fail: "window " + argv[0] + " is gone" });
+    w.miniaturized = false;
+    if (argv.length > 1) w.bounds = { x: Number(argv[1]), y: Number(argv[2]), width: Number(argv[3]), height: Number(argv[4]) };
+    return JSON.stringify({ ok: true });
+}`;
+
+/** Where a window [x,y,w,h] must sit to lie fully inside frame [x,y,w,h]: unchanged when it already does, else the same size moved in (shrunk to the frame when larger). */
+export function boundsInside(b: number[], f: number[]): number[] {
+  const w = Math.min(b[2], f[2]);
+  const h = Math.min(b[3], f[3]);
+  const x = Math.min(Math.max(b[0], f[0]), f[0] + f[2] - w);
+  const y = Math.min(Math.max(b[1], f[1]), f[1] + f[3] - h);
+  return [x, y, w, h];
+}
+
+const fixedWindows = new Set<string>();
+
+/**
+ * Bring a minimised and/or off-screen iTerm window back: un-minimise it and move it fully inside the main
+ * display's visible frame (size kept when it fits). A window already fully on screen keeps its bounds.
+ * Once per window per process. Returns true when the window was changed.
+ */
+export async function ensureWindowVisible(
+  windowId: string,
+  run: (script: string, args: string[]) => Promise<{ stdout: string; stderr: string }> = osascript
+): Promise<boolean> {
+  if (fixedWindows.has(windowId)) return false;
+  fixedWindows.add(windowId);
+  const st = JSON.parse((await run(WINDOW_STATE_SCRIPT, [windowId])).stdout.trim()) as {
+    fail?: string; miniaturized?: boolean; bounds?: number[]; main?: number[];
+  };
+  if (st.fail || !st.bounds || !st.main) throw new Error(st.fail ?? "window state unreadable");
+  const target = boundsInside(st.bounds, st.main);
+  const moved = target.some((v, i) => v !== st.bounds![i]);
+  const args = moved ? [windowId, ...target.map(String)] : [windowId];
+  const res = JSON.parse((await run(WINDOW_SET_SCRIPT, args)).stdout.trim()) as { fail?: string };
+  if (res.fail) throw new Error(res.fail);
+  return true;
+}
+
 /** No iTerm2 or tmux reachable: the caller runs its command directly ("no terminal", not a violation). */
 export class NoTerminalError extends Error {}
 
@@ -2133,6 +2192,8 @@ export interface PaneSeam {
   command?: string;
   split?: typeof openPaneForWorker;
   verify?: typeof verifyPane;
+  /** Un-minimise / move a window back on screen (default: ensureWindowVisible). */
+  fixWindow?: (windowId: string) => Promise<boolean>;
   hostSelected?: (hostUid: string) => Promise<boolean>;
   daemon?: () => boolean;
   /** iTerm session of PAI's default worker window for a daemon-hosted caller (default: the operator's frontmost iTerm session). */
@@ -2248,7 +2309,19 @@ export async function openVerifiedPane(
     return `host tab not selected (iTerm session ${r.session})`;
   }
   try {
-    const where = await verify(hostUid, r.session, wid);
+    let where = await verify(hostUid, r.session, wid);
+    const hidden = where.match(/\b(MINIMISED|OFF SCREEN)\b/);
+    const winId = where.match(/^window (\S+) \[/)?.[1];
+    if (hidden && winId) {
+      try {
+        if (await (seam.fixWindow ?? ((id: string) => ensureWindowVisible(id)))(winId)) {
+          where = await verify(hostUid, r.session, wid);
+          process.stderr.write(`[pai worker] pane: window ${winId} was ${hidden[1]}; brought back: ${where}\n`);
+        }
+      } catch (e) {
+        process.stderr.write(`[pai worker] pane: window ${winId} is ${hidden[1]} and could not be brought back (${(e as Error).message.split("\n")[0]}); pane stays invisible\n`);
+      }
+    }
     placements.set(wid, "split");
     const shown = where.match(/\b(NOT SELECTED|MINIMISED|HIDDEN|OFF SCREEN)\b/g);
     if (shown) {
