@@ -325,3 +325,22 @@ describe("nested fixture repo inside the worker's worktree", () => {
     expect(decideWorkerGitGuard(`git add ${fixture}/a.txt && git commit -m y`, true, W, wr).blocked).toBe(false);
   });
 });
+
+describe("worker git guard: $(git rev-parse --show-toplevel) in cd", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "wgg-top-")));
+  const wr = join(root, "worktrees");
+  const wt = join(wr, "w1");
+  const sub = join(wt, "20 - Web", "Notes");
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(join(wt, ".git"), "gitdir: /nowhere\n");
+  const blocked = (c: string) => decideWorkerGitGuard(c, true, sub, wr).blocked;
+  it("resolves the own toplevel", () => {
+    expect(blocked('cd "$(git rev-parse --show-toplevel)/20 - Web/Notes"; git add x; git commit -m y')).toBe(false);
+    expect(blocked('cd "`git rev-parse --show-toplevel`/20 - Web"; git commit -m y')).toBe(false);
+  });
+  it("still fails closed otherwise", () => {
+    expect(blocked('cd "$(some-other-cmd)/x"; git commit -m y')).toBe(true);
+    expect(blocked("cd /elsewhere; git commit -m y")).toBe(true);
+    expect(blocked('cd "$(git rev-parse --show-toplevel)/../other"; git commit -m y')).toBe(true);
+  });
+});
