@@ -105,6 +105,9 @@ function overdueReason(s: WorkerStatus, nowMs: number, p: ReroutePolicy, sched: 
     const limit = p.queuedMaxMin > 0 ? p.queuedMaxMin : URGENT_QUEUED_MIN;
     return min >= limit ? `queued ${Math.floor(min)}m (operator priority)` : null;
   }
+  // a local write run the time budget stopped with no progress in its allowance is a stall like the no-edit one:
+  // it goes to the cloud (rerouteWorker continues a review-stopped run from its branch) instead of waiting for review.
+  if (s.state === "review" && s.needsReview && s.route?.local === true && !s.readOnly && s.deliverable !== "findings" && (s.last ?? "").startsWith("no progress in its")) return "no edit or commit in its time allowance";
   if (s.state !== "running") return null;
   if ((s.consecFails ?? 0) >= p.stallFailedCalls) return `${s.consecFails} failed tool calls in a row`;
   // Progress-based escalation (operator 2026-11-23): a decision counts model
