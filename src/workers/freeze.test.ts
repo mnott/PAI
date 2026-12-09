@@ -136,6 +136,42 @@ describe("freeze / thaw", () => {
     clearTestEnv();
   });
 
+  // forge APPS/PAI#41
+  it("never stops a pane-run job's tree (proxies under `pane exec pane-<id>` or a registered pane-run pid)", async () => {
+    const rows = [...ROWS, row(400, 102, "pai pane exec pane-bench --sock /x"), row(401, 400, "node capture-proxy-param.mjs"), row(410, 103, "bash bench.sh"), row(411, 410, "node capture-proxy-param.mjs"), row(105, 102, "node under-worker")];
+    const plan = planFreeze([st("L1", 100)], rows, [], 60, [410]);
+    const pids = plan.map((e) => e.pid);
+    for (const p of [400, 401, 410, 411]) expect(pids).not.toContain(p);
+    expect(pids).toContain(105);
+    // a worker started inside a pane-run job keeps its own tree
+    const inPane = [...rows, row(420, 410, "pai worker run W"), row(421, 420, "claude")];
+    expect(planFreeze([st("W", 420)], inPane, [], 60, [410]).map((e) => e.pid).sort()).toEqual([420, 421]);
+  });
+
+  it("skips a running --now worker; freezes the others", async () => {
+    const d = deps([]);
+    d.statuses = () => [st("L1", 100), st("L2", 200, { now: true })];
+    await freezeAll("/nonexistent-log", "t", undefined, d);
+    expect(sent.filter((x) => /^SIGSTOP:20[0-2]$/.test(x))).toEqual([]);
+    expect(sent).toContain("SIGSTOP:100");
+    expect(frozenSince("L2")).toBeUndefined();
+  });
+
+  it("freeze --for while frozen extends the deadline: max(old, now+X), never shortens", async () => {
+    await freezeAll("/nonexistent-log", "t", 10 * 60_000, deps([]));
+    const first = readFreeze()!.until!;
+    sent.length = 0;
+    now += 5 * 60_000;
+    const r = await freezeAll("/nonexistent-log", "t", 30 * 60_000, deps([]));
+    expect(readFreeze()!.until).toBe(now + 30 * 60_000);
+    expect(r.lines[0]).toMatch(/extended/);
+    expect(sent).toEqual([]);
+    const r2 = await freezeAll("/nonexistent-log", "t", 1 * 60_000, deps([]));
+    expect(readFreeze()!.until).toBe(now + 30 * 60_000);
+    expect(r2.lines[0]).toMatch(/kept/);
+    expect(first).toBeLessThan(readFreeze()!.until!);
+  });
+
   it("--only on ended ids writes no marker and says nothing to freeze", async () => {
     const r = await freezeAll("/nonexistent-log", "t", 60_000, deps(), ["gone-1", "gone-2"]);
     expect(r.total).toBe(0);
