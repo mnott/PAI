@@ -1,11 +1,12 @@
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { paiHomePath } from "../config/pai-home.js";
 import { aibrokerSocketPath, paiSocketPath } from "../runtime-paths.js";
-import { sandboxAllowWrite, sandboxSettings } from "./sandbox.js";
+import { sandboxAllowWrite, sandboxSettings, sandboxShimDir } from "./sandbox.js";
 import { slimProfileArgs } from "./slim-profile.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { rerunFromEnv, RERUN_OF_ENV } from "./reroute.js";
@@ -64,8 +65,7 @@ describe("worker sandbox", () => {
     expect(dflt.excludedCommands).toBeUndefined();
     expect(dflt.network.allowedDomains).toBeUndefined();
     const open = sandboxSettings({ enabled: true, allowWrite: [], network: "open" }, o, {}) as Record<string, any>;
-    expect(open.excludedCommands).toContain("ssh");
-    expect(open.excludedCommands).not.toContain("rsync");
+    expect(open.excludedCommands).toBeUndefined();
     expect(open.network.allowedDomains).toBeUndefined();
     expect(open.allowUnsandboxedCommands).toBe(false);
     const r = sandboxSettings({ enabled: true, allowWrite: [], network: "restricted" }, o, {}) as Record<string, any>;
@@ -74,19 +74,37 @@ describe("worker sandbox", () => {
     expect(r.filesystem.allowWrite).toEqual(open.filesystem.allowWrite);
   });
 
-  it("open: bare excludedCommands expand to `name:*` patterns; permission-rule patterns pass through unchanged", () => {
+  it("open: config excludedCommands pass through unchanged, no built-in network commands; restricted drops them", () => {
     const o = { cwd: "/wt", logDir: "/l", gitDir: null };
-    const open = sandboxSettings({ enabled: true, allowWrite: [], network: "open" }, o, {}) as Record<string, any>;
-    expect(open.excludedCommands).toContain("ssh");
-    expect(open.excludedCommands).toContain("ssh:*");
-    const rsync = sandboxSettings({ enabled: true, allowWrite: [], network: "open", excludedCommands: ["rsync"] }, o, {}) as Record<string, any>;
-    expect(rsync.excludedCommands).toContain("rsync");
-    expect(rsync.excludedCommands).toContain("rsync:*");
-    const pattern = sandboxSettings({ enabled: true, allowWrite: [], network: "open", excludedCommands: ["git push:*"] }, o, {}) as Record<string, any>;
-    expect(pattern.excludedCommands).toContain("git push:*");
-    expect(pattern.excludedCommands).not.toContain("git push:*:*");
+    const rsync = sandboxSettings({ enabled: true, allowWrite: [], network: "open", excludedCommands: ["rsync", "git push:*"] }, o, {}) as Record<string, any>;
+    expect(rsync.excludedCommands).toEqual(["rsync", "git push:*"]);
     const restricted = sandboxSettings({ enabled: true, allowWrite: [], network: "restricted", excludedCommands: ["rsync"] }, o, {}) as Record<string, any>;
     expect(restricted.excludedCommands).toBeUndefined();
+  });
+
+  it("ssh shim dir: open -> returned and first on PATH; restricted/disabled -> none", () => {
+    const o = { cwd: "/wt", logDir: "/l" };
+    const dir = sandboxShimDir({ enabled: true, allowWrite: [], network: "open" }, o, {});
+    expect(dir).toMatch(/scripts\/sandbox-shims$/);
+    expect(sandboxShimDir({ enabled: true, allowWrite: [], network: "restricted" }, o, {})).toBeUndefined();
+    expect(sandboxShimDir({ enabled: false, allowWrite: [], network: "open" }, o, {})).toBeUndefined();
+  });
+
+  it("ssh shim execs the real ssh through the sandbox proxy, plain without it or with explicit ProxyCommand/-J", () => {
+    const d = tmp();
+    const fake = join(d, "fake-ssh");
+    writeFileSync(fake, '#!/bin/sh\nfor a in "$@"; do printf "[%s]" "$a"; done\n');
+    chmodSync(fake, 0o755);
+    const shim = join(process.cwd(), "scripts/sandbox-shims/ssh");
+    const run = (env: Record<string, string>, ...args: string[]) =>
+      execFileSync(shim, args, { env: { PATH: "/usr/bin:/bin", PAI_SSH_SHIM_REAL: fake, ...env }, encoding: "utf8" });
+    const proxy = { SRT_SSH_PROXY_COMMAND: "nc proxy" };
+    expect(run(proxy, "-x", "host name", "true")).toBe(
+      "[-o][ControlMaster=no][-o][ControlPath=none][-o][ProxyCommand=/bin/sh -c 'eval \"${SRT_SSH_PROXY_COMMAND}\"' sh '%h' %p][-x][host name][true]",
+    );
+    expect(run({}, "-x", "h")).toBe("[-x][h]");
+    expect(run(proxy, "-o", "ProxyCommand=foo", "h")).toBe("[-o][ProxyCommand=foo][h]");
+    expect(run(proxy, "-J", "jump", "h")).toBe("[-J][jump][h]");
   });
 
   it("open + excludedCommands excludes them; open + allowedDomains allows exactly those, never *", () => {
@@ -102,7 +120,7 @@ describe("worker sandbox", () => {
     const o = { cwd: "/wt", logDir: "/l", gitDir: null };
     const cfg = { enabled: true, allowWrite: [], sessions: { mdf: { network: "open" as const, allowedDomains: ["h"] } } };
     const mdf = sandboxSettings(cfg, o, { PAI_WORKER_SANDBOX_SESSION: "mdf" }) as Record<string, any>;
-    expect(mdf.excludedCommands).toContain("ssh");
+    expect(mdf.excludedCommands).toBeUndefined();
     expect(mdf.network.allowedDomains).toEqual(["h"]);
     const other = sandboxSettings(cfg, o, { PAI_WORKER_SANDBOX_SESSION: "other" }) as Record<string, any>;
     expect(other.excludedCommands).toBeUndefined();
@@ -110,7 +128,7 @@ describe("worker sandbox", () => {
     const overridden = sandboxSettings(cfg, o, { PAI_WORKER_SANDBOX_SESSION: "mdf", PAI_WORKER_SANDBOX_NETWORK: "restricted" }) as Record<string, any>;
     expect(overridden.excludedCommands).toBeUndefined();
     const openEnv = sandboxSettings({ enabled: true, allowWrite: [], network: "restricted" }, o, { PAI_WORKER_SANDBOX_NETWORK: "open" }) as Record<string, any>;
-    expect(openEnv.excludedCommands).toContain("ssh");
+    expect(openEnv.excludedCommands).toBeUndefined();
   });
 
   it("orchestrate/plan (L1) gets no sandbox; implement does; an L2 born of an L1 stays sandboxed", () => {

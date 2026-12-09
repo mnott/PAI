@@ -17,6 +17,7 @@
     "!dist/**/*.map",
     "!dist/.prune-manifest.json",
     "templates",
+    "scripts/sandbox-shims",
     "bench",
     "antipatterns",
     "plugins",

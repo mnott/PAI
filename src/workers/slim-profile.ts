@@ -38,7 +38,7 @@ import { claudeHomeDir } from "../config/pai-home.js";
 import { isLoopbackUrl } from "../utils/loopback.js";
 import { localCompactWindow } from "./run-env.js";
 import { writePrivateFile } from "./settings-file.js";
-import { sandboxSettings } from "./sandbox.js";
+import { sandboxSettings, sandboxShimDir } from "./sandbox.js";
 import { claudeJsonPath } from "../config/claude-json.js";
 import { readMcpServers, runMcpConfigPath, writeScrubbedMcpConfig } from "./mcp.js";
 
@@ -168,6 +168,12 @@ export function slimSettings(
 /** The sandbox block for a run (workers.sandbox), or undefined when switched off. */
 function sandboxFor(logDir: string, cwd: string | undefined, env: NodeJS.ProcessEnv, className?: string): Record<string, unknown> | undefined {
   return sandboxSettings(readWorkersSection().workers.sandbox, { cwd, logDir, className }, env);
+}
+
+/** `dir:PATH` with the ssh shim first when the run is sandboxed with network open; else undefined. */
+export function sandboxShimPath(logDir: string, cwd: string | undefined, env: NodeJS.ProcessEnv, className?: string): string | undefined {
+  const dir = sandboxShimDir(readWorkersSection().workers.sandbox, { cwd, logDir, className }, env);
+  return dir ? `${dir}:${env.PATH ?? ""}` : undefined;
 }
 
 function noteHookCommand(logDir: string): string | undefined {
