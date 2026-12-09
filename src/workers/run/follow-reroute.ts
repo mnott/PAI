@@ -7,7 +7,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { isTerminal, loadStatus, saveStatus, type WorkerStatus } from "../status.js";
+import { isTerminal, loadStatus, loadStatuses, saveStatus, type WorkerStatus } from "../status.js";
 
 export interface FollowDeps {
   logDir: string;
@@ -67,11 +67,16 @@ export const FOLLOW_CHAIN_MAX = 8;
  * The one chain reader: `followReroute` walks it under a wait-for-announce deadline, `waitWorkers` re-reads it
  * on every poll (a continuation announced after the origin went terminal is picked up as it appears).
  */
+function continuationOf(logDir: string, id: string, seen: string[]): string | undefined {
+  // the forward link can be missing (lost by a racing final status write): the continuation still names its origin
+  return loadStatuses(logDir).find((s) => s.fallThroughOf === id && !seen.includes(s.id))?.id;
+}
+
 export function followChain(logDir: string, start: WorkerStatus): { cur: WorkerStatus; followed: string[] } {
   let cur = start;
   const followed: string[] = [];
   for (let hops = 0; hops < FOLLOW_CHAIN_MAX; hops++) {
-    const to = loadStatus(logDir, cur.id)?.fallThroughTo ?? cur.fallThroughTo;
+    const to = loadStatus(logDir, cur.id)?.fallThroughTo ?? cur.fallThroughTo ?? continuationOf(logDir, cur.id, followed);
     if (!to || followed.includes(to)) break;
     const next = loadStatus(logDir, to);
     if (!next) break;
