@@ -418,7 +418,7 @@ const runCommand: CommandDef = {
     { name: "approved-by", type: "string", value: "SESSION", summary: "During a local-only window (`pai budget local-only`): this cloud start carries the named session's standing approval — only the configured gatekeeper session (budget.gatekeeper, default PAI) lets it through; a one-time token from `pai budget approve` is consumed beside it" },
     { name: "label", type: "string", value: "TEXT", summary: "Short task label shown in ps, follow and the status line" },
     { name: "spec", type: "string", value: "FILE", summary: "Read the task from this file (or - for stdin) instead of -p" },
-    { name: "cwd", type: "string", value: "DIR", summary: "Directory the worker runs in (default: here)" },
+    { name: "cwd", type: "string", value: "DIR", summary: "Directory the worker runs in (default: here). The worker branches from that checkout's HEAD; for another base: git worktree add <dir> <branch>, then --cwd <dir>" },
     { name: "mcp", type: "string", value: "NAMES", summary: "MCP servers or sets this worker may use, comma-separated (see `pai worker mcp`)" },
     { name: "no-pane", type: "boolean", summary: "Ignored: every start needs a visible pane" },
     { name: "priority", type: "string", value: "high|normal|low", summary: "Priority when the provider is full or its local engine is shared (default: the session's workers.priority.sessions entry, else normal); never preempts a running worker; change it live with `pai worker priority <id> <level>`" },
