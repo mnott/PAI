@@ -186,6 +186,8 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
           branch: worktree.branch,
           worktreeBase: worktree.base,
           worktreeSnapshot: worktree.snapshot,
+          ...(worktree.snapshotOmitted?.length ? { snapshotOmitted: worktree.snapshotOmitted, snapshotSource: worktree.snapshotSource } : {}),
+          ...(worktree.snapshotSkipped ? { snapshotSkipped: worktree.snapshotSkipped } : {}),
         }
       : {}),
     ...(adopted ? { resumedFrom: a.resumeOf } : {}),

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
-import { addWorktree, assertWorkerEnded, mergeWorker, ownedTree, recordWorktree, worktreePath, WorkerRunningError } from "./worktree.js";
+import { addWorktree, assertWorkerEnded, worktreeSystemPrompt, mergeWorker, ownedTree, recordWorktree, worktreePath, WorkerRunningError } from "./worktree.js";
 import { asMergeReverted, MergeRevertedError, mergeExitCode } from "./merge-reverted.js";
 
 /** A sleep alive for the whole suite: its pid is the fake worker's live pid. */
@@ -688,6 +688,27 @@ describe("snapshot merge drift check", () => {
 });
 
 describe("addWorktree snapshot content", () => {
+  it("tells the worker about an oversized untracked dir, with the source path and in the status", () => {
+    const { repo, logDir } = fixture();
+    writeFileSync(join(repo, "f.txt"), "edited\n");
+    mkdirSync(join(repo, "Notes", "big"), { recursive: true });
+    for (let i = 0; i < 201; i++) writeFileSync(join(repo, "Notes", "big", `n${i}.txt`), "x\n");
+    const info = addWorktree(logDir, "snap-big", repo);
+    expect(existsSync(join(info.dir, "Notes"))).toBe(false);
+    const prompt = worktreeSystemPrompt("snap-big", info.branch, info.dir, info.snapshot, info);
+    expect(prompt).toContain(`Not in your worktree (too large for the snapshot): Notes/ — read it from ${join(repo, "Notes/")}`);
+    const st = recordWorktree(logDir, { id: "snap-big", cwd: repo } as WorkerStatus, info, true);
+    expect(st.snapshotOmitted?.join(";")).toContain("Notes/");
+    expect(st.snapshotSource).toBe(repo);
+  });
+
+  it("adds no notice when nothing was omitted", () => {
+    const { repo, logDir } = fixture();
+    writeFileSync(join(repo, "f.txt"), "edited\n");
+    const info = addWorktree(logDir, "snap-none", repo);
+    expect(worktreeSystemPrompt("snap-none", info.branch, info.dir, info.snapshot, info)).not.toContain("Not in your worktree");
+  });
+
   it("skips untracked build output, carries tracked edits and small untracked sources", () => {
     const { repo, logDir } = fixture();
     writeFileSync(join(repo, "f.txt"), "edited\n");

@@ -251,7 +251,7 @@ async function executeCliEngineRun(a: CodexArgs | OpencodeArgs, spec: CliEngineR
   const prompt =
     scratchPromptLine(scratch) + "\n\n" +
     (a.limit ? deadlinePromptLine(a.limit) + "\n\n" : "") +
-    (worktree ? worktreeSystemPrompt(wid, worktree.branch, worktree.dir, worktree.snapshot) + "\n\n" : "") +
+    (worktree ? worktreeSystemPrompt(wid, worktree.branch, worktree.dir, worktree.snapshot, worktree) + "\n\n" : "") +
     parsed.prompt;
 
   let status: WorkerStatus = {
@@ -291,6 +291,8 @@ async function executeCliEngineRun(a: CodexArgs | OpencodeArgs, spec: CliEngineR
           branch: worktree.branch,
           worktreeBase: worktree.base,
           worktreeSnapshot: worktree.snapshot,
+          ...(worktree.snapshotOmitted?.length ? { snapshotOmitted: worktree.snapshotOmitted, snapshotSource: worktree.snapshotSource } : {}),
+          ...(worktree.snapshotSkipped ? { snapshotSkipped: worktree.snapshotSkipped } : {}),
         }
       : {}),
     ...(a.specPath ? { spec: a.specPath } : {}),
