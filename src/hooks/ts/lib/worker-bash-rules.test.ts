@@ -846,6 +846,30 @@ describe("test-governance denial names existing test files to extend", () => {
     expect(d.decision).toBe("deny");
     expect((d as { reason?: string }).reason).toContain("Extend one of: src/a.test.ts");
   });
+  describe("relative target resolved beyond the hook cwd", () => {
+    const sedCmd = "sed -i '' 's/Math.min(...r)).toBeGreaterThan(2.5)/Math.min(...r)).toBeGreaterThan(2.2)/' tests/core.test.ts; bun test 2>&1 | tail -5";
+    it("allows the edit when cwd lacks tests/ but the worker worktree has the file", () => {
+      mkdirSync(join(repo, "tests"));
+      writeFileSync(join(repo, "tests", "core.test.ts"), "t\n");
+      const gone = join(base, "gone");
+      mkdirSync(gone);
+      const prev = process.env.PAI_WORKER_WORKTREE;
+      process.env.PAI_WORKER_WORKTREE = repo;
+      try {
+        expect(decideTestGovernance({ tool: "Bash", command: sedCmd, cwd: gone }).decision).toBe("allow");
+        expect(decideTestGovernance({ tool: "Bash", command: "sed -i '' 's/a/b/' tests/core.test.ts", cwd: join(repo, "src") }).decision).toBe("allow");
+      } finally {
+        if (prev === undefined) delete process.env.PAI_WORKER_WORKTREE;
+        else process.env.PAI_WORKER_WORKTREE = prev;
+      }
+    });
+    it("sed -i on a missing test file never counts as new", () => {
+      expect(decideTestGovernance({ tool: "Bash", command: "sed -i '' 's/a/b/' tests/x.test.ts", cwd: repo }).decision).toBe("allow");
+    });
+    it("a redirect creating a test file is still denied", () => {
+      expect(decideTestGovernance({ tool: "Bash", command: "echo x > tests/new.test.ts", cwd: repo }).decision).toBe("deny");
+    });
+  });
   describe("relocation is not a new test", () => {
     const cmd = (r: string) => `git show abc123:old/X.test.ts > ${join(r, "src", "moved", "X.test.ts")}`;
     const run = (command: string) => decideTestGovernance({ tool: "Bash", command, cwd: repo }).decision;
