@@ -147,6 +147,11 @@ export interface WorkerStatus {
   startBranch?: string | null;
   /** Whether `worktreeBase` is a snapshot of uncommitted checkout state, not HEAD. */
   worktreeSnapshot?: boolean | null;
+  /** Untracked paths the worktree snapshot left out, and the checkout they are relative to. */
+  snapshotOmitted?: string[];
+  snapshotSource?: string;
+  /** Why a dirty checkout was not snapshotted. */
+  snapshotSkipped?: string;
   /** Commits the worker made on its branch; set with `branch` on success. */
   commits?: number | null;
   /** Set by `pai worker merge` once the branch landed in the original checkout. */

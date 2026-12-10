@@ -355,7 +355,7 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
   const volatileInTask = headless && !target.provider.native && isLoopbackProvider(target.provider);
   const volatileParts = volatileInTask
     ? [
-        ...(worktree ? [worktreeSystemPrompt(wid, worktree.branch, worktree.dir, worktree.snapshot)] : []),
+        ...(worktree ? [worktreeSystemPrompt(wid, worktree.branch, worktree.dir, worktree.snapshot, worktree)] : []),
         ...(limit ? [deadlinePromptLine(limit)] : []),
         scratchPromptLine(scratch),
         noteTokenSentence(noteToken), // per-run token: measured 2026-10-20, it cut the shared prefix after 2.3k of 9k tokens
@@ -395,7 +395,7 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
       ...(slimArgs.length ? [WORKER_BRIEF] : []),
       ...(preamble ? [preambleBlock(preamble)] : []),
       ...(headless
-        ? [worktree ? (volatileInTask ? "" : worktreeSystemPrompt(wid, worktree.branch, worktree.dir, worktree.snapshot)) : inPlaceSystemPrompt()]
+        ? [worktree ? (volatileInTask ? "" : worktreeSystemPrompt(wid, worktree.branch, worktree.dir, worktree.snapshot, worktree)) : inPlaceSystemPrompt()]
         : []),
       ...(headless && limit && !volatileInTask ? [deadlinePromptLine(limit)] : []),
       ...(headless && !volatileInTask ? [scratchPromptLine(scratch)] : []),

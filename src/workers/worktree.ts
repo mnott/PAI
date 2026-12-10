@@ -235,6 +235,8 @@ export interface WorktreeInfo {
   snapshotSkipped?: string;
   /** Untracked paths the snapshot left out (build output, oversized directories). */
   snapshotOmitted?: string[];
+  /** The checkout the worktree was cut from (omitted paths are relative to it). */
+  snapshotSource?: string;
 }
 
 /** Live workers running in place (no worktree of their own) in the same checkout as `cwd`. */
@@ -459,7 +461,7 @@ export function addWorktree(logDir: string, id: string, cwd: string): WorktreeIn
   provisionDeps(logDir, id, cwd, dir);
   let startBranch = "";
   try { startBranch = git(cwd, ["symbolic-ref", "-q", "--short", "HEAD"]); } catch { /* detached */ }
-  return { dir, branch, base, snapshot: dirty, ...(startBranch ? { startBranch } : {}), ...(snapshotSkipped ? { snapshotSkipped } : {}), ...(omitted.length ? { snapshotOmitted: omitted } : {}) };
+  return { dir, branch, base, snapshot: dirty, ...(startBranch ? { startBranch } : {}), ...(snapshotSkipped ? { snapshotSkipped } : {}), ...(omitted.length ? { snapshotOmitted: omitted, snapshotSource: cwd } : {}) };
 }
 
 /**
@@ -598,6 +600,8 @@ export function recordWorktree(
     s.worktreeDir = info.dir;
     s.worktreeBase = info.base;
     s.worktreeSnapshot = info.snapshot;
+    if (info.snapshotOmitted?.length) { s.snapshotOmitted = info.snapshotOmitted; s.snapshotSource = info.snapshotSource; }
+    if (info.snapshotSkipped) s.snapshotSkipped = info.snapshotSkipped;
   } else if (safeCommitsSince(info.dir, info.base) > 0) {
     // a failed or killed run that committed (or was salvaged) keeps its work:
     // branch and worktree stay for `pai worker merge` / `discard`
@@ -3533,7 +3537,15 @@ function mustHaveBranch(logDir: string, id: string): WorkerStatus & Required<Pic
  * own branch (the no-commit rule holds for the main branch only), it must not
  * merge or push itself, and the parent or operator merges.
  */
-export function worktreeSystemPrompt(id: string, branch: string, dir: string, snapshot = false): string {
+export function snapshotOmittedNotice(info: Pick<WorktreeInfo, "snapshotOmitted" | "snapshotSource"> | null | undefined): string[] {
+  if (!info?.snapshotOmitted?.length || !info.snapshotSource) return [];
+  return info.snapshotOmitted.map((o) => {
+    const rel = o.replace(/ \(.*$/, "");
+    return `Not in your worktree (too large for the snapshot): ${rel} — read it from ${join(info.snapshotSource!, rel)}; copy only what you need into the worktree.`;
+  });
+}
+
+export function worktreeSystemPrompt(id: string, branch: string, dir: string, snapshot = false, omitted?: Pick<WorktreeInfo, "snapshotOmitted" | "snapshotSource"> | null): string {
   return [
     "You are running in your own git worktree:",
     `  ${dir} on branch ${branch} (worker id ${id}).`,
@@ -3546,6 +3558,7 @@ export function worktreeSystemPrompt(id: string, branch: string, dir: string, sn
           "This worktree was branched from a snapshot that includes files the parent checkout had uncommitted at spawn time — not just its last commit.",
         ]
       : []),
+    ...snapshotOmittedNotice(omitted),
   ].join("\n");
 }
 
