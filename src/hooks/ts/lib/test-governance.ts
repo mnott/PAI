@@ -19,8 +19,8 @@
  * `cp`/`mv` destinations, `touch`/`mkdir` targets, or an interpreter script
  * that writes one (python/node/ruby/perl, inline `-c`/`-e` or a /tmp script).
  * An in-place editor (`perl -i`, `sed -i`, `ruby -i`, …) edits its file
- * arguments: existing files are edits and always pass; only a target that
- * does not exist is treated as a new-test write. Unresolvable targets
+ * arguments: a target never creates a file (a missing one fails by itself), so these never count as a new test. A relative target missing under the hook cwd is also looked up in the worker worktree and the git toplevel. (Formerly: only a target that
+ * did not exist was a new-test write.) Unresolvable targets
  * (variables, globs) fail closed; `.pai-scratch/` and the worker's private
  * $TMPDIR pass, a bare /tmp path does not (shared across workers). Heredoc
  * bodies are data, not commands, so the guard reads a `cat > f <<EOF` start
@@ -43,6 +43,9 @@ import { isTestPath as auditIsTestPath } from "../../../testgov/audit.js";
 import { parseKept } from "../../../testgov/kept.js";
 import { parseCommand } from "./worker-guard.js";
 import { blankHeredocBodies } from "./heredoc.js";
+import { workersLogDir } from "../../../workers/paths.js";
+import { loadStatus } from "../../../workers/status.js";
+import { readWorkersSection } from "../../../workers/config.js";
 import { cwdAfterCds } from "./worker-git-guard.js";
 import { scriptWritesRepoCode } from "./orchestrator-script-writes.js";
 
@@ -352,14 +355,47 @@ function isRelocation(abs: string, cwd: string, command?: string): boolean {
   return gitOpInProgress(dir) || gitOpInProgress(cwd) || basenameInHead(abs, existsSync(cwd) ? cwd : dir);
 }
 
+/**
+ * Directories a relative target may also live in: the worker's own worktree
+ * (PAI_WORKER_WORKTREE, else the status' worktreeDir) and the git toplevel of
+ * the hook cwd. The hook cwd can be a directory that lacks the file (a removed
+ * parent worktree, a subdirectory); judging the path there made an existing
+ * test look new.
+ */
+function alternateRoots(here: string): string[] {
+  const roots: string[] = [];
+  if (process.env.PAI_WORKER_WORKTREE) roots.push(process.env.PAI_WORKER_WORKTREE);
+  const id = process.env.PAI_WORKER_ID;
+  if (id) {
+    try {
+      const logDir = process.env.PAI_WORKER_LOOP_DIR || workersLogDir(readWorkersSection().workers);
+      const dir = loadStatus(logDir, id)?.worktreeDir;
+      if (dir) roots.push(dir);
+    } catch {
+      // no status: other roots still apply
+    }
+  }
+  if (existsSync(here)) {
+    const top = git(here, ["rev-parse", "--show-toplevel"])?.trim();
+    if (top) roots.push(top);
+  }
+  return roots;
+}
+
 /** Why this Bash command creates a new test file outside scratch, or null. */
 export function bashCreatesNewTest(command: string, cwd: string): string | null {
   const vars = simpleAssignments(command);
-  const consider = (raw: string, at: number): boolean => {
+  const consider = (raw: string, at: number, inPlace = false): boolean => {
     const t = resolveVars(raw.replace(/^["']|["']$/g, ""), vars);
     if (t.startsWith("&") || t.startsWith("(") || t.startsWith("/dev/")) return false;
     const here = cwdAfterCds(command.slice(0, at), cwd);
-    const base = t.startsWith("/") || t.startsWith("$") || t.startsWith("~") ? t : join(here, t);
+    const relative_ = !(t.startsWith("/") || t.startsWith("$") || t.startsWith("~"));
+    let base = relative_ ? join(here, t) : t;
+    if (inPlace && !UNRESOLVABLE.test(base)) return false; // sed/perl -i never creates a file: a missing target fails by itself
+    if (relative_ && !existsSync(base) && !UNRESOLVABLE.test(base)) {
+      const alt = alternateRoots(here).map((r) => join(r, t)).find((p) => existsSync(p));
+      if (alt) base = alt;
+    }
     if (!looksLikeTest(base)) return false;
     lastTarget = base; // the hint list walks from the resolved target
     return !promoted(base, here) && !isRelocation(base, here, command); // a KEPT.md-promoted path is not an unkept new test
@@ -393,7 +429,7 @@ export function bashCreatesNewTest(command: string, cwd: string): string | null 
       // the file arguments sit after the interpreter word: resolve them with the
       // segment's own cd state (`cd test; sed -i '' f` edits test/f)
       const at = scan.indexOf(words[0]) + words[0].length;
-      for (const t of inPlaceEditTargets(words)) if (consider(t, at)) return denyText(lastTarget, cwd);
+      for (const t of inPlaceEditTargets(words)) if (consider(t, at, true)) return denyText(lastTarget, cwd);
     }
     for (const t of toolWriteTargets(words)) if (consider(t, 0)) return denyText(lastTarget, cwd);
   }
