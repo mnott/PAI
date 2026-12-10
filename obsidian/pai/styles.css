@@ -47,7 +47,9 @@
 .pai-zoom-stage { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; transform-origin: 0 0; }
 .pai-zoom-stage > * { max-width: 100%; max-height: 100%; }
 .pai-chat-num { text-align: right; font-variant-numeric: tabular-nums; }
-select.pai-chat-session { max-width: 9em; flex: none; font-size: 0.95em; }
+button.pai-chat-session { flex: none; max-width: 12em; display: inline-flex; align-items: center; gap: 2px; padding: 2px 10px; border: 1px solid var(--interactive-accent); border-radius: 12px; background: transparent; color: var(--interactive-accent); cursor: pointer; font-size: 0.95em; box-shadow: none; }
+button.pai-chat-session:hover, button.pai-chat-session:focus-visible { background: var(--background-modifier-hover); }
+button.pai-chat-session .pai-session-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pai-chat-head .pai-mode-chip { margin-left: auto; }
 /* replies take the full pane width; rendered markdown wraps normally */
 .pai-chat-list > .pai-chat-bubble.pai-chat-session { align-self: stretch; width: 100%; max-width: 100%; box-sizing: border-box; display: block; }

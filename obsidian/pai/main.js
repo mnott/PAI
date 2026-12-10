@@ -2,7 +2,7 @@
 // PAI plugin: chat with PAI sessions through the AIBroker app channel. Plain JS, no build step.
 // Ported from the chat part of rolodex-views; adds a hub session picker, thread-session binding and a Chat/ folder.
 const obsidian = require("obsidian");
-const { Plugin, FuzzySuggestModal, Notice, Modal, PluginSettingTab, Setting, ItemView, MarkdownRenderer, Keymap } = obsidian;
+const { Plugin, FuzzySuggestModal, Notice, Modal, PluginSettingTab, Setting, ItemView, MarkdownRenderer, Keymap, Menu } = obsidian;
 
 const VIEW_TYPE = "pai";
 const PLUGIN_ID = "pai";
@@ -296,6 +296,24 @@ function sessionOptions(sessions, { mode, allow, current, own } = {}) {
   return rows.map((r) => ({ id: r.id, label: r.label, selected: lc(r.id) === sel || (!!sel && lc(r.name) === sel) }));
 }
 
+const SESSION_HINT = "More sessions: allow them in settings (presenting mode)";
+// Menu rows for the session chip: [{id,label,checked,state?}] plus a trailing {hint,label} row in presenting mode.
+// state (busy/idle) comes from the hub sessions frame and only shows when present.
+function sessionMenuItems(sessions, opts = {}) {
+  const byId = new Map((Array.isArray(sessions) ? sessions : []).map((s) => [lc(s.id), s]));
+  const rows = sessionOptions(sessions, opts).map((o) => {
+    const s = byId.get(lc(o.id));
+    return { id: o.id, label: o.label, checked: o.selected, ...(s && typeof s.state === "string" && s.state ? { state: s.state } : {}) };
+  });
+  if (normMode(opts.mode) === "presenting") rows.push({ hint: true, label: SESSION_HINT });
+  return rows;
+}
+// title text of a menu row: a status dot (busy filled, idle hollow) before the name when the hub reported a state
+function sessionMenuTitle(r) {
+  if (!r.state) return r.label;
+  return (lc(r.state) === "busy" ? "\u25CF " : "\u25CB ") + r.label;
+}
+
 // ---- app channel client ----
 // WebSocket client for the AIBroker app channel. Everything external is injectable (tests).
 class ChatClient {
@@ -366,7 +384,7 @@ class ChatClient {
     if (f.type === "pong") return;
     if (f.type === "sessions") {
       if (Array.isArray(f.sessions)) {
-        this.sessions = f.sessions.filter((s) => s && (typeof s.id === "string" || typeof s.id === "number")).map((s) => ({ id: String(s.id), name: typeof s.name === "string" && s.name ? s.name : String(s.id), ...(typeof s.kind === "string" ? { kind: s.kind } : {}) }));
+        this.sessions = f.sessions.filter((s) => s && (typeof s.id === "string" || typeof s.id === "number")).map((s) => ({ id: String(s.id), name: typeof s.name === "string" && s.name ? s.name : String(s.id), ...(typeof s.kind === "string" ? { kind: s.kind } : {}), ...(typeof s.state === "string" && s.state ? { state: s.state } : {}) }));
         this.onSessions(this.sessions);
       }
       return;
@@ -793,11 +811,8 @@ class ChatView extends ItemView {
     const head = root.createDiv({ cls: "pai-chat-head" });
     this.dot = head.createSpan({ cls: "pai-chat-dot" });
     this.statusEl = head.createSpan({ cls: "pai-chat-status" });
-    this.sessionSel = head.createEl("select", { cls: "pai-chat-session", attr: { "aria-label": "Session", title: "Session this chat talks to" } });
-    const refresh = () => this.plugin.chat.requestSessions();
-    this.sessionSel.addEventListener("focus", refresh);
-    this.sessionSel.addEventListener("mousedown", refresh);
-    this.sessionSel.addEventListener("change", () => this.plugin.setThreadSession(this.sessionSel.value));
+    this.sessionChip = head.createEl("button", { cls: "pai-chat-session", attr: { "aria-label": "Switch session", title: "Switch session" } });
+    this.sessionChip.addEventListener("click", () => this.openSessionMenu());
     this.modeChip = head.createEl("button", { cls: "pai-mode-chip" });
     this.modeChip.addEventListener("click", () => this.toggleMode());
     head.createEl("button", { text: "Clear", cls: "pai-chat-clear" }).addEventListener("click", () => this.plugin.clearChat());
@@ -828,18 +843,34 @@ class ChatView extends ItemView {
     if (this.modeChip.toggleClass) this.modeChip.toggleClass("pai-mode-presenting", st.presenting);
     else if (this.modeChip.classList) this.modeChip.classList.toggle("pai-mode-presenting", st.presenting);
   }
-  // rebuilt only when the option list changed, so an open dropdown is not torn down by the 30 s refresh
+  // chip shows the thread's current session name + chevron; rebuilt only when the name changed
   renderSession() {
-    const sel = this.sessionSel;
-    if (!sel) return;
+    const chip = this.sessionChip;
+    if (!chip) return;
     const opts = this.plugin.sessionPickerOptions();
-    const key = JSON.stringify(opts);
-    if (key === this.sessKey) return;
-    this.sessKey = key;
-    sel.empty();
-    for (const o of opts) { const e = sel.createEl("option", { text: o.label, value: o.id }); if (o.selected) e.selected = true; }
     const hit = opts.find((o) => o.selected);
-    if (hit) sel.value = hit.id;
+    const name = hit ? hit.label : "Session";
+    if (name === this.sessKey) return;
+    this.sessKey = name;
+    chip.empty();
+    chip.createSpan({ cls: "pai-session-name", text: name });
+    chip.createSpan({ cls: "pai-session-chevron", text: " \u25BE" });
+  }
+  openSessionMenu() {
+    this.plugin.chat.requestSessions();
+    const rows = this.plugin.sessionMenuRows();
+    const menu = new Menu();
+    for (const r of rows) {
+      menu.addItem((it) => {
+        it.setTitle(r.hint ? r.label : sessionMenuTitle(r));
+        if (r.hint) { it.setDisabled(true); return; }
+        it.setChecked(!!r.checked);
+        it.onClick(() => { this.plugin.setThreadSession(r.id); this.renderSession(); });
+      });
+    }
+    const rc = this.sessionChip && this.sessionChip.getBoundingClientRect ? this.sessionChip.getBoundingClientRect() : { left: 0, bottom: 0 };
+    menu.showAtPosition({ x: rc.left, y: rc.bottom });
+    return menu;
   }
   updateChip() {
     this.updateModeChip();
@@ -1048,6 +1079,7 @@ class PaiChat extends Plugin {
     });
     this.addCommand({ id: "close-chat", name: "PAI: close chat", callback: () => this.closeChat() });
     this.addCommand({ id: "open-saved-chat", name: "PAI: open saved chat", callback: () => this.openSavedChat() });
+    this.addCommand({ id: "switch-session", name: "PAI: switch session", callback: () => this.openSessionMenu() });
     this.addCommand({ id: "open-chat", name: "PAI: open chat", callback: () => this.activateView() });
     this.addCommand({ id: "insert-chat-prompt", name: "PAI: insert chat prompt", callback: () => this.insertPrompt() });
     this.addCommand({ id: "migrate-chat", name: "PAI: migrate _chat to Chat", callback: async () => { const n = await this.runMigration(); new Notice(`PAI: moved ${n} notes`); } });
@@ -1169,6 +1201,15 @@ class PaiChat extends Plugin {
   sessionPickerOptions() {
     const th = this.store.active();
     return sessionOptions(this.chat.sessions, { mode: this.settings.chatMode, allow: this.allowedSessions(), current: th && th.session, own: this.chat.config && this.chat.config.session });
+  }
+  sessionMenuRows() {
+    const th = this.store.active();
+    return sessionMenuItems(this.chat.sessions, { mode: this.settings.chatMode, allow: this.allowedSessions(), current: th && th.session, own: this.chat.config && this.chat.config.session });
+  }
+  openSessionMenu() {
+    const l = this.app.workspace.getLeavesOfType(VIEW_TYPE).find((x) => x.view && x.view.openSessionMenu);
+    if (l) return l.view.openSessionMenu();
+    return this.activateView().then(() => { const n = this.app.workspace.getLeavesOfType(VIEW_TYPE).find((x) => x.view && x.view.openSessionMenu); if (n) n.view.openSessionMenu(); });
   }
   refreshSessions() {
     for (const l of this.app.workspace.getLeavesOfType(VIEW_TYPE)) if (l.view && l.view.renderSession) l.view.renderSession();
@@ -1323,7 +1364,7 @@ Object.assign(PaiChat, {
   VIEW_TYPE, CHAT_DIR, PRIVATE_DIR, LEGACY_DIR, DEFAULT_SETTINGS, PaiChatSettingTab,
   parseConfig, mergeConfig, backoffDelay, docContext, normaliseMarkdown, escapeTablePipes, markNumericCells,
   parsePrompts, resolvePrompt, InputHistory, PromptModal, ChatClient, ChatModel, ThreadStore, ChatView, ChatNoteModal,
-  normMode, modePrefix, modeChipState, attachChipState, sessionOptions,
+  normMode, modePrefix, modeChipState, attachChipState, sessionOptions, sessionMenuItems, sessionMenuTitle,
   chatFilePath, threadMode, modeMovedPath, migrateChatNotes, migrateLegacyChat, importRolodexState,
   threadMarkdown, parseChatNote, parseChatTag, parseProgress, chatNotes, relinkThreads,
 });

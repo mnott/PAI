@@ -11,6 +11,7 @@ class Base { constructor(a) { this.app = a; this.contentEl = null; } }
 const stub = {
   Plugin: class extends Base {}, ItemView: class extends Base { constructor(leaf) { super(); this.leaf = leaf; this.app = leaf && leaf.app; } },
   Modal: class extends Base {}, FuzzySuggestModal: class extends Base {}, PluginSettingTab: class extends Base {},
+  Menu: class { static last: any; items: any[] = []; shown = false; constructor() { (stub as any).Menu.last = this; } addItem(f: any) { const it: any = { title: "", checked: false, disabled: false, setTitle(t: string) { this.title = t; return this; }, setChecked(c: boolean) { this.checked = c; return this; }, setDisabled(d: boolean) { this.disabled = d; return this; }, onClick(f: any) { this.click = f; return this; } }; f(it); this.items.push(it); return this; } showAtPosition() { this.shown = true; } },
   Setting: class {}, Notice: class { constructor(m: string) { (globalThis as any).__paiNotices?.push(m); } }, MarkdownRenderer: { render: async () => {} }, Keymap: { isModEvent: () => false },
   setIcon: () => {}, TFile: class {},
 };
@@ -301,7 +302,8 @@ describe("ChatView header", () => {
       calls, store, chat, settings: { chatMode: mode, autoSaveChats: true, presentingSessions: [] }, history: new P.InputHistory(),
       get model() { return store.model(); }, notePath: () => "", configPath: () => "p",
       sessionPickerOptions() { const th = store.active(); return P.sessionOptions(chat.sessions, { mode: this.settings.chatMode, allow: ["Own"], current: th.session, own: "Own" }); },
-      setThreadSession(id: string) { calls.push(id); }, persist() {},
+      setThreadSession(id: string) { calls.push(id); store.setSession(id); }, persist() {},
+      sessionMenuRows() { const th = store.active(); return P.sessionMenuItems(chat.sessions, { mode: this.settings.chatMode, allow: ["Own"], current: th.session, own: "Own" }); },
     };
   }
   async function open(pl: any) {
@@ -311,40 +313,53 @@ describe("ChatView header", () => {
     await v.onOpen();
     return v;
   }
-  it("renders a pai-chat-session select in the header next to the mode chip, filtered by mode", async () => {
+  it("renders a session chip button with the current session name and chevron", async () => {
     const v = await open(plugin("presenting"));
     const head = v.contentEl.find("pai-chat-head");
-    const sel = head.find("pai-chat-session");
-    assert.ok(sel && sel.tag === "select");
+    const chip = head.find("pai-chat-session");
+    assert.equal(chip.tag, "button");
+    assert.equal(chip.attrs.title, "Switch session");
+    assert.equal(chip.find("pai-session-name").text, "Own");
+    assert.ok(chip.find("pai-session-chevron").text.includes("\u25BE"));
     assert.ok(head.find("pai-mode-chip"));
-    assert.deepEqual(sel.children.map((o: El) => o.text), ["Own"]);
     assert.equal(v.getViewType(), "pai");
     assert.equal(v.getDisplayText(), "PAI");
   });
-  it("private mode lists all; change, focus and mousedown wire to the plugin / hub request", async () => {
+  it("menu: presenting lists allowed sessions + disabled hint; private lists all, checks current", async () => {
+    const v = await open(plugin("presenting"));
+    let m = v.openSessionMenu();
+    assert.deepEqual(m.items.map((i: any) => i.title), ["Own", "More sessions: allow them in settings (presenting mode)"]);
+    assert.ok(m.items[0].checked);
+    assert.ok(m.items[1].disabled);
+    assert.ok(m.shown);
+    const v2 = await open(plugin("private"));
+    m = v2.openSessionMenu();
+    assert.deepEqual(m.items.map((i: any) => i.title), ["Own", "Other"]);
+    assert.deepEqual(m.items.map((i: any) => i.checked), [true, false]);
+  });
+  it("menu: status dot only when the hub frame has state", async () => {
+    const pl = plugin("private");
+    pl.chat.sessions = [{ id: "s1", name: "Own", state: "busy" }, { id: "s2", name: "Other", state: "idle" }, { id: "s3", name: "Z" }];
+    const m = (await open(pl)).openSessionMenu();
+    assert.deepEqual(m.items.map((i: any) => i.title), ["\u25CF Own", "\u25CB Other", "Z"]);
+  });
+  it("picking an item switches the thread session and updates the chip; chip click opens menu and asks hub", async () => {
     const pl = plugin("private");
     const v = await open(pl);
-    const sel = v.contentEl.find("pai-chat-session");
-    assert.deepEqual(sel.children.map((o: El) => o.text), ["Own", "Other"]);
-    sel.value = "s2";
-    sel.fire("change");
-    assert.deepEqual(pl.calls, ["s2"]);
     let asked = 0;
     pl.chat.requestSessions = () => { asked++; return true; };
-    sel.fire("focus"); sel.fire("mousedown");
-    assert.equal(asked, 2);
+    v.sessionChip.fire("click");
+    assert.equal(asked, 1);
+    const m = (stub as any).Menu.last;
+    m.items[1].click();
+    assert.deepEqual(pl.calls, ["s2"]);
+    assert.equal(pl.store.active().session, "s2");
+    assert.equal(v.sessionChip.find("pai-session-name").text, "Other");
   });
-  it("renderSession rebuilds only when the options changed and follows the thread session", async () => {
-    const pl = plugin("private");
-    const v = await open(pl);
-    const sel = v.contentEl.find("pai-chat-session");
-    const first = sel.children[0];
-    v.renderSession();
-    assert.equal(sel.children[0], first);
-    pl.store.setSession("s2");
-    v.renderSession();
-    assert.equal(sel.value, "s2");
-    assert.ok(sel.children.find((o: El) => o.value === "s2").selected);
+  it("chat client keeps state from the sessions frame", () => {
+    const { c, ws } = connected();
+    ws.onmessage({ data: JSON.stringify({ v: 1, type: "sessions", sessions: [{ id: "a", name: "A", state: "busy" }, { id: "b" }] }) });
+    assert.deepEqual(c.sessions, [{ id: "a", name: "A", state: "busy" }, { id: "b", name: "b" }]);
   });
 });
 
