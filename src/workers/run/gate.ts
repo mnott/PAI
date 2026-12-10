@@ -5,6 +5,8 @@
  */
 
 import { utilizationReader } from "../local-memory.js";
+import { IDLE_RESTART_MS, memoryReleaser } from "../memory-release.js";
+import { readRuntimeCommands, runtimeAtPort } from "../model-runtimes.js";
 import { loadWatchConfig } from "../../daemon/load-watch.js";
 import { isSmokeLabel } from "../../daemon/battery-guard.js";
 import { loadConfig } from "../../daemon/config.js";
@@ -817,6 +819,20 @@ async function runGatesInner(a: ExecuteArgs, wid: string, status: WorkerStatus, 
           preempt: () => { preemptLocal(logDir, target.providerName, wid); },
           urgent: () => loadStatus(logDir, wid)?.now === true,
           engineIdle: () => engineIdleFor(readSchedFile(logDir), Date.now(), capacityOf(config.capacity).idleAdmitMs),
+          releaseMemory: memoryReleaser(target.providerName, {
+            idle: () => engineIdleFor(readSchedFile(logDir), Date.now(), IDLE_RESTART_MS),
+            log: (line) => { process.stderr.write(`${line}\n`); },
+            restart: async () => {
+              const hp = providerHostPort(target.provider);
+              const runtime = hp ? runtimeAtPort(readRuntimeCommands(), hp.port) : undefined;
+              if (!runtime) return false;
+              const { defaultDeps, runtimeStartStop } = await import("../../router/cockpit-actions.js");
+              const deps = defaultDeps();
+              const stopped = await runtimeStartStop(runtime, "stop", deps, { caller: "memory-gate", allowStopped: true });
+              if (!stopped.ok) return false;
+              return (await runtimeStartStop(runtime, "start", deps, { caller: "memory-gate", allowStopped: true })).ok;
+            },
+          }),
           ...(isSmokeLabel(a.label) ? {} : { utilization: utilizationReader({ maxLoadPerCore: (() => { try { return loadWatchConfig(loadConfig().workers as unknown).maxLoadPerCore; } catch { return 3; } })(), memoryBudgetFraction: capacityOf(config.capacity).memoryBudgetFraction }) }),
         }
       : {}),

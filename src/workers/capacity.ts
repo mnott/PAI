@@ -699,6 +699,8 @@ export interface CapacityOpts {
   onQueued?: (q: QueuedFile | null) => void;
   /** Engine-idle admission: true while the local engine has had nothing in flight or queued for `config.idleAdmitMs` (engineIdleFor). Unset = never admits above the cap. */
   engineIdle?: () => boolean;
+  /** Called with the memory reason ("memory 106/102 GB") on each poll while the memory gate holds this run; may restart the idle model to release its cache (memory-release.ts). */
+  releaseMemory?: (reason: string) => Promise<boolean>;
   /** A started job coming back from a long tool run: its ticket goes to the head of the queue (ahead of every not-yet-started job; it holds context and a worktree) without preempting anyone. */
   returning?: boolean;
   /** True once the run was handed to another process (a reroute's follower): the wait ends without a grant and never returns. */
@@ -913,6 +915,10 @@ async function capacityGateInner(o: CapacityOpts): Promise<CapacityResult | null
       }
       await refresh();
       c = check();
+      const mem = pressure();
+      if (mem?.startsWith("memory") && o.releaseMemory) {
+        try { if (await o.releaseMemory(mem)) await refresh(); } catch { /* best effort: the run keeps waiting */ }
+      }
       if (admitted()) break;
       o.onWait?.(info());
       queued(paneQueued(info()));
