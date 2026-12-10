@@ -131,6 +131,15 @@ describe("worker sandbox", () => {
     expect(out).toBe(`[-S][${shimDir}/ssh][f][h:/p]`);
   });
 
+  it("curl shim execs the override curl with all args", () => {
+    const d = tmp();
+    const fake = join(d, "fake-curl");
+    writeFileSync(fake, '#!/bin/sh\nfor a in "$@"; do printf "[%s]" "$a"; done\n');
+    chmodSync(fake, 0o755);
+    const out = execFileSync(join(process.cwd(), "scripts/sandbox-shims/curl"), ["-sS", "https://x"], { env: { PATH: "/usr/bin:/bin", PAI_CURL_SHIM_REAL: fake }, encoding: "utf8" });
+    expect(out).toBe("[-sS][https://x]");
+  });
+
   it("orchestrate/plan (L1) gets no sandbox; implement does; an L2 born of an L1 stays sandboxed", () => {
     const o = { cwd: "/wt", logDir: "/l", gitDir: null };
     expect(sandboxSettings({ enabled: true, allowWrite: [] }, { ...o, className: "orchestrate" })).toBeUndefined();
