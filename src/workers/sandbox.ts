@@ -59,12 +59,6 @@ function gitCommonDir(cwd: string): string | null {
   }
 }
 
-export interface SandboxSessionCfg {
-  network?: "open" | "restricted";
-  excludedCommands?: string[];
-  allowedDomains?: string[];
-}
-
 /**
  * The sandbox config. `excludedCommands` runs those commands outside the
  * sandbox entirely — scp/sftp/rsync there bypass the write sandbox too.
@@ -74,8 +68,6 @@ export interface SandboxCfg {
   allowWrite: string[];
   network?: "open" | "restricted";
   excludedCommands?: string[];
-  allowedDomains?: string[];
-  sessions?: Record<string, SandboxSessionCfg>;
 }
 
 export interface SandboxOpts {
@@ -109,8 +101,7 @@ export function isOrchestratorClass(className?: string): boolean {
 }
 
 export function sandboxNetworkOpen(cfg: SandboxCfg, env: NodeJS.ProcessEnv): boolean {
-  const ses = env.PAI_WORKER_SANDBOX_SESSION ? cfg.sessions?.[env.PAI_WORKER_SANDBOX_SESSION] : undefined;
-  const network = env.PAI_WORKER_SANDBOX_NETWORK === "open" || env.PAI_WORKER_SANDBOX_NETWORK === "restricted" ? env.PAI_WORKER_SANDBOX_NETWORK : ses?.network ?? cfg.network ?? "restricted";
+  const network = env.PAI_WORKER_SANDBOX_NETWORK === "open" || env.PAI_WORKER_SANDBOX_NETWORK === "restricted" ? env.PAI_WORKER_SANDBOX_NETWORK : cfg.network ?? "open";
   return network === "open";
 }
 
@@ -122,6 +113,11 @@ export function sandboxShimDir(cfg: SandboxCfg, o: { cwd?: string; logDir: strin
   } catch {
     return undefined;
   }
+}
+
+/** Env for a run with the shim dir: PATH with it first (ssh, scp), RSYNC_RSH pointing at the ssh shim (rsync). */
+export function sandboxShimEnv(dir: string, path: string | undefined): { PATH: string; RSYNC_RSH: string } {
+  return { PATH: `${dir}:${path ?? ""}`, RSYNC_RSH: join(dir, "ssh") };
 }
 
 /** The `sandbox` settings block, or undefined when the sandbox is off. */
@@ -137,13 +133,11 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
   if (isOrchestratorClass(cls)) return undefined;
   // Claude Code's sandbox always confines Bash network to a local filtering proxy (no mDNSResponder
   // lookup, no raw outbound TCP): `ssh host` died "Could not resolve hostname … -65563" (2026-12-08).
-  // network "open" (opt-in, per session or per run) lets the proxy reach the allowedDomains, and ssh goes
-  // through it via the scripts/sandbox-shims/ssh shim (sandboxShimDir). Restricted (the default) has neither.
-  const ses = env.PAI_WORKER_SANDBOX_SESSION ? cfg.sessions?.[env.PAI_WORKER_SANDBOX_SESSION] : undefined;
+  // network "open" (the default) leaves the proxy unrestricted, and ssh/scp/rsync go through it via the
+  // scripts/sandbox-shims PATH shims (sandboxShimDir, RSYNC_RSH). "restricted" is the proxy only.
   const open = sandboxNetworkOpen(cfg, env);
   // Claude Code ignores excludedCommands in headless runs (no prompt can approve them); config entries pass through unchanged.
-  const excludedCommands = open ? [...new Set([...(cfg.excludedCommands ?? []), ...(ses?.excludedCommands ?? [])])] : undefined;
-  const allowedDomains = open ? [...new Set([...(cfg.allowedDomains ?? []), ...(ses?.allowedDomains ?? [])])] : undefined;
+  const excludedCommands = open ? cfg.excludedCommands : undefined;
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -166,11 +160,6 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
         aibrokerSocketPath(),
       ],
       allowLocalBinding: true,
-      ...(allowedDomains?.length ? { allowedDomains } : {}),
-      // open only: the proxy denies every host outside allowedDomains and ignores other sources. Without it Claude Code
-      // 2.1.331 feeds WebFetch(domain:*) from ~/.claude/settings.json into the proxy list (an open worker reached
-      // an unlisted host over ssh, 2026-12-09). Restricted runs are unchanged (no strictAllowlist).
-      ...(open ? { strictAllowlist: true } : {}),
     },
     filesystem: { allowWrite: sandboxAllowWrite({ ...o, extra: cfg.allowWrite }) },
   };

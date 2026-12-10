@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { paiHomePath } from "../config/pai-home.js";
 import { aibrokerSocketPath, paiSocketPath } from "../runtime-paths.js";
-import { sandboxAllowWrite, sandboxSettings, sandboxShimDir } from "./sandbox.js";
+import { sandboxAllowWrite, sandboxSettings, sandboxShimDir, sandboxShimEnv } from "./sandbox.js";
 import { slimProfileArgs } from "./slim-profile.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { rerunFromEnv, RERUN_OF_ENV } from "./reroute.js";
@@ -59,11 +59,13 @@ describe("worker sandbox", () => {
     for (const p of [paiHomePath("state", "pane-exec"), "/logs/w", "/tmp", "/private/tmp", paiSocketPath(), aibrokerSocketPath()]) expect(net.allowUnixSockets).toContain(p);
   });
 
-  it("restricted (default) excludes nothing and allows no domains; open excludes ssh & co, never rsync; write allowlist identical", () => {
+  it("default config is open: no host list, no strictAllowlist; restricted has the same write allowlist", () => {
     const o = { cwd: "/wt", logDir: "/l", gitDir: null };
     const dflt = sandboxSettings({ enabled: true, allowWrite: [] }, o, {}) as Record<string, any>;
     expect(dflt.excludedCommands).toBeUndefined();
     expect(dflt.network.allowedDomains).toBeUndefined();
+    expect(dflt.network.strictAllowlist).toBeUndefined();
+    expect(sandboxShimDir({ enabled: true, allowWrite: [] }, o, {})).toMatch(/sandbox-shims$/);
     const open = sandboxSettings({ enabled: true, allowWrite: [], network: "open" }, o, {}) as Record<string, any>;
     expect(open.excludedCommands).toBeUndefined();
     expect(open.network.allowedDomains).toBeUndefined();
@@ -107,31 +109,26 @@ describe("worker sandbox", () => {
     expect(run(proxy, "-J", "jump", "h")).toBe("[-J][jump][h]");
   });
 
-  it("open + excludedCommands excludes them; open + allowedDomains allows exactly those, never *", () => {
-    const o = { cwd: "/wt", logDir: "/l", gitDir: null };
-    const rsync = sandboxSettings({ enabled: true, allowWrite: [], network: "open", excludedCommands: ["rsync"] }, o, {}) as Record<string, any>;
-    expect(rsync.excludedCommands).toContain("rsync");
-    const domains = sandboxSettings({ enabled: true, allowWrite: [], network: "open", allowedDomains: ["mdf-system.ch"] }, o, {}) as Record<string, any>;
-    expect(domains.network.allowedDomains).toEqual(["mdf-system.ch"]);
-    expect(domains.network.allowedDomains).not.toContain("*");
-    expect(domains.network.strictAllowlist).toBe(true);
-    const restricted = sandboxSettings({ enabled: true, allowWrite: [], network: "restricted", allowedDomains: ["mdf-system.ch"] }, o, {}) as Record<string, any>;
-    expect(restricted.network.strictAllowlist).toBeUndefined();
+  it("env PAI_WORKER_SANDBOX_NETWORK overrides the config switch", () => {
+    const o = { cwd: "/wt", logDir: "/l" };
+    expect(sandboxShimDir({ enabled: true, allowWrite: [], network: "restricted" }, o, { PAI_WORKER_SANDBOX_NETWORK: "open" })).toMatch(/sandbox-shims$/);
+    expect(sandboxShimDir({ enabled: true, allowWrite: [] }, o, { PAI_WORKER_SANDBOX_NETWORK: "restricted" })).toBeUndefined();
   });
 
-  it("sessions: a named session opens its own network; another session stays restricted; env PAI_WORKER_SANDBOX_NETWORK overrides", () => {
-    const o = { cwd: "/wt", logDir: "/l", gitDir: null };
-    const cfg = { enabled: true, allowWrite: [], sessions: { mdf: { network: "open" as const, allowedDomains: ["h"] } } };
-    const mdf = sandboxSettings(cfg, o, { PAI_WORKER_SANDBOX_SESSION: "mdf" }) as Record<string, any>;
-    expect(mdf.excludedCommands).toBeUndefined();
-    expect(mdf.network.allowedDomains).toEqual(["h"]);
-    const other = sandboxSettings(cfg, o, { PAI_WORKER_SANDBOX_SESSION: "other" }) as Record<string, any>;
-    expect(other.excludedCommands).toBeUndefined();
-    expect(other.network.allowedDomains).toBeUndefined();
-    const overridden = sandboxSettings(cfg, o, { PAI_WORKER_SANDBOX_SESSION: "mdf", PAI_WORKER_SANDBOX_NETWORK: "restricted" }) as Record<string, any>;
-    expect(overridden.excludedCommands).toBeUndefined();
-    const openEnv = sandboxSettings({ enabled: true, allowWrite: [], network: "restricted" }, o, { PAI_WORKER_SANDBOX_NETWORK: "open" }) as Record<string, any>;
-    expect(openEnv.excludedCommands).toBeUndefined();
+  it("worker env: shim dir first on PATH and RSYNC_RSH is the ssh shim", () => {
+    const e = sandboxShimEnv("/x/sandbox-shims", "/usr/bin");
+    expect(e.PATH).toBe("/x/sandbox-shims:/usr/bin");
+    expect(e.RSYNC_RSH).toBe("/x/sandbox-shims/ssh");
+  });
+
+  it("scp shim passes -S <ssh shim> to the real scp", () => {
+    const d = tmp();
+    const fake = join(d, "fake-scp");
+    writeFileSync(fake, '#!/bin/sh\nfor a in "$@"; do printf "[%s]" "$a"; done\n');
+    chmodSync(fake, 0o755);
+    const shimDir = join(process.cwd(), "scripts/sandbox-shims");
+    const out = execFileSync(join(shimDir, "scp"), ["f", "h:/p"], { env: { PATH: "/usr/bin:/bin", PAI_SCP_SHIM_REAL: fake }, encoding: "utf8" });
+    expect(out).toBe(`[-S][${shimDir}/ssh][f][h:/p]`);
   });
 
   it("orchestrate/plan (L1) gets no sandbox; implement does; an L2 born of an L1 stays sandboxed", () => {
@@ -183,13 +180,13 @@ describe("worker sandbox", () => {
     expect(JSON.parse(readFileSync(args2[3]!, "utf8")).sandbox.allowUnsandboxedCommands).toBe(false);
   });
 
-  it("open network drops WebFetch(domain:...) from the generated permissions, restricted keeps them", () => {
+  it("open network keeps the user's WebFetch rules in the generated permissions", () => {
     const logDir = tmp();
     const wt = tmp();
     const user = join(logDir, "user.json");
     writeFileSync(user, JSON.stringify({ permissions: { allow: ["WebFetch(domain:*)", "WebFetch", "Bash(ls:*)"] } }));
     const open = slimProfileArgs(logDir, "o1", [], { PAI_WORKER_SANDBOX_NETWORK: "open" }, user, undefined, undefined, wt);
-    expect(JSON.parse(readFileSync(open[3]!, "utf8")).permissions.allow).toEqual(["WebFetch", "Bash(ls:*)"]);
+    expect(JSON.parse(readFileSync(open[3]!, "utf8")).permissions.allow).toEqual(["WebFetch(domain:*)", "WebFetch", "Bash(ls:*)"]);
     const closed = slimProfileArgs(logDir, "o2", [], { PAI_WORKER_SANDBOX_NETWORK: "restricted" }, user, undefined, undefined, wt);
     expect(JSON.parse(readFileSync(closed[3]!, "utf8")).permissions.allow).toEqual(["WebFetch(domain:*)", "WebFetch", "Bash(ls:*)"]);
   });
