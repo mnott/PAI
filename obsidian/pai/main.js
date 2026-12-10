@@ -209,6 +209,15 @@ async function saveReplyImages(app, images, mode, privateDir, now = Date.now()) 
   }
   return rels;
 }
+function renderScreen(el, sc) {
+  const d = el.createEl("details", { cls: "pai-chat-screen-block", attr: { open: "" } });
+  d.createEl("summary", { text: `Screen of ${sc.session} \u00B7 ${new Date(sc.ts).toTimeString().slice(0, 5)}` });
+  if (sc.image) {
+    const img = d.createEl("img", { cls: "pai-screen-img", attr: { src: "data:image/png;base64," + sc.image, alt: "Screen of " + sc.session } });
+    img.addEventListener("click", (ev) => { ev.preventDefault(); if (img.classList) img.classList.toggle("pai-screen-zoomed"); });
+  } else d.createEl("pre", { cls: "pai-screen-text", text: sc.text });
+  return d;
+}
 function renderImages(el, rels, app) {
   if (!rels || !rels.length) return null;
   const box = el.createDiv({ cls: "pai-chat-images" });
@@ -866,6 +875,9 @@ class ChatView extends ItemView {
     this.statusEl = head.createSpan({ cls: "pai-chat-status" });
     this.sessionChip = head.createEl("button", { cls: "pai-chat-session", attr: { "aria-label": "Switch session", title: "Switch session" } });
     this.sessionChip.addEventListener("click", () => this.openSessionMenu());
+    const cam = head.createEl("button", { cls: "pai-chat-screen", attr: { "aria-label": "Show session screen", title: "Show session screen" } });
+    if (obsidian.setIcon) obsidian.setIcon(cam, "camera"); else cam.setText("Screen");
+    cam.addEventListener("click", () => this.plugin.requestScreen());
     this.modeChip = head.createEl("button", { cls: "pai-mode-chip" });
     this.modeChip.addEventListener("click", () => this.toggleMode());
     head.createEl("button", { text: "Clear", cls: "pai-chat-clear" }).addEventListener("click", () => this.plugin.clearChat());
@@ -1043,6 +1055,8 @@ class ChatView extends ItemView {
       const mark = m.status === "pending" ? " …" : m.status === "error" ? " ! " + (m.error || "error") : "";
       b.createDiv({ cls: "pai-chat-time", text: time + mark });
     }
+    const cur = this.plugin.store.active();
+    for (const sc of (this.plugin.screens || [])) if (cur && lc(sc.session) === lc(cur.session)) renderScreen(el, sc);
     const pg = this.plugin.store.progressOf(this.plugin.store.active());
     if (pg) {
       const row = el.createDiv({ cls: "pai-chat-progress" });
@@ -1297,7 +1311,17 @@ class PaiChat extends Plugin {
     return tags;
   }
 
+  // ephemeral: screen snapshots live in memory only, never in the thread data or the chat note
+  requestScreen() {
+    const th = this.store.active();
+    return this.chat.rawSend({ v: 1, type: "screen", session: th ? th.session : undefined });
+  }
   async onFrame(f) {
+    if (f && f.type === "screen") {
+      (this.screens = this.screens || []).push({ session: String(f.session || ""), text: String(f.text || ""), image: typeof f.image === "string" && f.image ? f.image : "", ts: Date.now() });
+      this.refreshViews();
+      return;
+    }
     if (f && f.type === "reply" && Array.isArray(f.images) && f.images.length) {
       try { f.imageFiles = await saveReplyImages(this.app, f.images, normMode(this.settings.chatMode), this.settings.privateFolder); } catch (e) { console.error("pai: reply image save failed", e); }
     }

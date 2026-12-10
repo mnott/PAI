@@ -69,3 +69,10 @@ button.pai-chat-session .pai-session-name { font-weight: 700; overflow: hidden; 
 .pai-chat-bubble:hover .pai-chat-copy { display: block; }
 .pai-chat-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .pai-chat-img { max-width: 100%; max-height: 220px; border-radius: 6px; cursor: zoom-in; }
+
+button.pai-chat-screen { flex: none; padding: 2px 6px; background: transparent; box-shadow: none; cursor: pointer; }
+.pai-chat-screen-block { align-self: stretch; margin: 6px 0; border: 1px solid var(--background-modifier-border); border-radius: 6px; padding: 4px 8px; }
+.pai-chat-screen-block summary { cursor: pointer; font-size: 0.85em; opacity: 0.8; }
+.pai-screen-text { font-family: var(--font-monospace); font-size: 0.8em; white-space: pre; overflow-x: auto; margin: 4px 0 0; }
+.pai-screen-img { max-width: 100%; cursor: zoom-in; display: block; margin-top: 4px; }
+.pai-screen-img.pai-screen-zoomed { max-width: none; width: 200%; cursor: zoom-out; }
