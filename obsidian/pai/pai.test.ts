@@ -454,6 +454,22 @@ describe("chat text is selectable and copyable", () => {
     assert.ok(sel(".pai-chat-body"));
     assert.ok(!rules.some((r) => /pai-chat-foot|pai-chat-head|pai-mode-chip|pai-session/.test(r.sel) && /user-select:\s*text/.test(r.body)));
   });
+  it("mode chip is a bordered, filled chip in both modes", () => {
+    const css = readFileSync(join(here, "styles.css"), "utf8");
+    for (const sel of [".pai-mode-chip", ".pai-mode-chip.pai-mode-presenting"]) {
+      const m = css.match(new RegExp("^" + sel.replace(/\./g, "\\.") + " \\{([^}]*)\\}", "m"));
+      assert.ok(m, sel);
+      assert.match(m![1], /border:/); assert.match(m![1], /background:/);
+    }
+    assert.equal(P.modeChipState("presenting").text, "Live");
+    assert.equal(P.modeChipState("private").text, "Private");
+    assert.match(P.modeChipState("private").title, /Click to switch/);
+  });
+  it("hello frame carries the vault name, config name wins", () => {
+    const c = new P.ChatClient({ paneId: "p" }); c.vaultName = "MyVault"; c.setConfig(cfg);
+    assert.equal(c.helloFrame().name, "MyVault");
+    c.setConfig({ ...cfg, name: "Own" }); assert.equal(c.helloFrame().name, "Own");
+  });
   it("copyMessage writes the message text to the clipboard", async () => {
     let written: any = null;
     Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async (t: string) => { written = t; } } }, configurable: true, writable: true });

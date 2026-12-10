@@ -379,7 +379,7 @@ class ChatClient {
   }
   setConfig(config, error) { this.config = config || null; this.configError = error || ""; }
   setStatus(state, text) { this.status = { state, text }; this.onStatus(this.status); }
-  helloFrame() { return { v: 1, type: "hello", app: this.config.app, paneId: this.paneId, token: this.config.token }; }
+  helloFrame() { return { v: 1, type: "hello", app: this.config.app, name: this.config.name || this.vaultName || undefined, paneId: this.paneId, token: this.config.token }; }
   messageFrame(id, text, context, session) {
     const f = { v: 1, type: "message", id, session: session || this.config.session, text };
     if (context) f.context = context;
@@ -1153,6 +1153,7 @@ class PaiChat extends Plugin {
   onunload() { this.chat.disconnect(); }
 
   configDir() { return this.app.vault.configDir || ".obsidian"; }
+  vaultName() { try { const v = this.app && this.app.vault; return (v && v.getName && v.getName()) || ""; } catch (e) { return ""; } }
   configPath() { return `${(this.manifest && this.manifest.dir) || this.configDir() + "/plugins/" + PLUGIN_ID}/${CONFIG_FILE}`; }
   paiChatDir() { return `${this.configDir()}/plugins/${PAICHAT_ID}`; }
   oldPluginDir() { return `${this.configDir()}/plugins/${OLD_PLUGIN_ID}`; }
@@ -1192,7 +1193,7 @@ class PaiChat extends Plugin {
       }
       if (!(await adapter.exists(path))) { this.chat.setConfig(null, "file missing"); return; }
       const r = parseConfig(await adapter.read(path));
-      this.chat.setConfig(r.config, r.error ? `${path}: ${r.error}` : "");
+      this.chat.vaultName = this.vaultName(); this.chat.setConfig(r.config, r.error ? `${path}: ${r.error}` : "");
     } catch (e) {
       this.chat.setConfig(null, `${path}: ${e && e.message ? e.message : e}`);
     }
