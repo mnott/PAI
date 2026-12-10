@@ -470,3 +470,98 @@ describe("chat text is selectable and copyable", () => {
     assert.equal(written, "hello");
   });
 });
+
+describe("images", () => {
+  const BASE = "/vault";
+  function imgVault() {
+    const v = fakeVault({});
+    const bin = new Map<string, any>();
+    Object.assign(v.app.vault.adapter, {
+      writeBinary: async (p: string, b: any) => { bin.set(p, b); v.map.set(p, "bin"); },
+      getBasePath: () => BASE,
+      getResourcePath: (p: string) => "app://" + p,
+    });
+    return { ...v, bin };
+  }
+  const png = (type = "image/png") => ({ type, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer });
+  function view(mode: string, app: any) {
+    const store = new P.ThreadStore(null, null, "Own");
+    const pl: any = { app, store, settings: { chatMode: mode, privateFolder: "Chat/Private" } };
+    pl.attachImages = (files: any[], now?: number) => P.prototype.attachImages.call(pl, files, now);
+    const v: any = Object.create(P.ChatView.prototype);
+    v.plugin = pl; v.ta = new El("textarea");
+    return { v, pl };
+  }
+  it("paste writes Chat/attachments and appends the tag", async () => {
+    const { app, bin } = imgVault();
+    const { v } = view("presenting", app);
+    let prevented = false;
+    const tags = await v.onImages({ preventDefault: () => { prevented = true; } }, { files: [png()] });
+    assert.ok(prevented);
+    assert.equal(tags.length, 1);
+    const [p] = [...bin.keys()];
+    assert.match(p, /^Chat\/attachments\/\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d\.png$/);
+    assert.equal(v.ta.value, `[image: ${BASE}/${p}]`);
+  });
+  it("private mode writes under the private folder", async () => {
+    const { app, bin } = imgVault();
+    const { v } = view("private", app);
+    await v.onImages({ preventDefault() {} }, { files: [png("image/jpeg")] });
+    assert.match([...bin.keys()][0], /^Chat\/Private\/attachments\/.+\.jpg$/);
+  });
+  it("never overwrites an existing name", async () => {
+    const { app, bin } = imgVault();
+    const now = Date.UTC(2026, 0, 5, 9, 30);
+    const a = await P.saveImage(app, new ArrayBuffer(1), "png", "presenting", "", now);
+    const b = await P.saveImage(app, new ArrayBuffer(1), "png", "presenting", "", now);
+    assert.notEqual(a.rel, b.rel);
+    assert.match(b.rel, /-2\.png$/);
+    assert.equal(bin.size, 2);
+  });
+  it("non-image files are ignored without preventDefault", async () => {
+    const { app, bin } = imgVault();
+    const { v } = view("presenting", app);
+    let prevented = false;
+    const r = await v.onImages({ preventDefault: () => { prevented = true; } }, { files: [png("text/plain")] });
+    assert.deepEqual(r, []);
+    assert.ok(!prevented);
+    assert.equal(bin.size, 0);
+    assert.equal(v.ta.value, "");
+  });
+  it("splitImageTags strips tags and gives vault-relative paths", () => {
+    const { app } = imgVault();
+    const r = P.splitImageTags(`hi\n[image: ${BASE}/Chat/attachments/a b.png]`, app);
+    assert.equal(r.text, "hi");
+    assert.deepEqual(r.rels, ["Chat/attachments/a b.png"]);
+  });
+  it("reply frame with images is saved, routed and rendered as img", async () => {
+    const { app, bin } = imgVault();
+    const store = new P.ThreadStore(null, null, "Own");
+    const pl: any = { app, store, settings: { chatMode: "presenting", privateFolder: "Chat/Private", autoSaveChats: false }, persist() {}, refreshViews() {}, progressTimer: 0 };
+    const f: any = { type: "reply", text: "look", images: [{ name: "x", mime: "image/png", data: Buffer.from([9, 8, 7]).toString("base64") }, { mime: "image/bmp", data: "AA==" }] };
+    await P.prototype.onFrame.call(pl, f);
+    assert.equal(f.images, undefined);
+    assert.equal(bin.size, 1);
+    const msg = store.model().messages.find((m: any) => m.role === "session");
+    assert.equal(msg.images.length, 1);
+    const el = new El();
+    P.renderImages(el, msg.images, app);
+    const img = el.find("pai-chat-images").children[0];
+    assert.equal(img.tag, "img");
+    assert.equal(img.attrs.src, "app://" + msg.images[0]);
+  });
+  it("user message with image tag renders thumbnail and stripped text", () => {
+    const { app } = imgVault();
+    const { rels, text } = P.splitImageTags(`see\n[image: ${BASE}/Chat/attachments/q.png]`, app);
+    const el = new El();
+    P.renderImages(el, rels, app);
+    assert.equal(text, "see");
+    assert.equal(el.find("pai-chat-img").tag, "img");
+  });
+  it("commands have bare names; removed commands are gone", () => {
+    const src = readFileSync(join(here, "main.js"), "utf8");
+    const names = [...src.matchAll(/addCommand\(\{[^}]*?name: "([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(names.sort(), ["close chat", "continue in chat pane", "new chat", "open chat", "switch session"]);
+    for (const id of ["save-chat", "open-saved-chat", "insert-chat-prompt", "migrate-chat"]) assert.ok(!src.includes(`id: "${id}"`));
+  });
+});
