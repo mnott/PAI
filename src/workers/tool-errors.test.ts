@@ -125,6 +125,13 @@ describe("API/auth classification", () => {
   });
 });
 
+describe("sleep guard word order", () => {
+  it("'Blocked: sleep ...' is a model error, not a harness toolchain failure", () => {
+    const raw = "<tool_use_error>Blocked: sleep 45 followed by: ls -t ~/.pai/logs/workers/*.status head -3 ... To wait for a condition ... use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>";
+    expect(classifyToolError(rec({ tool: "Bash", raw }))).toMatchObject({ cls: "model", hint: "guard: sleep blocked" });
+  });
+});
+
 describe("harnessEvidence", () => {
   // A real harness sample: a PAI guard message carries the marker and may be called harness.
   it("matches a PAI guard deny", () => {
