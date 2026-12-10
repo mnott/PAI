@@ -61,6 +61,30 @@ export function startingLaunchers(statuses: WorkerStatus[], claudePid: number, p
   return out;
 }
 
+/** The claude pid this hook belongs to: CLAUDE_PID, else the nearest ancestor running claude, else the parent. */
+export function claudePidOf(env: NodeJS.ProcessEnv = process.env, ppid: number = process.ppid, psOut?: string): number {
+  const fromEnv = Number(env.CLAUDE_PID);
+  if (Number.isInteger(fromEnv) && fromEnv > 1) return fromEnv;
+  try {
+    const table = psOut ?? psTableOrNull("pid=,ppid=,command=") ?? "";
+    const rows = new Map<number, { ppid: number; command: string }>();
+    for (const line of table.split("\n")) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+      if (m) rows.set(Number(m[1]), { ppid: Number(m[2]), command: m[3] });
+    }
+    let cur = ppid;
+    for (let i = 0; i < 12 && cur > 1; i++) {
+      const r = rows.get(cur);
+      if (!r) break;
+      if (/^(?:\S*\/)?claude(?:\s|$)/.test(r.command)) return cur;
+      cur = r.ppid;
+    }
+  } catch {
+    /* fall through */
+  }
+  return ppid;
+}
+
 interface Params {
   claim: string;
   worker_id: string;
@@ -155,7 +179,7 @@ export function liveStateForSession(logDir: string, term: string, claudeSession 
     // a live `pai pane run` job of this session is running work too
     for (const r of livePaneRuns(logDir, term, claudeSession)) panes.push({ worker: r.id });
     // a `pai worker run` of this session that has not written its status file yet is starting, not absent
-    for (const pid of startingLaunchers(loadStatuses(logDir), process.ppid)) panes.push({ worker: `pane-launch-${pid}` });
+    for (const pid of startingLaunchers(loadStatuses(logDir), claudePidOf())) panes.push({ worker: `pane-launch-${pid}` });
     return { workers, panes, tickets };
   } catch {
     return null;
