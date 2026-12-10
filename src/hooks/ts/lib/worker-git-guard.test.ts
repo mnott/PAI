@@ -183,6 +183,16 @@ describe("worktree escape", () => {
     expect(deny("cd /Users/x/dev/PAI && git commit -m x")).toBe(true);
     expect(deny("git -C /Users/x/dev/PAI add -A")).toBe(true);
   });
+  it("keeps substitutions as one token so `git -C $(...) log` is read-only", () => {
+    expect(deny("git -C $(jq -r .worktreeDir ~/x.status) log --oneline -2")).toBe(false);
+    expect(deny("echo a; git -C $(jq -r .worktreeDir ~/x.status) log --oneline -2")).toBe(false);
+    expect(deny('git -C "$(pwd)" status')).toBe(false);
+    expect(deny("git -C $(echo $(pwd)) log")).toBe(false);
+    expect(deny("git -C `pwd` log")).toBe(false);
+    expect(deny("git -C $(cat a | head -1) log")).toBe(false);
+    expect(deny("git -C $(jq -r .worktreeDir ~/x.status) commit -m x")).toBe(true);
+    expect(deny("git -C $(echo $(pwd)) commit -m x")).toBe(true);
+  });
   it("allows read-only plumbing aimed at another repo; writes stay blocked", () => {
     const other = "/Users/x/dev/PAI";
     expect(deny(`git -C ${other} check-ignore -v x`)).toBe(false);
