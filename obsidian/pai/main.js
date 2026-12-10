@@ -376,10 +376,20 @@ class ChatClient {
     this.pinger = null;
     this.sessionTimer = null;
     this.stopped = true;
+    this.subscription = { sessions: [], active: "" };
   }
   setConfig(config, error) { this.config = config || null; this.configError = error || ""; }
   setStatus(state, text) { this.status = { state, text }; this.onStatus(this.status); }
   helloFrame() { return { v: 1, type: "hello", app: this.config.app, name: this.config.name || this.vaultName || undefined, paneId: this.paneId, token: this.config.token }; }
+  subscribeFrame() { return { v: 1, type: "subscribe", sessions: this.subscription.sessions, active: this.subscription.active }; }
+  // sessions of the open threads + the active one; sent when connected, re-sent on change and after every (re)connect
+  setSubscription(sessions, active) {
+    const list = [...new Set((sessions || []).filter(Boolean).map(String))];
+    const act = active ? String(active) : "";
+    const same = list.length === this.subscription.sessions.length && list.every((x, i) => x === this.subscription.sessions[i]) && act === this.subscription.active;
+    this.subscription = { sessions: list, active: act };
+    if (!same) this.rawSend(this.subscribeFrame());
+  }
   messageFrame(id, text, context, session) {
     const f = { v: 1, type: "message", id, session: session || this.config.session, text };
     if (context) f.context = context;
@@ -421,6 +431,7 @@ class ChatClient {
       this.pinger = this.t.setInterval(() => this.rawSend({ v: 1, type: "ping" }), PING_MS);
       this.sessionTimer = this.t.setInterval(() => this.requestSessions(), SESSIONS_MS);
       this.requestSessions();
+      if (this.subscription.sessions.length) this.rawSend(this.subscribeFrame());
       return;
     }
     if (f.type === "pong") return;
@@ -1145,6 +1156,7 @@ class PaiChat extends Plugin {
     this.registerEvent(this.app.workspace.on("file-open", chip));
     await this.loadConfig();
     this.store.setDefaultSession(this.chat.config ? this.chat.config.session : "");
+    this.syncSubscription();
     if (imported || fromPaiChat) await this.persist();
     if (fromPaiChat || this.configFromPaiChat) new Notice("PAI: settings and chats imported from pai-chat. The pai-chat plugin can be removed.");
     this.chat.connect();
@@ -1243,7 +1255,12 @@ class PaiChat extends Plugin {
 
   get model() { return this.store.model(); }
 
-  persist() { return this.saveData({ ...this.settings, paneId: this.paneId, ...this.store.toData(), inputHistory: this.history.items }); }
+  syncSubscription() {
+    if (!this.chat || !this.store) return;
+    const act = this.store.active();
+    this.chat.setSubscription(this.store.threads.map((t) => t.session), act && act.session);
+  }
+  persist() { this.syncSubscription(); return this.saveData({ ...this.settings, paneId: this.paneId, ...this.store.toData(), inputHistory: this.history.items }); }
 
   sessionPickerOptions() {
     const th = this.store.active();
