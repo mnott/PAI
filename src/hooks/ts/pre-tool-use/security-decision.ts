@@ -80,6 +80,9 @@ function resolveWorktreesRoot(): string | null {
 interface DetectionResult {
   blocked: boolean;
   requiresConfirmation?: boolean;
+  /** The rule lets an operator session through (logged as an allow). */
+  operatorAllow?: boolean;
+  ruleId?: string;
   warned?: boolean;
   category?: string;
   pattern?: string;
@@ -90,9 +93,9 @@ function detectAttack(content: string, ctx: { cwd?: string; sessionId?: string }
   const d = evaluate({ kind: 'tool_call', tool: 'Bash', input: { command: content }, cwd: ctx.cwd ?? process.cwd(), sessionId: ctx.sessionId }, { env: process.env, shellRules: RULES });
   if (d.mode !== 'enforce' || !d.rule) return { blocked: false };
   if (d.rule.timedOut) logSecurityEvent({ type: 'project_rule_timeout', note: `${d.patternId}: regex over the time guard, counted as a hit` });
-  const hit = { category: d.rule.category, pattern: d.rule.pattern };
+  const hit = { category: d.rule.category, pattern: d.rule.pattern, ruleId: d.patternId };
   if (d.rule.severity === 'block') return { blocked: true, ...hit };
-  if (d.rule.severity === 'confirm') return { blocked: false, requiresConfirmation: true, ...hit };
+  if (d.rule.severity === 'confirm') return { blocked: false, requiresConfirmation: true, operatorAllow: d.rule.operator === 'allow', ...hit };
   return { blocked: false, warned: true, ...hit };
 }
 
@@ -206,6 +209,20 @@ function decideInner(input: HookInput): Decision {
     });
 
     deny(`This command matched a security pattern (${result.category}). If this is legitimate, please rephrase the command.`);
+  }
+
+  if (result.requiresConfirmation && result.operatorAllow && process.env.PAI_WORKER !== '1') {
+    // the rule lets operator sessions through: no prompt, the hit stays in the events log
+    logSecurityEvent({
+      type: 'operator_allowed',
+      decision: 'allow',
+      rule: result.ruleId,
+      category: result.category,
+      pattern: result.pattern,
+      command: command.slice(0, 200),
+      session_id: input.session_id,
+    });
+    return ALLOW;
   }
 
   if (result.requiresConfirmation) {

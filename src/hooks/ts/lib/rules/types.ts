@@ -46,6 +46,10 @@ export interface Rule extends Partial<Lifecycle> {
   as_written?: boolean;
   /** Confirm rules only: skip commit messages, grep/rg patterns, echo/printf text and heredoc bodies written to a file (text that mentions the payload without running it). */
   text_ok?: boolean;
+  /** Confirm rules only: in an operator (non-worker) session a hit is allowed without a prompt, logged with the rule id. Default: the severity. */
+  operator?: "allow";
+  /** Confirm rules only: a worker hit is denied (also the default for confirm). */
+  worker?: "deny";
   /** Single-step rule for the after-the-fact scan: also test tool results (default: tool calls only). */
   results?: boolean;
   /** Legacy group name shown in deny messages and security events; defaults to the id. */

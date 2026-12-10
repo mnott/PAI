@@ -6,11 +6,16 @@ mode: enforce
 version: 1
 created: 2026-10-25
 severity: confirm
+operator: allow
+worker: deny
 flags: m
-match: /{{CMD}}crontab\s+(?:-\S+\s+)*[^\s|;&]+\.\w+(?:\s|$)/
+match: /{{CMD}}crontab\s+(?!(?:-\S+\s+)*-l\b)(?:-\S+\s+)*[^\s|;&]+\.\w+(?:\s|$)/
 reason: installing a crontab file persists a scheduled command
 tests:
   match:
     - crontab cronfile.txt
+    - sudo crontab /tmp/x.txt
   no_match:
     - crontab -l
+    - crontab -l > /tmp/backup.txt
+    - sudo crontab -l > backup.cron

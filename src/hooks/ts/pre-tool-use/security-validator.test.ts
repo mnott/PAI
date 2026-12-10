@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { execFile } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { decide } from "./security-decision.js";
+import { securityEventsPath } from "../lib/pai-paths.js";
 
 // The decision runs in-process (spawning bun per case stalled under load);
 // one async end-to-end case keeps the real stdin/exit-code contract covered.
@@ -20,6 +22,41 @@ describe("security-validator", () => {
       if (saved === undefined) delete process.env.PAI_WORKER; else process.env.PAI_WORKER = saved;
     }
   }
+
+  describe("crontab-persistence (operator allow, worker deny)", () => {
+    const eventLines = () => (existsSync(securityEventsPath()) ? readFileSync(securityEventsPath(), "utf8").split("\n").filter(Boolean) : []);
+    const asOperator = (command: string) => {
+      const saved = process.env.PAI_WORKER;
+      delete process.env.PAI_WORKER;
+      try {
+        return runHook(command);
+      } finally {
+        if (saved !== undefined) process.env.PAI_WORKER = saved;
+      }
+    };
+
+    it("allows an operator session without a prompt and logs the allow", () => {
+      const before = eventLines().length;
+      const { status, stdout } = asOperator("sudo crontab /tmp/x.cron");
+      expect(status).toBe(0);
+      expect(stdout).not.toContain("ask");
+      const added = eventLines().slice(before).map((l) => JSON.parse(l));
+      expect(added.some((e) => e.decision === "allow" && e.rule === "crontab-persistence")).toBe(true);
+    });
+
+    it("denies a worker", () => {
+      const { status } = runHook("sudo crontab /tmp/x.cron", { PAI_WORKER: "1" });
+      expect(status).toBe(2);
+    });
+
+    it("does not match a read redirected into a file", () => {
+      const before = eventLines().length;
+      const { status, stdout } = asOperator("crontab -l > /tmp/backup.txt");
+      expect(status).toBe(0);
+      expect(stdout).not.toContain("ask");
+      expect(eventLines().length).toBe(before);
+    });
+  });
 
   it("writes the deny reason to stderr with exit code 2", () => {
     const { status, stderr } = runHook("git stash", { PAI_WORKER: "1" });
