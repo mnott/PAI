@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { salvageNotes, worktreePath } from "./worktree.js";
+import { archiveWorktree, removeWorktree, salvageNotes, worktreePath } from "./worktree.js";
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
@@ -38,5 +38,64 @@ describe("build artefacts survive worktree cleanup", () => {
     expect(existsSync(join(repo, "build"))).toBe(false);
     expect(existsSync(join(leftovers, "build/foo"))).toBe(false);
     expect(lines.join("\n")).not.toContain("intermediates");
+  });
+
+  const setup = (id: string) => {
+    const base = mkdtempSync(join(tmpdir(), "scratchnotes-"));
+    const repo = join(base, "repo");
+    mkdirSync(repo, { recursive: true });
+    git(repo, ["init", "-q", "-b", "main"]);
+    git(repo, ["config", "user.email", "t@t"]);
+    git(repo, ["config", "user.name", "t"]);
+    writeFileSync(join(repo, ".gitignore"), "Notes/\n.pai-scratch/\nnode_modules/\n");
+    writeFileSync(join(repo, "f.txt"), "base\n");
+    git(repo, ["add", "."]);
+    git(repo, ["commit", "-qm", "base"]);
+    const logDir = join(base, "logs");
+    mkdirSync(join(logDir, "worktrees"), { recursive: true });
+    const dir = worktreePath(logDir, id);
+    git(repo, ["worktree", "add", "-q", "-B", `worker/${id}`, dir, "HEAD"]);
+    for (const [f, c] of [
+      [".pai-scratch/x.md", "scratch"],
+      [".pai-scratch/sub/n.txt", "deep"],
+      [".pai-scratch/bin.dat", "binary"],
+      [".pai-scratch/node_modules/p/r.md", "nm"],
+      ["Notes/y.md", "note"],
+    ]) {
+      mkdirSync(dirname(join(dir, f)), { recursive: true });
+      writeFileSync(join(dir, f), c);
+    }
+    return { repo, logDir, dir };
+  };
+  const check = (repo: string, id: string) => {
+    const s = join(repo, "Notes", "salvaged", id);
+    expect(readFileSync(join(s, ".pai-scratch/x.md"), "utf8")).toBe("scratch");
+    expect(readFileSync(join(s, ".pai-scratch/sub/n.txt"), "utf8")).toBe("deep");
+    expect(existsSync(join(s, ".pai-scratch/bin.dat"))).toBe(false);
+    expect(existsSync(join(s, ".pai-scratch/node_modules"))).toBe(false);
+    expect(readFileSync(join(repo, "Notes/y.md"), "utf8")).toBe("note");
+  };
+
+  it("salvageNotes copies .pai-scratch notes and Notes", () => {
+    const id = "20261210-000000-2";
+    const { repo, dir } = setup(id);
+    salvageNotes(repo, dir, id);
+    check(repo, id);
+  });
+
+  it("removeWorktree salvages before deleting", () => {
+    const id = "20261210-000000-3";
+    const { repo, dir } = setup(id);
+    removeWorktree(repo, dir, true);
+    expect(existsSync(dir)).toBe(false);
+    check(repo, id);
+  });
+
+  it("archiveWorktree salvages before deleting", () => {
+    const id = "20261210-000000-4";
+    const { repo, logDir, dir } = setup(id);
+    archiveWorktree(logDir, id, dir, `worker/${id}`);
+    expect(existsSync(dir)).toBe(false);
+    check(repo, id);
   });
 });

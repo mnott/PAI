@@ -20,7 +20,7 @@ import { removeScratch } from "./scratch.js";
 import { ensureNoSpotlightIndex } from "./no-index.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, renameSync, cpSync, chmodSync, symlinkSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir, platform } from "node:os";
 import { isLive, loadStatus, loadStatuses, ownsPid, refreshCachedStatus, saveStatus, statusPids, UNLABELED, type WorkerStatus } from "./status.js";
 import { currentWorkerId } from "./worker-id.js";
@@ -717,6 +717,51 @@ export function salvageIgnored(cwd: string, wtDir: string, id: string): SalvageI
   return { lines, failed };
 }
 
+/** `checkout` for a repo path that may be a `.git` dir. */
+function checkoutOf(repo: string): string {
+  return basename(repo) === ".git" ? dirname(repo) : repo;
+}
+
+/**
+ * Copy text notes (knowledge extensions) under the worktree's `.pai-scratch/`
+ * to `<cwd>/Notes/salvaged/<id>/<relative path>` before the tree is removed.
+ * Never overwrites; skips symlinks, node_modules-like dirs and oversized files.
+ */
+export function salvageScratchNotes(cwd: string, wtDir: string, id: string): string[] {
+  const lines: string[] = [];
+  const root = join(wtDir, ".pai-scratch");
+  if (!existsSync(root) || isSlotWorktree(wtDir)) return lines;
+  const destRoot = join(checkoutOf(cwd), "Notes", "salvaged", id);
+  const walk = (dir: string): void => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) {
+        if (!KNOWLEDGE_IGNORE_NAMES.includes(e.name) && !BUILD_INTERMEDIATE_NAMES.includes(e.name)) walk(p);
+        continue;
+      }
+      if (!e.isFile() || !KNOWLEDGE_SUFFIXES.some((x) => e.name.endsWith(x))) continue;
+      try {
+        if (lstatSync(p).size > REPORT_FILE_MAX_BYTES) continue;
+        const rel = relative(wtDir, p);
+        const dest = join(destRoot, rel);
+        if (existsSync(dest)) continue;
+        mkdirSync(dirname(dest), { recursive: true });
+        writeFileSync(dest, readFileSync(p));
+        lines.push(`salvaged ${rel} from worker ${id} to ${join("Notes", "salvaged", id, rel)}`);
+      } catch {
+        // best effort
+      }
+    }
+  };
+  try {
+    walk(root);
+  } catch {
+    // unreadable scratch: nothing to salvage
+  }
+  return lines;
+}
+
 /** Regenerable directories: dropped with the worktree, never carried back. */
 export const REGENERABLE_NAMES = [
   "node_modules", "dist", "build", ".build", "target", "__pycache__", ".venv", "venv", "DerivedData",
@@ -819,7 +864,7 @@ function fmtBytes(n: number): string {
 /** `salvageIgnored` for the merge path: best effort, returns the lines only. */
 export function salvageNotes(cwd: string, wtDir: string, id: string): string[] {
   const out = salvageOutputs(cwd, wtDir, id);
-  return [...out, ...salvageIgnored(cwd, wtDir, id).lines];
+  return [...out, ...salvageIgnored(cwd, wtDir, id).lines, ...salvageScratchNotes(cwd, wtDir, id)];
 }
 
 /** What a worker worktree carries that nothing else does. */
@@ -1042,7 +1087,7 @@ function preserveScratchReports(logDir: string, dir: string): string[] {
 }
 
 /** Remove a worktree directory from git's books and the filesystem. */
-function removeWorktree(cwd: string, dir: string, force: boolean): void {
+export function removeWorktree(cwd: string, dir: string, force: boolean): void {
   // a findings worker's report (*.md under .pai-scratch/) must outlive the tree:
   // copy it to <logDir>/findings/<chain root>/ before anything below deletes it
   try {
@@ -1052,6 +1097,14 @@ function removeWorktree(cwd: string, dir: string, force: boolean): void {
     if (basename(dirname(d)) === "worktrees") for (const p of preserveScratchReports(logDir, d)) console.error(`preserved report: ${p}`);
   } catch {
     // best effort: a copy failure must not block the removal
+  }
+  // every removal path salvages text notes (Notes/, .pai-scratch/) first; idempotent after an earlier salvageNotes
+  try {
+    const id = basename(resolve(dir));
+    const co = checkoutOf(cwd);
+    for (const l of [...salvageIgnored(co, dir, id).lines, ...salvageScratchNotes(co, dir, id)]) console.error(l);
+  } catch {
+    // best effort
   }
   // one-time tests die with the tree: a worker's .pai-scratch/ (gitignored,
   // never committed) is discarded here on merge, discard and gc alike
@@ -3824,7 +3877,7 @@ export function archiveWorktree(logDir: string, id: string, dir: string, branch:
   const salvage = salvageIgnored(checkout, dir, id);
   if (salvage.failed.length) throw new Error(`cannot salvage ${salvage.failed.join(", ")}`);
   git(repo, ["update-ref", target, tip]);
-  const notes = [...outputs, ...salvage.lines];
+  const notes = [...outputs, ...salvage.lines, ...salvageScratchNotes(checkout, dir, id)];
   if (knowledge.commits.length || knowledge.dirty.length) {
     notes.push(`archived ${knowledge.commits.length} commit(s), ${knowledge.dirty.length} uncommitted file(s) of worker ${id} in ${target}`);
   }
