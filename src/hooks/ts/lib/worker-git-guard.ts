@@ -175,20 +175,35 @@ function segmentWritesGit(segment: string, rest: string[]): boolean {
   }
 }
 
-/** Splits on &&, ||, ;, | and newlines outside quotes. */
+/** Splits on &&, ||, ;, | and newlines outside quotes, `$(...)` and backticks. */
 export function splitSegments(command: string): string[] {
   const out: string[] = [];
   let cur = "";
   let quote = "";
+  let depth = 0;
+  let tick = false;
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
-    if (quote) {
+    if (quote === "'") {
+      if (c === "'") quote = "";
+      cur += c;
+    } else if (c === "$" && command[i + 1] === "(") {
+      depth++;
+      cur += "$(";
+      i++;
+    } else if (c === ")" && depth > 0) {
+      depth--;
+      cur += c;
+    } else if (c === "`") {
+      tick = !tick;
+      cur += c;
+    } else if (quote) {
       if (c === quote) quote = "";
       cur += c;
     } else if (c === '"' || c === "'") {
       quote = c;
       cur += c;
-    } else if (c === "&" || c === "|" || c === ";" || c === "\n") {
+    } else if (depth === 0 && !tick && (c === "&" || c === "|" || c === ";" || c === "\n")) {
       out.push(cur);
       cur = "";
     } else cur += c;
@@ -197,9 +212,52 @@ export function splitSegments(command: string): string[] {
   return out.map((s) => s.trim()).filter(Boolean);
 }
 
-/** Whitespace tokens with surrounding quotes removed. */
+/** Whitespace tokens; quotes, `$(...)` (nested) and backtick substitutions stay inside one token; surrounding quotes removed. */
 function tokenize(segment: string): string[] {
-  return (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((t) => t.replace(/^(["'])(.*)\1$/, "$2"));
+  const toks: string[] = [];
+  let cur = "";
+  let has = false;
+  let quote = "";
+  let depth = 0;
+  let tick = false;
+  const flush = () => {
+    if (has) toks.push(cur);
+    cur = "";
+    has = false;
+  };
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i];
+    if (quote === "'") {
+      if (c === "'") quote = "";
+      else cur += c;
+    } else if (c === "$" && segment[i + 1] === "(") {
+      depth++;
+      cur += "$(";
+      has = true;
+      i++;
+    } else if (c === ")" && depth > 0) {
+      depth--;
+      cur += c;
+    } else if (c === "`") {
+      tick = !tick;
+      cur += c;
+      has = true;
+    } else if (quote === '"') {
+      if (c === '"' && depth === 0) quote = "";
+      else cur += c;
+    } else if (c === '"' || c === "'") {
+      if (depth === 0 && !tick) {
+        quote = c;
+        has = true;
+      } else cur += c;
+    } else if (/\s/.test(c) && depth === 0 && !tick) flush();
+    else {
+      cur += c;
+      has = true;
+    }
+  }
+  flush();
+  return toks;
 }
 
 /** Nearest ancestor of `dir` (inclusive) holding a `.git`, as `git rev-parse --show-toplevel` finds it. */
