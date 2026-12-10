@@ -124,6 +124,54 @@ export interface RuntimeOpDeps {
   runCmd: (cmd: string, timeoutMs?: number) => Promise<number | null>;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
+  /** pids listening on a TCP port (optional: absent = no drain wait) */
+  listeners?: (port: number) => Promise<number[]>;
+  /** is the pid still alive */
+  pidAlive?: (pid: number) => boolean;
+  /** SIGKILL exactly these pids */
+  killPids?: (pids: number[]) => void;
+}
+
+export const RUNTIME_DRAIN_TIMEOUT_MS = 30_000;
+export const RUNTIME_DRAIN_POLL_MS = 250;
+
+/** The TCP port a runtime serves: its ready URL's port, else the `-iTCP:<port>` of its stop command. */
+export function runtimePort(cmd: RuntimeCommands): number | undefined {
+  if (cmd.ready && readyIsUrl(cmd.ready)) {
+    try {
+      const p = Number(new URL(cmd.ready).port);
+      if (p) return p;
+    } catch { /* not a URL */ }
+  }
+  const m = /-iTCP:(\d+)/.exec(cmd.stop ?? "");
+  return m ? Number(m[1]) : undefined;
+}
+
+/** Wait until none of `pids` is alive and nothing listens on `port`, bounded; on timeout SIGKILL exactly `pids` (when `kill`). */
+export async function waitDrained(
+  port: number,
+  pids: number[],
+  deps: RuntimeOpDeps,
+  kill: boolean,
+  timeoutMs = RUNTIME_DRAIN_TIMEOUT_MS,
+  pollMs = RUNTIME_DRAIN_POLL_MS
+): Promise<{ drained: boolean; killed: number[] }> {
+  if (!deps.listeners || !deps.pidAlive) return { drained: true, killed: [] };
+  const gone = async (): Promise<boolean> => !pids.some((p) => deps.pidAlive!(p)) && (await deps.listeners!(port)).length === 0;
+  const deadline = deps.now() + timeoutMs;
+  while (!(await gone())) {
+    if (deps.now() >= deadline) {
+      const alive = pids.filter((p) => deps.pidAlive!(p));
+      if (kill && alive.length && deps.killPids) {
+        deps.killPids(alive);
+        await deps.sleep(pollMs);
+        return { drained: await gone(), killed: alive };
+      }
+      return { drained: false, killed: [] };
+    }
+    await deps.sleep(pollMs);
+  }
+  return { drained: true, killed: [] };
 }
 
 export const RUNTIME_READY_TIMEOUT_MS = 120_000;
@@ -215,6 +263,20 @@ export const liveRuntimeOpDeps: RuntimeOpDeps = {
   },
   now: () => Date.now(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  listeners: (port) =>
+    new Promise((resolve) => {
+      const child = spawn("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { env: userToolEnv(), stdio: ["ignore", "pipe", "ignore"] });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.on("error", () => resolve([]));
+      child.on("close", () => resolve(out.split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 0)));
+    }),
+  pidAlive: (pid) => {
+    try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+  },
+  killPids: (pids) => {
+    for (const p of pids) try { process.kill(p, "SIGKILL"); } catch { /* gone */ }
+  },
 };
 
 const closeFd = (fd: number): void => {
@@ -255,15 +317,31 @@ export async function runRuntimeOp(
   commands: Record<string, RuntimeCommands>,
   deps: RuntimeOpDeps,
   home: string,
-  opts: { model?: string; readyTimeoutMs?: number } = {}
+  opts: { model?: string; readyTimeoutMs?: number; drainTimeoutMs?: number } = {}
 ): Promise<{ ok: boolean; message: string }> {
   const cmd = commands[runtime];
   if (!cmd || !cmd[op]) return { ok: false, message: `no ${op} command configured for ${runtime} (models.runtimes.${runtime}.${op})` };
   const argv = runtimeOpArgv(cmd[op]!, opts.model);
   const logPath = runtimeLogFile(home, runtime);
   if (op === "stop") {
+    const port = runtimePort(cmd);
+    const before = port && deps.listeners ? await deps.listeners(port) : [];
     const { code } = await deps.runShell(runtimeStopLine(cmd, argv.join(" ")), logPath);
-    return { ok: code === 0 || code === null, message: `${runtime} stopped${code ? ` (exit ${code})` : ""} — ${logPath}` };
+    let note = "";
+    let ok = code === 0 || code === null;
+    if (port && before.length) {
+      const d = await waitDrained(port, before, deps, true, opts.drainTimeoutMs);
+      if (d.killed.length) note = ` — did not exit in time, SIGKILL ${d.killed.join(",")}`;
+      if (!d.drained) { ok = false; note += ` — port ${port} still held`; }
+    }
+    return { ok, message: `${runtime} stopped${code ? ` (exit ${code})` : ""}${note} — ${logPath}` };
+  }
+  // a server still shutting down holds the port: wait for it (bounded) unless it already answers
+  const sport = runtimePort(cmd);
+  if (sport && deps.listeners) {
+    const held = await deps.listeners(sport);
+    const answering = held.length > 0 && cmd.ready ? (readyIsUrl(cmd.ready) ? await deps.getUrl(cmd.ready) : (await deps.runCmd(cmd.ready)) === 0) : false;
+    if (held.length && !answering) await waitDrained(sport, held, deps, false, opts.drainTimeoutMs);
   }
   // start: the command is usually a server that never exits, so it is spawned, not awaited;
   // an exit before ready is a failure (exit 0 only when ready then still answers, as a launcher that daemonizes)
