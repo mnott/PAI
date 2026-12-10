@@ -96,6 +96,13 @@ describe("a hand extend (pai worker extend) on a live run", () => {
     expect([mem.budgetMin, mem.maxMinutes]).toEqual([150, 150]);
   });
 
+  it("saveStatus keeps routeIntent/routeNow when a fresh copy for the same id lacks them", () => {
+    saveStatus(logDir, mk({ routeIntent: "cloud", routeNow: true }));
+    saveStatus(logDir, mk());
+    const disk = loadStatus(logDir, "x1")!;
+    expect([disk.routeIntent, disk.routeNow]).toEqual(["cloud", true]);
+  });
+
   it("raises maxMinutes and moves deadlineAt by the difference, capped at timeBudget.cap", () => {
     const st = mk();
     expect(applyHandExtend(st, 150, 240)).toEqual({ minutes: 150, capped: false });
