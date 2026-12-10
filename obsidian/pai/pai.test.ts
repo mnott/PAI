@@ -342,6 +342,32 @@ describe("ChatView header", () => {
     assert.equal(v.getViewType(), "pai");
     assert.equal(v.getDisplayText(), "PAI");
   });
+  it("camera button sends screen frame; reply renders image or text, ephemeral", async () => {
+    const pl: any = plugin("presenting");
+    pl.requestScreen = () => P.prototype.requestScreen.call(pl);
+    pl.refreshViews = () => {};
+    pl.chat.connect(); const ws = FakeWS.last; ws.onopen();
+    ws.onmessage({ data: JSON.stringify({ v: 1, type: "ready" }) });
+    const v = await open(pl);
+    const cam = v.contentEl.find("pai-chat-screen");
+    assert.equal(cam.attrs.title, "Show session screen");
+    assert.equal(cam.attrs["aria-label"], "Show session screen");
+    cam.fire("click");
+    const sess = pl.store.active().session;
+    assert.deepEqual(ws.sent.filter((x: any) => x.type === "screen"), [{ v: 1, type: "screen", session: sess }]);
+    const before = JSON.stringify(pl.store.toData());
+    await P.prototype.onFrame.call(pl, { v: 1, type: "screen", session: sess, text: "t1", image: "QUJD" });
+    await P.prototype.onFrame.call(pl, { v: 1, type: "screen", session: sess, text: "plain text" });
+    assert.equal(JSON.stringify(pl.store.toData()), before);
+    v.render();
+    const blocks = v.list.children.filter((c: any) => c.tag === "details");
+    assert.equal(blocks.length, 2);
+    assert.match(blocks[0].children[0].text, /^Screen of .+ \u00B7 \d\d:\d\d$/);
+    assert.equal(blocks[0].children[1].tag, "img");
+    assert.equal(blocks[0].children[1].attrs.src, "data:image/png;base64,QUJD");
+    assert.equal(blocks[1].children[1].tag, "pre");
+    assert.equal(blocks[1].children[1].text, "plain text");
+  });
   it("menu: presenting and private both list all sessions, check current, no hint", async () => {
     const v = await open(plugin("presenting"));
     let m = v.openSessionMenu();
