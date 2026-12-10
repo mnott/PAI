@@ -18,7 +18,7 @@
 
 import { cpus, loadavg } from "node:os";
 import { appendLedger } from "./ledger.js";
-import type { WorkerStatus } from "./status.js";
+import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import type { RunLimit } from "./deadline.js";
 import { parseDuration } from "./policy.js";
 
@@ -172,4 +172,36 @@ export function fireBudget(
   status.needsReview = true;
   status.last = o.why;
   appendLedger(ledger, "WORKER-BUDGET-REVIEW", { id: status.id, minutes: o.minutes, why: o.why });
+}
+
+/**
+ * `pai worker extend` on a live run: the allowance and the hard wall both rise to the new minutes (capped at
+ * workers.timeBudget.cap); the deadline moves by the added minutes, so waits already slid into it are kept.
+ */
+export function applyHandExtend(st: WorkerStatus, minutes: number, cap: number): { minutes: number; capped: boolean } {
+  const m = Math.min(minutes, cap);
+  st.budgetMin = m;
+  if (st.maxMinutes && m > st.maxMinutes && st.deadlineAt) {
+    st.deadlineAt += (m - st.maxMinutes) * 60_000;
+    st.maxMinutes = m;
+  }
+  return { minutes: m, capped: m < minutes };
+}
+
+/**
+ * One tick of the run's hard-wall poll: when the status file holds a larger maxMinutes than the armed limit,
+ * move the limit by the difference, mirror it on the run's status and ask the caller to re-arm. True = raised.
+ */
+export function pollWall(o: { logDir: string; wid: string; status: WorkerStatus; wall: RunLimit | null; setWall: (w: RunLimit) => void; rearm: () => void }): boolean {
+  const { wall, status } = o;
+  if (!wall) return false;
+  const cur = loadStatus(o.logDir, o.wid);
+  if (!cur?.maxMinutes || cur.maxMinutes <= wall.minutes) return false;
+  const next = { ...wall, minutes: cur.maxMinutes, deadlineAt: wall.deadlineAt + (cur.maxMinutes - wall.minutes) * 60_000 };
+  o.setWall(next);
+  status.maxMinutes = next.minutes;
+  status.deadlineAt = next.deadlineAt + (next.absolute ? 0 : (status.blockedMs ?? 0));
+  saveStatus(o.logDir, status);
+  o.rearm();
+  return true;
 }
