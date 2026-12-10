@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { resolveTarget, type TargetDeps } from "./target.js";
 import { NoLocalServerError } from "./local-provider.js";
-import { applyTarget } from "../cli/commands/worker.js";
+import { applyTarget, buildRunPlan, workerCommand } from "../cli/commands/worker.js";
 import { explicitCloudRequest } from "./run/execute.js";
 import type { RunContext } from "../cli/define.js";
+import { parseArgs } from "../cli/parse.js";
 
 const prov = (baseUrl: string) => ({ enabled: true, protocol: "anthropic", baseUrl, keyFile: null, models: { default: "m" }, env: {} });
 const deps = (up: boolean): TargetDeps =>
@@ -61,6 +62,20 @@ describe("explicit cloud request is inherited by an L2", () => {
   });
   it("parent without routeIntent: no change", async () => {
     expect((await run({}, undefined)).length).toBe(0);
+  });
+  it("real CLI argv: --cloud / --where cloud / --urgent / --now / none reach explicitCloudRequest", () => {
+    const runCmd = workerCommand.subcommands!.find((c) => c.name === "run")!;
+    const planOf = (argv: string[]) => buildRunPlan(parseArgs(runCmd, ["--class", "orchestrate", ...argv, "-p", "x"]));
+    const runOf = (argv: string[]) => {
+      const p = planOf(argv);
+      if (p.kind !== "run") throw new Error("expected run plan");
+      return p.run;
+    };
+    expect(explicitCloudRequest(runOf(["--cloud", "--label", "l"]))).toBe(true);
+    expect(explicitCloudRequest(runOf(["--where", "cloud"]))).toBe(true);
+    expect(explicitCloudRequest(runOf(["--urgent"]))).toBe(true);
+    expect(explicitCloudRequest(runOf(["--cloud", "--now"]))).toBe(true);
+    expect(explicitCloudRequest(runOf(["--label", "l"]))).toBe(false);
   });
   it("explicitCloudRequest: --urgent yes, no flags no", async () => {
     expect(explicitCloudRequest({ urgent: true })).toBe(true);
