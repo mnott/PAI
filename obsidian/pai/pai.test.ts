@@ -1,0 +1,418 @@
+// @ts-nocheck
+import { describe, it } from "vitest";
+import assert from "node:assert/strict";
+import Module, { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+// ---- load the plugin with a stub obsidian module ----
+class Base { constructor(a) { this.app = a; this.contentEl = null; } }
+const stub = {
+  Plugin: class extends Base {}, ItemView: class extends Base { constructor(leaf) { super(); this.leaf = leaf; this.app = leaf && leaf.app; } },
+  Modal: class extends Base {}, FuzzySuggestModal: class extends Base {}, PluginSettingTab: class extends Base {},
+  Setting: class {}, Notice: class { constructor(m: string) { (globalThis as any).__paiNotices?.push(m); } }, MarkdownRenderer: { render: async () => {} }, Keymap: { isModEvent: () => false },
+  setIcon: () => {}, TFile: class {},
+};
+const M: any = Module;
+const origLoad = M._load;
+M._load = function (req: string, ...rest: any[]) { return req === "obsidian" ? stub : origLoad.call(this, req, ...rest); };
+const here = dirname(fileURLToPath(import.meta.url));
+const P: any = createRequire(import.meta.url)(join(here, "./main.js"));
+M._load = origLoad;
+
+// ---- fakes ----
+function fakeVault(files: Record<string, string>) {
+  const map = new Map(Object.entries(files));
+  const dirs = new Set<string>();
+  const renames: string[][] = [];
+  const mk = (p: string) => ({ path: p, name: p.split("/").pop(), stat: { ctime: Date.UTC(2026, 0, 5, 9, 30), mtime: 1 } });
+  const app = {
+    vault: {
+      getMarkdownFiles: () => [...map.keys()].filter((p) => p.endsWith(".md")).map(mk),
+      adapter: {
+        exists: async (p: string) => map.has(p) || dirs.has(p),
+        read: async (p: string) => map.get(p),
+        write: async (p: string, t: string) => { map.set(p, t); },
+        mkdir: async (p: string) => { dirs.add(p); },
+      },
+    },
+    fileManager: { renameFile: async (f: any, to: string) => { renames.push([f.path, to]); map.set(to, map.get(f.path)); map.delete(f.path); } },
+  };
+  return { app, map, dirs, renames };
+}
+const note = (id: string, body = "**You:** (2026-01-05 09:30)\n\nhi\n") => `---\ntype: chat\ncreated: 2026-01-05T09:30:00.000Z\nthread: ${id}\n---\n\n# T\n\n${body}`;
+
+class FakeWS {
+  static last: FakeWS; sent: any[] = []; closed = false; onopen: any; onmessage: any; onclose: any; onerror: any;
+  constructor(public url: string) { FakeWS.last = this; }
+  send(s: string) { this.sent.push(JSON.parse(s)); }
+  close() { this.closed = true; }
+}
+function timers() {
+  const iv: any[] = [];
+  return { iv, setTimeout: () => 1, clearTimeout: () => {}, setInterval: (f: any, ms: number) => { iv.push({ f, ms, on: true }); return iv.length - 1; }, clearInterval: (h: number) => { if (iv[h]) iv[h].on = false; } };
+}
+const cfg = { url: "ws://x", app: "Vault", token: "t", session: "Own" };
+function connected() {
+  const t = timers();
+  const c = new P.ChatClient({ WebSocket: FakeWS, timers: t, paneId: "p" });
+  c.setConfig(cfg);
+  c.connect();
+  FakeWS.last.onopen();
+  FakeWS.last.onmessage({ data: JSON.stringify({ v: 1, type: "ready" }) });
+  return { c, t, ws: FakeWS.last };
+}
+
+class El {
+  children: El[] = []; listeners: Record<string, any[]> = {}; attrs: Record<string, string> = {}; text = ""; value = ""; cls = ""; tag: string; selected = false; style: any = {};
+  constructor(tag = "div", o: any = {}) { this.tag = tag; this.cls = o.cls || ""; this.text = o.text || ""; if (o.value !== undefined) this.value = o.value; Object.assign(this.attrs, o.attr || {}); }
+  createDiv(o?: any) { return this.createEl("div", o); } createSpan(o?: any) { return this.createEl("span", o); }
+  createEl(tag: string, o?: any) { const e = new El(tag, o); this.children.push(e); return e; }
+  empty() { this.children = []; } addClass(c: string) { this.cls += " " + c; } setText(t: string) { this.text = t; }
+  setAttribute(k: string, v: string) { this.attrs[k] = v; } toggleClass() {} replaceWith() {} focus() {}
+  addEventListener(n: string, f: any) { (this.listeners[n] = this.listeners[n] || []).push(f); }
+  fire(n: string) { for (const f of this.listeners[n] || []) f({}); }
+  find(c: string): El | null { if (this.cls.split(" ").includes(c)) return this; for (const ch of this.children) { const r = ch.find(c); if (r) return r; } return null; }
+}
+
+describe("sessionOptions", () => {
+  const hub = [{ id: "s2", name: "Zed" }, { id: "s1", name: "Alpha" }, { id: "s3", name: "Own" }, { id: "s4", name: "Beta" }];
+  it("private mode lists all sessions, own first then by name", () => {
+    const o = P.sessionOptions(hub, { mode: "private", allow: [], current: "s4", own: "Own" });
+    assert.deepEqual(o.map((x: any) => x.label), ["Own", "Alpha", "Beta", "Zed"]);
+    assert.deepEqual(o.filter((x: any) => x.selected).map((x: any) => x.id), ["s4"]);
+  });
+  it("presenting mode lists only allowed (name or id, case-insensitive) plus own", () => {
+    const o = P.sessionOptions(hub, { mode: "presenting", allow: ["alpha", "S2"], current: "s1", own: "Own" });
+    assert.deepEqual(o.map((x: any) => x.label), ["Own", "Alpha", "Zed"]);
+  });
+  it("current and own stay even when offline or not allowed", () => {
+    const o = P.sessionOptions(hub, { mode: "presenting", allow: ["Alpha"], current: "Beta", own: "Gone" });
+    assert.deepEqual(o.map((x: any) => x.label), ["Gone (offline)", "Alpha", "Beta (not allowed)"]);
+    assert.equal(o.find((x: any) => x.selected).label, "Beta (not allowed)");
+    const o2 = P.sessionOptions([], { mode: "presenting", allow: [], current: "Ghost", own: "Own" });
+    assert.deepEqual(o2.map((x: any) => x.label), ["Own (offline)", "Ghost (offline)"]);
+    assert.equal(o2.find((x: any) => x.selected).id, "Ghost");
+  });
+  it("no current selects own", () => {
+    const o = P.sessionOptions(hub, { mode: "private", allow: [], own: "Own" });
+    assert.equal(o.find((x: any) => x.selected).label, "Own");
+  });
+});
+
+describe("thread-session binding", () => {
+  it("default session on creation and when missing; survives toData/fromData", () => {
+    const st = new P.ThreadStore(null, null, "Own");
+    assert.equal(st.active().session, "Own");
+    st.setSession("Other");
+    const st2 = P.ThreadStore.fromData(JSON.parse(JSON.stringify(st.toData())), "Own");
+    assert.equal(st2.active().session, "Other");
+    const old = P.ThreadStore.fromData({ threads: [{ id: "a", title: "A", messages: [] }] }, "Own");
+    assert.equal(old.active().session, "Own");
+    const n = st.newThread();
+    st.add({ ...P.ThreadStore.blank("z", "Z"), session: "" });
+    assert.equal(st.active().session, "Own");
+    assert.ok(n);
+  });
+  it("outgoing frame carries the thread session; text is unchanged", () => {
+    const { c, ws } = connected();
+    const st = new P.ThreadStore(null, null, "Own");
+    st.setSession("Other");
+    const th = st.active();
+    const id = c.send(st.outgoing(th, "hello", "private"), st.context(th), th.session);
+    const f = ws.sent.find((x: any) => x.type === "message");
+    assert.equal(f.id, id);
+    assert.equal(f.session, "Other");
+    assert.equal(f.text, "(private) [Chat: Chat] hello");
+    c.send("x");
+    assert.equal(ws.sent.filter((x: any) => x.type === "message")[1].session, "Own");
+  });
+  it("setDefaultSession backfills threads without one", () => {
+    const st = P.ThreadStore.fromData({ threads: [{ id: "a", title: "A", messages: [] }] });
+    assert.equal(st.active().session, "");
+    st.setDefaultSession("Own");
+    assert.equal(st.active().session, "Own");
+  });
+});
+
+describe("reply routing", () => {
+  const mkStore = () => {
+    const st = new P.ThreadStore([{ ...P.ThreadStore.blank("a", "Alpha", false, "S1"), messages: [] }, { ...P.ThreadStore.blank("b", "Beta", false, "S2"), messages: [] }], "a", "S1");
+    return st;
+  };
+  it("routes by [Chat: title] tag and strips it", () => {
+    const st = mkStore();
+    const f = { type: "reply", text: "[Chat: Beta] answer" };
+    const th = st.route(f);
+    assert.equal(th.id, "b");
+    assert.equal(th.messages[0].text, "answer");
+  });
+  it("progress frame sets progress, adds no message", () => {
+    const st = mkStore();
+    const th = st.route({ type: "reply", text: "[Chat: Beta] ⏳ [1/3] working" });
+    assert.equal(th.id, "b");
+    assert.equal(th.messages.length, 0);
+    assert.equal(st.progressOf(th).cur.n, 1);
+  });
+  it("falls back to the unique thread bound to frame.session, else active", () => {
+    const st = mkStore();
+    assert.equal(st.route({ type: "reply", text: "x", session: "s2" }).id, "b");
+    st.threads[0].session = "S2";
+    assert.equal(st.route({ type: "reply", text: "y", session: "S2" }).id, "a"); // ambiguous -> active
+  });
+  it("inReplyTo owner beats the session fallback; tag title beats both", () => {
+    const st = mkStore();
+    st.threads[0].messages.push({ id: "m1", role: "me", text: "q", ts: 1, status: "sent" });
+    assert.equal(st.route({ type: "reply", text: "x", inReplyTo: "m1", session: "S2" }).id, "a");
+    assert.equal(st.route({ type: "reply", text: "[Chat: Alpha] x", session: "S2" }).id, "a");
+  });
+});
+
+describe("chatFilePath", () => {
+  const ts = new Date(2026, 2, 7, 14, 5).getTime();
+  it("presenting goes to Chat/, private to Chat/Private/, custom folder honoured", () => {
+    assert.equal(P.chatFilePath(ts, "Plan: x", "presenting"), "Chat/2026/03/2026-03-07 14.05 Plan x.md");
+    assert.equal(P.chatFilePath(ts, "T", undefined), "Chat/2026/03/2026-03-07 14.05 T.md");
+    assert.equal(P.chatFilePath(ts, "T", "private"), "Chat/Private/2026/03/2026-03-07 14.05 T.md");
+    assert.equal(P.chatFilePath(ts, "T", "private", "Priv/"), "Priv/2026/03/2026-03-07 14.05 T.md");
+  });
+  it("save mode follows the last user message; modeMovedPath keeps the sub-path", () => {
+    const th = { messages: [{ role: "me", mode: "private" }, { role: "session" }, { role: "me", mode: "presenting" }] };
+    assert.equal(P.threadMode(th, "private"), "presenting");
+    assert.equal(P.threadMode({ messages: [] }, "private"), "private");
+    assert.equal(P.modeMovedPath("Chat/2026/03/a.md", "private"), "Chat/Private/2026/03/a.md");
+    assert.equal(P.modeMovedPath("Chat/Private/2026/03/a.md", "presenting"), "Chat/2026/03/a.md");
+    assert.equal(P.modeMovedPath("Chat/2026/03/a.md", "presenting"), "Chat/2026/03/a.md");
+    assert.equal(P.modeMovedPath("Elsewhere/a.md", "private"), "Elsewhere/a.md");
+  });
+});
+
+describe("migrateLegacyChat", () => {
+  it("moves _chat/** to Chat/** keeping sub-path, via renameFile", async () => {
+    const v = fakeVault({ "_chat/2026/01/2026-01-05 09.30 A.md": note("a"), "_chat/2025/12/b.md": note("b"), "Other/x.md": "x" });
+    assert.equal(await P.migrateLegacyChat(v.app), 2);
+    assert.ok(v.map.has("Chat/2026/01/2026-01-05 09.30 A.md"));
+    assert.ok(v.map.has("Chat/2025/12/b.md"));
+    assert.ok(v.map.has("Other/x.md"));
+    assert.equal(v.renames.length, 2);
+    assert.ok(v.dirs.has("Chat/2026/01"));
+  });
+  it("never overwrites: existing target gets a (2) suffix", async () => {
+    const v = fakeVault({ "_chat/2026/01/a.md": note("new"), "Chat/2026/01/a.md": note("old") });
+    await P.migrateLegacyChat(v.app);
+    assert.equal(v.map.get("Chat/2026/01/a.md"), note("old"));
+    assert.equal(v.map.get("Chat/2026/01/a (2).md"), note("new"));
+  });
+  it("is idempotent", async () => {
+    const v = fakeVault({ "_chat/2026/01/a.md": note("a") });
+    assert.equal(await P.migrateLegacyChat(v.app), 1);
+    assert.equal(await P.migrateLegacyChat(v.app), 0);
+    assert.equal(await P.migrateChatNotes(v.app), 0);
+  });
+  it("private-marked notes go to Chat/Private/", async () => {
+    const v = fakeVault({
+      "_chat/2026/01/p.md": note("p", "**You:** (2026-01-05 09:30) [private]\n\nsecret\n"),
+      "_chat/2026/01/q.md": note("q", "**You:** (2026-01-05 09:30) [presenting]\n\nok\n"),
+    });
+    await P.migrateLegacyChat(v.app);
+    assert.ok(v.map.has("Chat/Private/2026/01/p.md"));
+    assert.ok(v.map.has("Chat/2026/01/q.md"));
+    assert.ok(v.map.has("Chat/Private/2026/01/p.md") && !v.map.has("Chat/2026/01/p.md"));
+  });
+  it("flat files go into the year/month tree", async () => {
+    const v = fakeVault({ "_chat/2026-01-05 Topic.md": note("f") });
+    assert.equal(await P.migrateLegacyChat(v.app), 1);
+    assert.deepEqual([...v.map.keys()], [P.chatFilePath(Date.UTC(2026, 0, 5, 9, 30), "Topic")]);
+    const v2 = fakeVault({ "Chat/2026-01-05 Flat.md": note("g") });
+    assert.equal(await P.migrateChatNotes(v2.app), 1);
+    assert.deepEqual([...v2.map.keys()], [P.chatFilePath(Date.UTC(2026, 0, 5, 9, 30), "Flat")]);
+  });
+  it("relinkThreads follows moved notes by thread id", async () => {
+    const v = fakeVault({ "_chat/2026/01/a.md": note("t1") });
+    const st = P.ThreadStore.fromData({ threads: [{ id: "t1", title: "T", file: "_chat/2026/01/a.md", messages: [] }] });
+    await P.migrateLegacyChat(v.app);
+    assert.equal(await P.relinkThreads(st, v.app.vault), true);
+    assert.equal(st.threads[0].file, "Chat/2026/01/a.md");
+  });
+});
+
+describe("importRolodexState", () => {
+  const data = {
+    threads: [{ id: "t1", title: "Plan", created: 1, file: "_chat/2026/01/x.md", messages: [{ id: "m1", role: "me", text: "hi", ts: 5, status: "sent" }] }],
+    activeId: "t1", inputHistory: ["a", 3, "b"], paneId: "old", autoSaveChats: false, chatMode: "private", autoLinkNames: true, networkTerm: "ignored",
+  };
+  it("converts threads (session set, _chat file kept), history and settings", () => {
+    const r = P.importRolodexState(JSON.stringify(data), "Own");
+    assert.equal(r.threads.length, 1);
+    assert.equal(r.threads[0].session, "Own");
+    assert.equal(r.threads[0].file, "_chat/2026/01/x.md");
+    assert.equal(r.activeId, "t1");
+    assert.deepEqual(r.history, ["a", "b"]);
+    assert.deepEqual(r.settings, { autoSaveChats: false, chatMode: "private", autoLinkNames: true });
+  });
+  it("legacy single chat becomes a thread; garbage gives empty result", () => {
+    const r = P.importRolodexState({ chat: { days: { d: [{ role: "me", text: "x", ts: 1, id: "m" }] } } });
+    assert.equal(r.threads.length, 1);
+    assert.deepEqual(P.importRolodexState("not json").threads, []);
+    assert.deepEqual(P.importRolodexState({}).threads, []);
+  });
+});
+
+describe("ChatClient sessions", () => {
+  it("requests sessions after ready and every 30 s, stops on disconnect", () => {
+    const { c, t, ws } = connected();
+    assert.deepEqual(ws.sent.filter((x: any) => x.type === "sessions"), [{ v: 1, type: "sessions" }]);
+    const timer = t.iv.find((i: any) => i.ms === 30000);
+    assert.ok(timer);
+    timer.f();
+    assert.equal(ws.sent.filter((x: any) => x.type === "sessions").length, 2);
+    c.requestSessions();
+    assert.equal(ws.sent.filter((x: any) => x.type === "sessions").length, 3);
+    c.disconnect();
+    assert.equal(timer.on, false);
+  });
+  it("stores the sessions frame and does not forward it; unknown frames still forwarded", () => {
+    const { c, ws } = connected();
+    const seen: any[] = [], lists: any[] = [];
+    c.onFrame = (f: any) => seen.push(f);
+    c.onSessions = (l: any) => lists.push(l);
+    ws.onmessage({ data: JSON.stringify({ v: 1, type: "sessions", sessions: [{ id: "s1", name: "A", kind: "claude" }, { id: "s2" }, null] }) });
+    assert.deepEqual(c.sessions, [{ id: "s1", name: "A", kind: "claude" }, { id: "s2", name: "s2" }]);
+    assert.equal(lists.length, 1);
+    assert.equal(seen.length, 0);
+    ws.onmessage({ data: JSON.stringify({ v: 1, type: "reply", text: "x" }) });
+    assert.equal(seen.length, 1);
+  });
+  it("no sessions request when not connected", () => {
+    const c = new P.ChatClient({ WebSocket: FakeWS, timers: timers() });
+    assert.equal(c.requestSessions(), false);
+  });
+});
+
+describe("ChatView header", () => {
+  function plugin(mode = "presenting") {
+    const calls: any[] = [];
+    const store = new P.ThreadStore(null, null, "Own");
+    const chat = new P.ChatClient({ WebSocket: FakeWS, timers: timers() });
+    chat.setConfig(cfg);
+    chat.sessions = [{ id: "s1", name: "Own" }, { id: "s2", name: "Other" }];
+    return {
+      calls, store, chat, settings: { chatMode: mode, autoSaveChats: true, presentingSessions: [] }, history: new P.InputHistory(),
+      get model() { return store.model(); }, notePath: () => "", configPath: () => "p",
+      sessionPickerOptions() { const th = store.active(); return P.sessionOptions(chat.sessions, { mode: this.settings.chatMode, allow: ["Own"], current: th.session, own: "Own" }); },
+      setThreadSession(id: string) { calls.push(id); }, persist() {},
+    };
+  }
+  async function open(pl: any) {
+    const v = new P.ChatView({ app: { workspace: {} } }, pl);
+    v.contentEl = new El();
+    v.app = { workspace: {} };
+    await v.onOpen();
+    return v;
+  }
+  it("renders a pai-chat-session select in the header next to the mode chip, filtered by mode", async () => {
+    const v = await open(plugin("presenting"));
+    const head = v.contentEl.find("pai-chat-head");
+    const sel = head.find("pai-chat-session");
+    assert.ok(sel && sel.tag === "select");
+    assert.ok(head.find("pai-mode-chip"));
+    assert.deepEqual(sel.children.map((o: El) => o.text), ["Own"]);
+    assert.equal(v.getViewType(), "pai");
+    assert.equal(v.getDisplayText(), "PAI");
+  });
+  it("private mode lists all; change, focus and mousedown wire to the plugin / hub request", async () => {
+    const pl = plugin("private");
+    const v = await open(pl);
+    const sel = v.contentEl.find("pai-chat-session");
+    assert.deepEqual(sel.children.map((o: El) => o.text), ["Own", "Other"]);
+    sel.value = "s2";
+    sel.fire("change");
+    assert.deepEqual(pl.calls, ["s2"]);
+    let asked = 0;
+    pl.chat.requestSessions = () => { asked++; return true; };
+    sel.fire("focus"); sel.fire("mousedown");
+    assert.equal(asked, 2);
+  });
+  it("renderSession rebuilds only when the options changed and follows the thread session", async () => {
+    const pl = plugin("private");
+    const v = await open(pl);
+    const sel = v.contentEl.find("pai-chat-session");
+    const first = sel.children[0];
+    v.renderSession();
+    assert.equal(sel.children[0], first);
+    pl.store.setSession("s2");
+    v.renderSession();
+    assert.equal(sel.value, "s2");
+    assert.ok(sel.children.find((o: El) => o.value === "s2").selected);
+  });
+});
+
+describe("plugin wiring", () => {
+  it("static exports, ids and settings defaults", () => {
+    assert.equal(P.VIEW_TYPE, "pai");
+    assert.equal(P.CHAT_DIR, "Chat");
+    assert.equal(P.DEFAULT_SETTINGS.privateFolder, "Chat/Private");
+    for (const k of ["ThreadStore", "ChatClient", "ChatModel", "migrateChatNotes", "migrateLegacyChat", "chatFilePath", "sessionOptions", "importRolodexState"]) assert.ok(P[k], k);
+  });
+  it("saveThread moves the note when the mode flips (renameFile, links kept) and sessionPickerOptions uses allow default", async () => {
+    const v = fakeVault({ "Chat/2026/01/2026-01-05 09.30 T.md": note("t1") });
+    const pl: any = Object.create(P.prototype);
+    pl.app = { ...v.app, vault: { ...v.app.vault, getAbstractFileByPath: (p: string) => ({ path: p }) } };
+    pl.settings = { ...P.DEFAULT_SETTINGS, chatMode: "private" };
+    pl.persist = () => {}; pl.refreshViews = () => {};
+    pl.chat = new P.ChatClient({}); pl.chat.setConfig(cfg);
+    const th = { id: "t1", title: "T", created: Date.UTC(2026, 0, 5, 9, 30), session: "Own", file: "Chat/2026/01/2026-01-05 09.30 T.md", messages: [{ id: "m", role: "me", text: "q", ts: 1, mode: "private", status: "sent" }] };
+    pl.store = new P.ThreadStore([th], "t1", "Own");
+    await pl.saveThread(th, true);
+    assert.equal(th.file, "Chat/Private/2026/01/2026-01-05 09.30 T.md");
+    assert.deepEqual(v.renames, [["Chat/2026/01/2026-01-05 09.30 T.md", th.file]]);
+    assert.ok(v.map.get(th.file).includes("session: Own"));
+    assert.deepEqual(pl.allowedSessions(), ["Own"]);
+    pl.settings.presentingSessions = ["A", "B"];
+    assert.deepEqual(pl.allowedSessions(), ["A", "B"]);
+  });
+});
+
+describe("pai-chat import on first load", () => {
+  const oldData = JSON.stringify({ chatMode: "private", paneId: "obsidian-old", threads: [{ id: "t9", title: "Old", created: 1, session: "Own", messages: [] }], activeId: "t9" });
+  const oldCfg = JSON.stringify(cfg);
+  async function load(files: Record<string, string>, own: any = {}) {
+    const v = fakeVault(files);
+    const notices: string[] = []; (globalThis as any).__paiNotices = notices;
+    const pl: any = Object.create(P.prototype);
+    pl.app = { ...v.app, vault: { ...v.app.vault, configDir: ".obsidian", on: () => ({}) }, workspace: { on: () => ({}), getLeavesOfType: () => [] } };
+    pl.manifest = { dir: ".obsidian/plugins/pai" };
+    let saved: any = null;
+    pl.loadData = async () => own;
+    pl.saveData = async (d: any) => { saved = d; };
+    for (const m of ["registerView", "addRibbonIcon", "addCommand", "addSettingTab", "registerEvent", "registerHoverLinkSource"]) pl[m] = () => {};
+    pl.runMigration = async () => 0;
+    pl.chat = null;
+    const origConnect = P.ChatClient.prototype.connect;
+    P.ChatClient.prototype.connect = () => {};
+    try { await pl.onload(); } finally { P.ChatClient.prototype.connect = origConnect; }
+    return { pl, v, saved: () => saved, notices };
+  }
+  it("imports data.json and aibroker.json of pai-chat once and tells the user it can be removed", async () => {
+    const r = await load({ ".obsidian/plugins/pai-chat/data.json": oldData, ".obsidian/plugins/pai-chat/aibroker.json": oldCfg });
+    assert.equal(r.pl.settings.chatMode, "private");
+    assert.equal(r.pl.store.active().id, "t9");
+    assert.notEqual(r.pl.paneId, "obsidian-old");
+    assert.equal(r.saved().importedFrom, "pai-chat");
+    assert.equal(r.v.map.get(".obsidian/plugins/pai/aibroker.json"), oldCfg);
+    assert.ok(r.notices.some((n) => n.includes("pai-chat") && n.includes("removed")));
+    assert.ok(r.v.map.has(".obsidian/plugins/pai-chat/data.json"), "old files stay");
+  });
+  it("is idempotent: own state with importedFrom is not overwritten and no notice", async () => {
+    const own = { importedFrom: "pai-chat", chatMode: "presenting", threads: [{ id: "mine", title: "Mine", created: 1, session: "Own", messages: [] }], activeId: "mine" };
+    const r = await load({ ".obsidian/plugins/pai-chat/data.json": oldData, ".obsidian/plugins/pai/aibroker.json": oldCfg }, own);
+    assert.equal(r.pl.settings.chatMode, "presenting");
+    assert.equal(r.pl.store.active().id, "mine");
+    assert.equal(r.notices.length, 0);
+  });
+  it("without pai-chat it still imports from rolodex-views", async () => {
+    const r = await load({ ".obsidian/plugins/rolodex-views/data.json": oldData });
+    assert.equal(r.saved().importedFrom, "rolodex-views");
+    assert.equal(r.pl.store.active().id, "t9");
+  });
+});

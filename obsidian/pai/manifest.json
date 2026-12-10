@@ -1,0 +1,9 @@
+{
+  "id": "pai",
+  "name": "PAI",
+  "version": "0.2.0",
+  "minAppVersion": "1.4.0",
+  "description": "PAI in Obsidian: chat with PAI sessions (session picker, presenting/private), connection to AIBroker.",
+  "author": "PAI",
+  "isDesktopOnly": true
+}
