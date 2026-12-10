@@ -56,7 +56,7 @@ import { paiHomePath } from "../config/pai-home.js";
 import { appendLedger } from "../workers/ledger.js";
 import { ledgerPath } from "../workers/paths.js";
 import { isLocalProvider } from "../workers/config.js";
-import { isChatPane, isLive, loadStatuses, waitForTerminalStatus } from "../workers/status.js";
+import { isChatPane, isLive, loadLiveStatusesCached, waitForTerminalStatus } from "../workers/status.js";
 import { killTree } from "../workers/kill-tree.js";
 import { readRuntimeCommands, runRuntimeOp, liveRuntimeOpDeps } from "../workers/model-runtimes.js";
 import { readLocalStatus } from "../workers/local-status.js";
@@ -514,7 +514,7 @@ export function localKillTargets(
   /** true = the benchmark runs; false (default) = every other local run. */
   benchmark = false
 ): string[] {
-  const statuses = loadStatuses(logDir).filter(
+  const statuses = loadLiveStatusesCached(logDir).filter(
     (s) =>
       !isChatPane(s) &&
       isLive(s) &&
@@ -683,7 +683,7 @@ export interface BatteryTickDeps {
 
 function liveBenchmark(logDir: string): boolean {
   if (liveBenchmarkMarker()) return true;
-  return loadStatuses(logDir).some((s) => !isChatPane(s) && isLive(s) && isBenchmarkLabel(s.label));
+  return loadLiveStatusesCached(logDir).some((s) => !isChatPane(s) && isLive(s) && isBenchmarkLabel(s.label));
 }
 
 const TELEMETRY_KEEP_MS = 14 * 24 * 3600_000;

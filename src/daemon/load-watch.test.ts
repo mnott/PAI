@@ -1534,3 +1534,26 @@ describe("memory-recorder: panic correlation picks the right window", () => {
     expect(() => parseLastDuration("junk")).toThrow();
   });
 });
+
+describe("liveLoadWatchDeps cached status listing", () => {
+  it("statuses match the uncached live set and a warm second call re-parses nothing", async () => {
+    const { loadStatuses } = await import("../workers/status.js");
+    const home = mkdtempSync(join(tmpdir(), "loadwatch-cache-"));
+    const logDir = join(home, "workers");
+    mkdirSync(logDir, { recursive: true });
+    for (const [id, state] of [["a", "running"], ["b", "queued"], ["c", "failed"], ["d", "done"]]) {
+      writeFileSync(join(logDir, `${id}.status`), JSON.stringify({ id, state, provider: "p" }));
+    }
+    try {
+      const d = liveLoadWatchDeps(logDir);
+      const first = d.statuses();
+      const live = loadStatuses(logDir).filter((s) => s.state !== "failed" && s.state !== "done");
+      expect(first.map((s) => s.id).sort()).toEqual(live.map((s) => s.id).sort());
+      const second = d.statuses();
+      expect(second.length).toBe(first.length);
+      for (const s of second) expect(first).toContain(s); // same cached objects: no re-parse
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

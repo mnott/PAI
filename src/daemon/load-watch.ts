@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { paiHomePath } from "../config/pai-home.js";
 import { appendLedger } from "../workers/ledger.js";
 import { ledgerPath } from "../workers/paths.js";
-import { isTerminal, loadStatuses, pausedFree } from "../workers/status.js";
+import { isTerminal, loadLiveStatusesCached, pausedFree } from "../workers/status.js";
 import { isLocalProvider, readWorkersCached } from "../workers/config.js";
 import { providerCap } from "../workers/capacity.js";
 import { parseSwapUsage } from "../router/system.js";
@@ -210,7 +210,7 @@ export function liveLoadWatchDeps(logDir: string, _mode?: string): LoadWatchDeps
     cores: () => cpus().length,
     swap: swapAsync,
     ps: psAsync,
-    statuses: () => loadStatuses(logDir),
+    statuses: () => loadLiveStatusesCached(logDir),
     slots: () => {
       const w = readWorkersCached();
       let cap = 0;
@@ -218,7 +218,7 @@ export function liveLoadWatchDeps(logDir: string, _mode?: string): LoadWatchDeps
       for (const [name, p] of Object.entries(w.providers)) {
         if (!isLocalProvider(p.baseUrl)) continue;
         cap += providerCap({ providers: { [name]: p }, capacity: w.capacity }, name) ?? 0;
-        busy += loadStatuses(logDir).filter((x) => x.provider === name && x.state === "running" && !pausedFree(x)).length;
+        busy += loadLiveStatusesCached(logDir).filter((x) => x.provider === name && x.state === "running" && !pausedFree(x)).length;
       }
       return { busy, cap };
     },
