@@ -1075,24 +1075,33 @@ function stepLoopGuardCore(state: LoopState, tool: string, input?: string | Reco
   if (READ_TOOLS.has(tool) && !bashWrites && r.state.rewrites) r = { ...r, state: { ...r.state, rewrites: undefined } };
   if (bashWrites && command !== undefined) r = countBashRewrites(r, bashWrites, command);
   if (state.stall && !r.state.stall) r = { ...r, state: { ...r.state, stall: state.stall } };
-  if ((state.edited || editsRepo(tool, input, command)) && !r.state.edited) r = { ...r, state: { ...r.state, edited: true } };
-  return withStall(applyLifecycle(trackStreaks(r, state, tool, input, bashWrites, cwd, source), source), tool, input, now, source);
+  if ((state.edited || editsRepo(tool, input, command, cwd)) && !r.state.edited) r = { ...r, state: { ...r.state, edited: true } };
+  return withStall(applyLifecycle(trackStreaks(r, state, tool, input, bashWrites, cwd, source), source), tool, input, now, source, cwd);
 }
 
 /** Does this call change a repo (non-scratch) file? */
-function editsRepo(tool: string, input: string | Record<string, unknown> | undefined, command: string | undefined): boolean {
+function editsRepo(tool: string, input: string | Record<string, unknown> | undefined, command: string | undefined, cwd?: string): boolean {
   if (EDIT_TOOLS.has(tool)) {
     const o = typeof input === "object" ? input : undefined;
-    return !isScratchPath(String(o?.file_path ?? o?.notebook_path ?? ""));
+    return !isScratchPath(String(o?.file_path ?? o?.notebook_path ?? ""), cwd);
   }
-  return command !== undefined && bashWritesRepoFile(command);
+  return command !== undefined && bashWritesRepoFile(command, cwd);
 }
 
 // ---- no-edit-stall: read-only calls in a row with no edit of a repo file (code-change workers only) ----
 
 const SCRATCH_PATH = /\.pai-scratch\/|\$\{?TMPDIR\}?|(?:^|[^\w.])\/tmp\/|\/var\/folders\/|\/private\/tmp\//;
 /** A path under a scratch directory: not a repo file. */
-export const isScratchPath = (p: string): boolean => SCRATCH_PATH.test(p) || /^\/?tmp\//.test(p);
+export function isScratchPath(p: string, cwd?: string): boolean {
+  if (cwd) {
+    // a path inside the worker's own checkout is judged on its path relative to that root, so a checkout that itself lives under a scratch dir still counts as repo
+    const norm = (x: string): string => x.replace(/^\/private(?=\/(?:var|tmp)\/)/, "");
+    const root = norm(cwd).replace(/\/+$/, "");
+    const abs = norm(p);
+    if (root && abs.startsWith(root + "/")) p = abs.slice(root.length + 1);
+  }
+  return SCRATCH_PATH.test(p) || /^\/?tmp\//.test(p);
+}
 
 const STALL_WRITE_CALL = /\b(?:writeFileSync|writeFile|appendFileSync|appendFile)\s*\(\s*([^,)]*)|\bopen\s*\(\s*([^,)]*)\s*,\s*['"][wax]\+?b?t?['"]|\bPath\s*\(\s*([^)]*)\)\s*\.\s*write_(?:text|bytes)\s*\(|\.\s*write_(?:text|bytes)\s*\(()/g;
 const STALL_TOKEN_PATH = (t: string): string => t.replace(/^['"]|['"]$/g, "");
@@ -1102,17 +1111,17 @@ const STALL_TOKEN_PATH = (t: string): string => t.replace(/^['"]|['"]$/g, "");
  * `> f` / `>> f`, `tee f`, `cp`/`mv` into a path, `git apply`. A target under a scratch path (.pai-scratch/, $TMPDIR, /tmp/,
  * /var/folders/) is no repo write; `git checkout -- path` is not an edit.
  */
-export function bashWritesRepoFile(command: string): boolean {
+export function bashWritesRepoFile(command: string, cwd?: string): boolean {
   const body = dropHeredocBodies(command).replace(/<<-?\s*(?:'[^']+'|"[^"]+"|\w+)/g, " ");
   const plain = body.replace(/(>>?\s*)?(["'])((?:(?!\2).)*)\2/g, (_m, r: string | undefined, _q, c: string) => (r ? r + c : "Q"));
   for (const m of plain.replace(/\d?>&\d?/g, " ").matchAll(/(?:^|[\s\d])>>?\s*([^\s;&|<>]+)/g)) {
-    if (!/^\/dev\/(?:null|stdout|stderr)$/.test(m[1]) && !isScratchPath(m[1])) return true;
+    if (!/^\/dev\/(?:null|stdout|stderr)$/.test(m[1]) && !isScratchPath(m[1], cwd)) return true;
   }
-  for (const m of body.matchAll(TEE)) if (!isScratchPath(m[1])) return true;
+  for (const m of body.matchAll(TEE)) if (!isScratchPath(m[1], cwd)) return true;
   // data heredocs (`cat > f <<EOF`) are file content, not code; an interpreter heredoc body is scanned
   for (const m of dropDataHeredocBodies(command).matchAll(STALL_WRITE_CALL)) {
     const arg = m[1] ?? m[2] ?? m[3] ?? "";
-    if (!isScratchPath(arg) && !/tmpdir|scratch/i.test(arg)) return true;
+    if (!isScratchPath(arg, cwd) && !/tmpdir|scratch/i.test(arg)) return true;
   }
   for (const seg of plain.split(/&&|\|\||[;|\n]/)) {
     const ws = seg.trim().split(/\s+/).filter(Boolean);
@@ -1120,10 +1129,10 @@ export function bashWritesRepoFile(command: string): boolean {
     const verb = (ws[0] ?? "").replace(/^.*\//, "");
     const args = ws.slice(1).filter((w) => !w.startsWith("-")).map(STALL_TOKEN_PATH);
     const last = args[args.length - 1];
-    if ((verb === "cp" || verb === "mv" || verb === "install") && args.length >= 2 && !isScratchPath(last)) return true;
-    if ((verb === "sed" || verb === "perl") && ws.slice(1).some((w) => /^-\w*i/.test(w)) && last !== undefined && !isScratchPath(last)) return true;
+    if ((verb === "cp" || verb === "mv" || verb === "install") && args.length >= 2 && !isScratchPath(last, cwd)) return true;
+    if ((verb === "sed" || verb === "perl") && ws.slice(1).some((w) => /^-\w*i/.test(w)) && last !== undefined && !isScratchPath(last, cwd)) return true;
     if (verb === "git" && ws[1] === "apply" && !ws.includes("--check") && !ws.includes("--stat")) return true;
-    if (verb === "patch" && last !== undefined && !isScratchPath(last)) return true;
+    if (verb === "patch" && last !== undefined && !isScratchPath(last, cwd)) return true;
   }
   return false;
 }
@@ -1135,6 +1144,12 @@ function bashWritesAnyFile(command: string): boolean {
 }
 
 const STALL_TEST_RUN = /\b(?:vitest|jest|pytest|tsc|tsdown|xcodebuild|npm (?:run )?(?:test|build)|swift (?:test|build)|cargo (?:test|build)|go (?:test|build)|bun test|make)\b/;
+/** A `git commit` (also as `git add x && git commit`): progress, like an edit. */
+export const isGitCommit = (command: string): boolean => commandSegments(command).some((seg) => {
+  const w = seg.split(/\s+/).filter(Boolean);
+  return (w[0] ?? "").replace(/^.*\//, "") === "git" && w.slice(1).some((a, i, r) => a === "commit" && r.slice(0, i).every((x) => x.startsWith("-") || r[i - 1] === "-C"));
+});
+
 /** A test or build run: counts as a call, never reset, never denied. */
 export const isTestRun = (command: string): boolean => STALL_TEST_RUN.test(command);
 
@@ -1159,7 +1174,7 @@ type StallKind = "note1" | "note2" | "deny";
  * One call of the stall detector. `suppress`: another rule already denies (all) or notes (notes) this call, so nothing is
  * emitted and no fired flag is set. Pure on its arguments; the caller decides whether the detector is active.
  */
-export function stallStep(prev: LoopState["stall"], tool: string, input: string | Record<string, unknown> | undefined, now: number, params: Record<string, unknown>, suppress: "all" | "notes" | null = null): { stall: StallState; kind?: StallKind; n: number; min: number } {
+export function stallStep(prev: LoopState["stall"], tool: string, input: string | Record<string, unknown> | undefined, now: number, params: Record<string, unknown>, suppress: "all" | "notes" | null = null, cwd?: string): { stall: StallState; kind?: StallKind; n: number; min: number } {
   const obj = typeof input === "object" ? input : undefined;
   let cur: StallState = prev ?? { calls: 0, since: now };
   const p = (k: string): number => params[k] as number;
@@ -1167,10 +1182,10 @@ export function stallStep(prev: LoopState["stall"], tool: string, input: string 
   let readOnly = false;
   if (EDIT_TOOLS.has(tool)) {
     const file = String(obj?.file_path ?? obj?.notebook_path ?? "");
-    if (!isScratchPath(file)) return { stall: { calls: 0, since: now, edited: true }, n: 0, min: 0 };
+    if (!isScratchPath(file, cwd)) return { stall: { calls: 0, since: now, edited: true }, n: 0, min: 0 };
     if (cur.edited) return { stall: { calls: 0, since: now, edited: true }, n: 0, min: 0 };
   } else if (tool === "Bash") {
-    if (bashWritesRepoFile(command)) return { stall: { calls: 0, since: now, edited: true }, n: 0, min: 0 };
+    if (bashWritesRepoFile(command, cwd) || isGitCommit(command)) return { stall: { calls: 0, since: now, edited: true }, n: 0, min: 0 };
     if (cur.edited && bashWritesAnyFile(command)) return { stall: { calls: 0, since: now, edited: true }, n: 0, min: 0 };
     if (isWaitCommand(command)) return { stall: cur, n: cur.calls, min: Math.floor((now - cur.since) / 60_000) }; // waiting is not reading: the streak neither grows nor fires
     readOnly = !isTestRun(command);
@@ -1193,10 +1208,10 @@ export function stallStep(prev: LoopState["stall"], tool: string, input: string 
 export const stallActive = (): boolean => process.env.PAI_WORKER_CAN_EDIT === "1";
 
 /** Fold the no-edit-stall result for this call into the step of the other rules. */
-function withStall(base: LoopStep, tool: string, input: string | Record<string, unknown> | undefined, now: number, source: "hook" | "proxy"): LoopStep {
+function withStall(base: LoopStep, tool: string, input: string | Record<string, unknown> | undefined, now: number, source: "hook" | "proxy", cwd?: string): LoopStep {
   if (!stallActive()) return base;
   const { params, message } = live("no-edit-stall");
-  const s = stallStep(base.state.stall, tool, input, now, params, base.deny ? "all" : base.note ? "notes" : null);
+  const s = stallStep(base.state.stall, tool, input, now, params, base.deny ? "all" : base.note ? "notes" : null, cwd);
   const out: LoopStep = { ...base, state: { ...base.state, stall: s.stall } };
   if (!s.kind) return out;
   const vars = { n: s.n, min: s.min };

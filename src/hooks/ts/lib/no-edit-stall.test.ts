@@ -865,3 +865,31 @@ describe("claimed-running: F4 misses", () => {
     expect(claimsRunning("The fix is now running as a worker. Mailbox watch running again.")).toBe(true);
   });
 });
+
+describe("no-edit-stall: checkout under a scratch path, git commit", () => {
+  const cwd = "/private/var/folders/x/T/pai-scratch/id/wt/r";
+  const reads = (n: number): Call[] => Array.from({ length: n }, () => ["Read", { file_path: "src/a.ts" }]);
+  const drive = (calls: Call[]): (string | undefined)[] => {
+    let st: LoopState["stall"];
+    return calls.map(([t, i], k) => {
+      const r = stallStep(st, t, i, k, params, null, cwd);
+      st = r.stall;
+      return r.kind;
+    });
+  };
+  it("an Edit of <cwd>/src/a.ts resets the streak", () => {
+    expect(drive([...reads(8), ["Edit", { file_path: `${cwd}/src/a.ts` }], ...reads(3)]).includes("note1")).toBe(false);
+  });
+  it("an Edit of <cwd>/.pai-scratch/n.md does not reset", () => {
+    expect(drive([...reads(8), ["Edit", { file_path: `${cwd}/.pai-scratch/n.md` }], ...reads(8)]).includes("note1")).toBe(true);
+  });
+  it("git add && git commit after the cap is allowed and resets", () => {
+    const k = drive([...reads(70), ["Bash", "git add a && git commit -m x"], ["Bash", "git status --short"]]);
+    expect(k[70]).toBeUndefined();
+    expect(k[71]).toBeUndefined();
+  });
+  it("bashWritesRepoFile judges absolute targets relative to cwd", () => {
+    expect(bashWritesRepoFile(`echo x > ${cwd}/src/a.ts`, cwd)).toBe(true);
+    expect(bashWritesRepoFile(`echo x > ${cwd}/.pai-scratch/a.ts`, cwd)).toBe(false);
+  });
+});
