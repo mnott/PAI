@@ -484,6 +484,12 @@ export function saveStatus(logDir: string, status: WorkerStatus, d: Date = new D
   }
   if (onDisk) {
     if (status.label === baseline && onDisk.label !== status.label) status.label = onDisk.label;
+    // Raised by `pai worker extend` (another process): the larger allowance and hard wall win over the runner's stale copy.
+    if (onDisk.budgetMin && onDisk.budgetMin > (status.budgetMin ?? 0)) status.budgetMin = onDisk.budgetMin;
+    if (onDisk.maxMinutes && onDisk.maxMinutes > (status.maxMinutes ?? 0)) {
+      status.maxMinutes = onDisk.maxMinutes;
+      if (onDisk.deadlineAt && onDisk.deadlineAt > (status.deadlineAt ?? 0)) status.deadlineAt = onDisk.deadlineAt;
+    }
     // Set by another process (`pai worker controls`); a true flag is never dropped by a stale in-memory copy.
     if (onDisk.controlsHeld) status.controlsHeld = true;
     // Written by `pai worker goal` (another process); the runner's copy never sets it.

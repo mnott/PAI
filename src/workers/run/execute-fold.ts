@@ -384,13 +384,39 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
   };
 
   const resultGrace = armResultGrace(headless ? proc.pid : undefined);
-  stopDeadline = limit ? armDeadline(proc, limit, () => fireDeadline(logDir, status, ledger, limit), undefined, () => blockedMsOf(logDir, wid), Date.now, { speed: speedProbe(target.providerName, target.provider.baseUrl ?? "", model, status, () => saveStatus(logDir, status)) }, wid) : null;
-  stopTrack = trackBlocked(logDir, status, limit);
+  // the hard wall: `pai worker extend` raises maxMinutes on the status file; the poll below re-arms this timer on the later deadline
+  let wall = limit;
+  let stopWall: (() => void) | null = null;
+  const armWall = (): void => {
+    stopWall?.();
+    stopTrack?.();
+    const w = wall;
+    stopWall = w ? armDeadline(proc, w, () => fireDeadline(logDir, status, ledger, w), undefined, () => blockedMsOf(logDir, wid), Date.now, { speed: speedProbe(target.providerName, target.provider.baseUrl ?? "", model, status, () => saveStatus(logDir, status)) }, wid) : null;
+    stopTrack = trackBlocked(logDir, status, w);
+  };
+  armWall();
+  stopDeadline = () => stopWall?.();
   // a local run past workers.localHandoffMinutes hands its branch to the cloud (handoff.ts)
   const handoff = headless && a.route?.local && a.route.policy !== "local-only" && !isBenchmarkLabel(label) ? handoffLimit(config.localHandoffMinutes, limit) : null;
   const stopHandoff = handoff ? armDeadline(proc, handoff, () => fireHandoff(logDir, status, ledger, handoff.minutes), undefined, () => blockedMsOf(logDir, wid), Date.now, {}, wid) : null;
   const stopLimit = stopDeadline;
+  const wallPoll =
+    limit && headless
+      ? setInterval(() => {
+          if (!wall) return;
+          const cur = loadStatus(logDir, wid);
+          if (!cur?.maxMinutes || cur.maxMinutes <= wall.minutes) return;
+          wall = { ...wall, minutes: cur.maxMinutes, deadlineAt: wall.deadlineAt + (cur.maxMinutes - wall.minutes) * 60_000 };
+          status.maxMinutes = wall.minutes;
+          status.deadlineAt = wall.deadlineAt + (wall.absolute ? 0 : (status.blockedMs ?? 0));
+          saveStatus(logDir, status);
+          process.stderr.write(`pai worker: ${wid} hard limit extended to ${wall.minutes} min by hand\n`);
+          armWall();
+        }, 15_000)
+      : null;
+  wallPoll?.unref();
   stopDeadline = () => {
+    if (wallPoll) clearInterval(wallPoll);
     stopLimit?.();
     stopHandoff?.();
     // the budget timer is disarmed through this too (stopBudget exists below)
