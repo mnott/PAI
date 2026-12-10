@@ -298,6 +298,7 @@ async function executeCliEngineRun(a: CodexArgs | OpencodeArgs, spec: CliEngineR
     ...(a.queueWaitedMs ? { queueWaitedMs: a.queueWaitedMs } : {}),
     ...(a.cloudApproved ? { cloudApproved: true } : {}),
     ...(explicitCloudRequest((a as Partial<ExecuteArgs>).opts) ? { routeIntent: "cloud" as const } : {}),
+    ...(explicitCloudRequest((a as Partial<ExecuteArgs>).opts) && (a as Partial<ExecuteArgs>).opts?.priority === "front" ? { routeNow: true as const } : {}),
   };
   saveStatus(logDir, status);
   a.onWorkerStart?.(wid);
