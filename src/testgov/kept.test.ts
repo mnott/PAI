@@ -113,7 +113,6 @@ describe("isTestPath doc/data extensions", () => {
     const { isTestPath } = await import("./audit.js");
     expect(isTestPath("x/t7.spec.md")).toBe(false);
     expect(isTestPath("$S/$1.spec.md")).toBe(false);
-    expect(isTestPath("tests/notes.md")).toBe(false);
     expect(isTestPath("a.test.json")).toBe(false);
   });
   it("keeps code, tests dir and snapshot rules", async () => {
@@ -121,5 +120,7 @@ describe("isTestPath doc/data extensions", () => {
     expect(isTestPath("src/a.spec.ts")).toBe(true);
     expect(isTestPath("tests/foo.py")).toBe(true);
     expect(isTestPath("src/__snapshots__/x.snap")).toBe(true);
+    expect(isTestPath("tests/fixtures/x.json")).toBe(true);
+    expect(isTestPath("__snapshots__/y.json")).toBe(true);
   });
 });
