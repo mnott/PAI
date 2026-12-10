@@ -59,3 +59,9 @@ button.pai-chat-session .pai-session-name { font-weight: 700; overflow: hidden; 
 .pai-chat-body ul, .pai-chat-body ol { padding-inline-start: 1.5em; }
 .pai-chat-body pre { max-width: 100%; overflow-x: auto; white-space: pre; }
 .pai-chat-body table { display: block; max-width: 100%; overflow-x: auto; }
+/* Obsidian sidebars set user-select: none; chat text must be selectable and copyable */
+.pai-chat-list, .pai-chat-bubble, .pai-chat-body, .pai-chat-body * { user-select: text; -webkit-user-select: text; cursor: text; }
+.pai-chat-body a, .pai-chat-body a * { cursor: pointer; }
+.pai-chat-bubble { position: relative; }
+.pai-chat-copy { position: absolute; top: 2px; right: 4px; display: none; font-size: 0.7em; padding: 0 6px; height: auto; cursor: pointer; user-select: none; -webkit-user-select: none; box-shadow: none; }
+.pai-chat-bubble:hover .pai-chat-copy { display: block; }
