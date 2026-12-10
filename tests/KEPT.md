@@ -138,3 +138,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/hooks/ts/lib/grep-exit-wrap.test.ts | a | grep exit-1 rewrite detector and helper, real bash runs |
 | src/workers/claude-bin.test.ts | a | PATH order picked a stale npm cli.js claude that crashed workers; resolver must pick native |
 | src/daemon/slow-task.test.ts | a | BLOCKED must be charged only to the run that held the loop, not to concurrent awaiting runs |
+| src/workers/provision-deps.test.ts | a | L1 20261210-061544-88754: clones without node_modules got no deps; pins origin clone, lockfile fallback, existing dest untouched |
