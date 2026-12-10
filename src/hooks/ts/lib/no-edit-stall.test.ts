@@ -10,7 +10,7 @@ import { activeAntipattern, resetAntipatternCache, shippedAntipattern } from "./
 import { loadLoopState, logHookError, loopStateFile, saveLoopState } from "./loop-guard-state.js";
 import { announcesAction, announcedActionDecision } from "../../../workers/run/announced-action.js";
 import { paramsForModel, perModelEntry } from "./antipattern-lifecycle.js";
-import { claimsRunning, stopDecision, livePaneRuns, liveStateForSession, claimedRunningMessage } from "./claimed-running.js";
+import { claimsRunning, stopDecision, livePaneRuns, liveStateForSession, claimedRunningMessage, startingLaunchers, claudePidOf } from "./claimed-running.js";
 import { writePaneRunStatus } from "../../../workers/pane-run.js";
 import { nowStamp } from "../../../workers/status.js";
 import type { WorkerStatus } from "../../../workers/status.js";
@@ -891,5 +891,33 @@ describe("no-edit-stall: checkout under a scratch path, git commit", () => {
   it("bashWritesRepoFile judges absolute targets relative to cwd", () => {
     expect(bashWritesRepoFile(`echo x > ${cwd}/src/a.ts`, cwd)).toBe(true);
     expect(bashWritesRepoFile(`echo x > ${cwd}/.pai-scratch/a.ts`, cwd)).toBe(false);
+  });
+});
+
+describe("claimed-running: starting launcher without status file", () => {
+  const ps = (age: string): string =>
+    ["500 1 05:00 claude", "600 500 00:30 -zsh", `700 600 ${age} node /usr/local/bin/pai worker run --class x`].join("\n");
+  it("launcher of this session counts", () => {
+    expect(startingLaunchers([], 500, ps("00:20"))).toEqual([700]);
+  });
+  it("launcher of another session does not", () => {
+    expect(startingLaunchers([], 999, ps("00:20"))).toEqual([]);
+  });
+  it("launcher older than the bound does not", () => {
+    expect(startingLaunchers([], 500, ps("03:00"))).toEqual([]);
+    expect(startingLaunchers([], 500, ps("1-00:00:05"))).toEqual([]);
+  });
+});
+
+describe("claimed-running: claude pid of the hook", () => {
+  const table = ["500 1 /usr/local/bin/claude --x", "600 500 sh -c hook", "700 600 node hook.js"].join("\n");
+  it("CLAUDE_PID wins", () => {
+    expect(claudePidOf({ CLAUDE_PID: "321" }, 600, table)).toBe(321);
+  });
+  it("without env: nearest claude ancestor", () => {
+    expect(claudePidOf({}, 600, table)).toBe(500);
+  });
+  it("no claude ancestor: the parent", () => {
+    expect(claudePidOf({}, 600, "600 1 sh")).toBe(600);
   });
 });

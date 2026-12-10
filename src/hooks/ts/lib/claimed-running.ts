@@ -11,6 +11,8 @@ import { workerInScope, scopeKey, itermUuid, itermForClaudeSession } from "../..
 import { inLineForSlot } from "../../../workers/queue-table.js";
 import { queueRows } from "../../../workers/capacity.js";
 import { loadRegistry } from "../../../workers/pane.js";
+import { strayWorkerProcesses } from "../../../workers/viewer.js";
+import { psTableOrNull } from "../../../workers/ps-table.js";
 import { loadPaneRunStatuses, type PaneRunStatus } from "../../../workers/pane-run.js";
 
 /** This session's `pai pane run` jobs whose process still runs (their pid is alive and owns the run). */
@@ -24,6 +26,63 @@ export function livePaneRuns(logDir: string, term: string, claudeSession = ""): 
     if (r.term && itermUuid(r.term) === uuid) return true;
     return !!r.spawnerSession && itermForClaudeSession(logDir, r.spawnerSession) === uuid;
   });
+}
+
+/** ps etime ([[dd-]hh:]mm:ss) in ms, or NaN. */
+export function etimeMs(e: string): number {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(e.trim());
+  if (!m) return NaN;
+  return ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 3600 + Number(m[3]) * 60 + Number(m[4])) * 1000;
+}
+
+/**
+ * `pai worker run` launchers of this session that have no status file yet (starting up):
+ * a stray run younger than STARTING_MS whose parent chain reaches the claude pid.
+ * `psOut` rows: "pid ppid etime command".
+ */
+export function startingLaunchers(statuses: WorkerStatus[], claudePid: number, psOut?: string): number[] {
+  const table = psOut ?? psTableOrNull("pid=,ppid=,etime=,command=") ?? "";
+  const rows = new Map<number, { ppid: number; age: number; command: string }>();
+  for (const line of table.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (m) rows.set(Number(m[1]), { ppid: Number(m[2]), age: etimeMs(m[3]), command: m[4] });
+  }
+  const flat = [...rows].map(([pid, r]) => `${pid} ${r.command}`).join("\n");
+  const out: number[] = [];
+  for (const { pid } of strayWorkerProcesses(statuses, flat)) {
+    const r = rows.get(pid);
+    if (!r || !(r.age < STARTING_MS)) continue;
+    let cur = r.ppid;
+    for (let i = 0; i < 12 && cur > 1; i++) {
+      if (cur === claudePid) { out.push(pid); break; }
+      cur = rows.get(cur)?.ppid ?? 0;
+    }
+  }
+  return out;
+}
+
+/** The claude pid this hook belongs to: CLAUDE_PID, else the nearest ancestor running claude, else the parent. */
+export function claudePidOf(env: NodeJS.ProcessEnv = process.env, ppid: number = process.ppid, psOut?: string): number {
+  const fromEnv = Number(env.CLAUDE_PID);
+  if (Number.isInteger(fromEnv) && fromEnv > 1) return fromEnv;
+  try {
+    const table = psOut ?? psTableOrNull("pid=,ppid=,command=") ?? "";
+    const rows = new Map<number, { ppid: number; command: string }>();
+    for (const line of table.split("\n")) {
+      const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+      if (m) rows.set(Number(m[1]), { ppid: Number(m[2]), command: m[3] });
+    }
+    let cur = ppid;
+    for (let i = 0; i < 12 && cur > 1; i++) {
+      const r = rows.get(cur);
+      if (!r) break;
+      if (/^(?:\S*\/)?claude(?:\s|$)/.test(r.command)) return cur;
+      cur = r.ppid;
+    }
+  } catch {
+    /* fall through */
+  }
+  return ppid;
 }
 
 interface Params {
@@ -119,6 +178,8 @@ export function liveStateForSession(logDir: string, term: string, claudeSession 
     const tickets = new Set(queueRows(logDir, {}, undefined, workers).map((q) => q.id));
     // a live `pai pane run` job of this session is running work too
     for (const r of livePaneRuns(logDir, term, claudeSession)) panes.push({ worker: r.id });
+    // a `pai worker run` of this session that has not written its status file yet is starting, not absent
+    for (const pid of startingLaunchers(loadStatuses(logDir), claudePidOf())) panes.push({ worker: `pane-launch-${pid}` });
     return { workers, panes, tickets };
   } catch {
     return null;
