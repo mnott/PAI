@@ -208,8 +208,6 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
   // test sandboxed workers without flipping the global switch (read by sandboxSettings).
   if (a.sandboxFlag) env.PAI_WORKER_SANDBOX = "1";
   if (a.sandboxNetwork) env.PAI_WORKER_SANDBOX_NETWORK = a.sandboxNetwork;
-  const sandboxSession = await detectSessionName();
-  if (sandboxSession) env.PAI_WORKER_SANDBOX_SESSION = sandboxSession;
   // the run's declared deliverable: --deliverable, else the class gate. The inherited PAI_WORKER_DELIVERABLE is NOT read: an L1 planner
   // started with findings must not turn its implement children into findings jobs (no-edit stall never fired).
   // read by the no-edit-stall guard and the progress clock: only a "change" job can be asked to edit; a
@@ -382,7 +380,7 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
   const basePin = pinnedSettings(env, undefined, claudeSettingsExtra(env));
   const pinSettings = { ...basePin, env: { ...basePin.env, ...sizeEnv } }; // settings env outranks the process env
   const shimPath = headless ? sandboxShimPath(logDir, worktree?.dir ?? cwd, env, a.className) : undefined;
-  if (shimPath) env.PATH = shimPath;
+  if (shimPath) Object.assign(env, shimPath);
   const slimArgs = headless ? slimProfileArgs(logDir, wid, parsed.rest, env, undefined, target.provider, pinSettings, worktree?.dir ?? cwd, a.className) : [];
   cmd.push(...chromeArgs, ...mcpArgs, ...toolArgs, ...toolsFlag, ...slimArgs, ...restArgs);
   if (headless) {

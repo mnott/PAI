@@ -1,0 +1,5 @@
+#!/bin/sh
+# scp shim for sandboxed workers: scp runs /usr/bin/ssh by absolute path, bypassing the PATH ssh shim,
+# so hand it the shim with -S (it then goes through the sandbox proxy like plain ssh).
+REAL="${PAI_SCP_SHIM_REAL:-/usr/bin/scp}"
+exec "$REAL" -S "$(dirname "$0")/ssh" "$@"
