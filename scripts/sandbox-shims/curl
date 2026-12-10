@@ -1,0 +1,9 @@
+#!/bin/sh
+# curl shim for sandboxed workers: Apple's /usr/bin/curl (SecureTransport) fails chain building under the
+# sandbox for hosts whose chain needs a cross-signed root (example.com: "unable to get local issuer
+# certificate", rc 60), while an OpenSSL curl verifies fine. Prefer an OpenSSL curl; verification stays on.
+if [ -n "$PAI_CURL_SHIM_REAL" ]; then exec "$PAI_CURL_SHIM_REAL" "$@"; fi
+for c in /opt/homebrew/opt/curl/bin/curl /usr/local/opt/curl/bin/curl; do
+  [ -x "$c" ] && exec "$c" "$@"
+done
+exec /usr/bin/curl "$@"
