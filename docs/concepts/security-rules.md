@@ -58,6 +58,7 @@ Fields:
 - `reason`: shown in the deny message.
 - `category`: optional group name for security events. Defaults to the id.
 - `quoted`: see below.
+- `operator: allow` / `worker: deny`: confirm rules only. In an operator (non-worker) session a hit is allowed without a prompt and logged to the security events log (`decision: allow`, rule id kept); in a worker (`PAI_WORKER=1`) it is denied. Used by `crontab-persistence`.
 - `text_ok`: confirm rules only. Skip text that only mentions the payload: a commit message, a `grep`/`rg` pattern, `echo`/`printf`, a heredoc written to a file. The built-in instruction-override rules use it.
 - `results`: for single-step rules in `pai audit scan` only. Also test tool results, not just tool calls.
 - `tests`: fixtures. Every `match` string must hit, every `no_match` string must not.

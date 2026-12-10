@@ -285,6 +285,8 @@ function asRule(value: unknown, source: string, errors: string[]): Rule | null {
     quoted: raw.quoted === true ? true : undefined,
     as_written: raw.as_written === true ? true : undefined,
     text_ok: raw.text_ok === true ? true : undefined,
+    operator: raw.operator === "allow" ? "allow" : undefined,
+    worker: raw.worker === "deny" ? "deny" : undefined,
     results: raw.results === true ? true : undefined,
     reason,
     tests: asTests(raw),

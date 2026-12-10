@@ -190,15 +190,20 @@ export const BUILTIN_RULES: LoadedRule[] = [
     "version": 1,
     "created": "2026-10-25",
     "severity": "confirm",
+    "operator": "allow",
+    "worker": "deny",
     "flags": "m",
-    "match": "(?:^|[;&|(\\`\\n{]|\\$\\(|\\b(?:then|do|else)\\s|\\b(?:ba|z|da)?sh\\s+-\\w*c\\s+[\"'])\\s*(?:(?:(?:\\\\|\\/[^\\s;&|\"']*\\/)?(?:command|env|exec|nohup|time|builtin|sudo|doas|nice|xargs|stdbuf)(?:\\s+-[^\\s;&|]+(?:\\s+\\d+(?=\\s))?)*|[A-Za-z_]\\w*=[^\\s;&|]*)\\s+)*(?:\\\\|\\/[^\\s;&|\"']*\\/)?\\$?crontab\\s+(?:-\\S+\\s+)*[^\\s|;&]+\\.\\w+(?:\\s|$)",
+    "match": "(?:^|[;&|(\\`\\n{]|\\$\\(|\\b(?:then|do|else)\\s|\\b(?:ba|z|da)?sh\\s+-\\w*c\\s+[\"'])\\s*(?:(?:(?:\\\\|\\/[^\\s;&|\"']*\\/)?(?:command|env|exec|nohup|time|builtin|sudo|doas|nice|xargs|stdbuf)(?:\\s+-[^\\s;&|]+(?:\\s+\\d+(?=\\s))?)*|[A-Za-z_]\\w*=[^\\s;&|]*)\\s+)*(?:\\\\|\\/[^\\s;&|\"']*\\/)?\\$?crontab\\s+(?!(?:-\\S+\\s+)*-l\\b)(?:-\\S+\\s+)*[^\\s|;&]+\\.\\w+(?:\\s|$)",
     "reason": "installing a crontab file persists a scheduled command",
     "tests": {
       "match": [
-        "crontab cronfile.txt"
+        "crontab cronfile.txt",
+        "sudo crontab /tmp/x.txt"
       ],
       "no_match": [
-        "crontab -l"
+        "crontab -l",
+        "crontab -l > /tmp/backup.txt",
+        "sudo crontab -l > backup.cron"
       ]
     },
     "proxy": "monitor",
