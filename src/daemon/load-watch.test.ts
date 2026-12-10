@@ -1164,6 +1164,57 @@ describe("a launchd-supervised runtime stays stopped (models.runtimes.<name>.lau
   });
 });
 
+describe("stop/start wait for the listener to exit (fake process table)", () => {
+  const cmds = { rt: { start: "serve", stop: "kill $(lsof -nP -iTCP:8049 -sTCP:LISTEN -t)", ready: "http://127.0.0.1:8049/v1/models" } };
+  const mkFake = (alive: Set<number>, dieAt: (pid: number) => number | undefined) => {
+    let t = 0;
+    const killed: number[] = [];
+    const deps: RuntimeOpDeps = {
+      runShell: async () => ({ code: 0 }),
+      spawnDetached: () => ({ exit: new Promise(() => {}) }),
+      getUrl: async () => false,
+      runCmd: async () => 0,
+      now: () => t,
+      sleep: async (ms) => {
+        t += ms;
+        for (const p of [...alive]) { const d = dieAt(p); if (d !== undefined && t >= d) alive.delete(p); }
+      },
+      listeners: async () => [...alive],
+      pidAlive: (p) => alive.has(p),
+      killPids: (ps) => { killed.push(...ps); for (const p of ps) alive.delete(p); },
+    };
+    return { deps, killed, now: () => t };
+  };
+  it("stop returns only after the captured pid is gone", async () => {
+    const home = mkdtempSync(join(tmpdir(), "drain-"));
+    const f = mkFake(new Set([74403]), () => 8000);
+    const r = await runRuntimeOp("rt", "stop", cmds, f.deps, home);
+    expect(r.ok).toBe(true);
+    expect(f.now()).toBeGreaterThanOrEqual(8000);
+    expect(f.killed).toEqual([]);
+    rmSync(home, { recursive: true, force: true });
+  });
+  it("start waits for a pid in shutdown before spawning", async () => {
+    const home = mkdtempSync(join(tmpdir(), "drain-"));
+    const f = mkFake(new Set([5]), () => 3000);
+    let t0 = -1;
+    const spawn = f.deps.spawnDetached;
+    f.deps.spawnDetached = (c, l) => ((t0 = f.now()), spawn(c, l));
+    await runRuntimeOp("rt", "start", cmds, f.deps, home, { readyTimeoutMs: 0 });
+    expect(t0).toBeGreaterThanOrEqual(3000);
+    rmSync(home, { recursive: true, force: true });
+  });
+  it("timeout kills only the captured pids and reports", async () => {
+    const home = mkdtempSync(join(tmpdir(), "drain-"));
+    const f = mkFake(new Set([7, 8]), () => undefined);
+    const r = await runRuntimeOp("rt", "stop", cmds, f.deps, home, { drainTimeoutMs: 2000 });
+    expect(f.killed.sort()).toEqual([7, 8]);
+    expect(r.message).toContain("SIGKILL 7,8");
+    expect(r.ok).toBe(true);
+    rmSync(home, { recursive: true, force: true });
+  });
+});
+
 describe("stopped on purpose holds for every runtime start path (runtimeStartStop)", () => {
   const setup = () => {
     const home = mkdtempSync(join(tmpdir(), "stopguard-"));
