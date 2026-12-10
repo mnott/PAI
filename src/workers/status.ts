@@ -484,6 +484,13 @@ export function saveStatus(logDir: string, status: WorkerStatus, d: Date = new D
     const kept = (onDisk ?? loadStatus(logDir, status.id))?.promptFile;
     if (kept) status.promptFile = kept;
   }
+  // Set once by gateStart; a fresh copy built without them (runner, executeRun, finalise) never drops the pin,
+  // even in a process with no baseline yet.
+  if (!external && (!status.routeIntent || !status.routeNow)) {
+    const d0 = onDisk ?? loadStatus(logDir, status.id);
+    if (d0?.routeIntent && !status.routeIntent) status.routeIntent = d0.routeIntent;
+    if (d0?.routeNow && !status.routeNow) status.routeNow = d0.routeNow;
+  }
   if (onDisk) {
     if (status.label === baseline && onDisk.label !== status.label) status.label = onDisk.label;
     // Raised by `pai worker extend` (another process): the larger allowance and hard wall win over the runner's stale copy.
