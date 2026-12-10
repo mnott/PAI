@@ -174,6 +174,58 @@ function enhanceMedia(body, app) {
   setTimeout(() => mo.disconnect(), 15000);
 }
 
+// ---- images: paste/drop -> vault attachment -> [image: <abs path>] tag in the message ----
+const IMG_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+function attachmentDir(mode, privateDir) {
+  return mode === "private" ? `${String(privateDir || PRIVATE_DIR).replace(/\/+$/, "") || PRIVATE_DIR}/attachments` : `${CHAT_DIR}/attachments`;
+}
+async function saveImage(app, bytes, ext, mode, privateDir, now = Date.now()) {
+  const ad = app.vault.adapter;
+  const dir = attachmentDir(mode, privateDir);
+  if (!(await ad.exists(dir))) await ad.mkdir(dir);
+  const d = new Date(now);
+  const p2 = (n) => String(n).padStart(2, "0");
+  const base = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}.${p2(d.getMinutes())}.${p2(d.getSeconds())}`;
+  let rel = `${dir}/${base}.${ext}`;
+  for (let i = 2; await ad.exists(rel); i++) rel = `${dir}/${base}-${i}.${ext}`;
+  await ad.writeBinary(rel, bytes);
+  return { rel, abs: `${ad.getBasePath()}/${rel}` };
+}
+function imageTag(abs) { return `[image: ${abs}]`; }
+function splitImageTags(text, app) {
+  const base = app && app.vault && app.vault.adapter && app.vault.adapter.getBasePath ? app.vault.adapter.getBasePath() + "/" : "";
+  const rels = [];
+  const out = String(text == null ? "" : text).replace(/\[image: (\/[^\]\n]+)\]/g, (_m, abs) => { rels.push(base && abs.startsWith(base) ? abs.slice(base.length) : abs); return ""; });
+  return { rels, text: out.trim() };
+}
+async function saveReplyImages(app, images, mode, privateDir, now = Date.now()) {
+  const rels = [];
+  for (const im of Array.isArray(images) ? images : []) {
+    const ext = im && IMG_EXT[im.mime];
+    if (!ext || typeof im.data !== "string") continue;
+    const buf = Buffer.from(im.data, "base64");
+    const bytes = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    rels.push((await saveImage(app, bytes, ext, mode, privateDir, now)).rel);
+  }
+  return rels;
+}
+function renderImages(el, rels, app) {
+  if (!rels || !rels.length) return null;
+  const box = el.createDiv({ cls: "pai-chat-images" });
+  for (const rel of rels) {
+    const img = box.createEl("img", { cls: "pai-chat-img", attr: { src: app.vault.adapter.getResourcePath(rel), alt: rel.split("/").pop() } });
+    img.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      if (!img.cloneNode) return;
+      const clone = img.cloneNode(true);
+      if (clone.removeAttribute) { clone.removeAttribute("width"); clone.removeAttribute("height"); }
+      if (clone.style) { clone.style.maxWidth = "none"; clone.style.maxHeight = "none"; clone.style.width = "100%"; clone.style.height = "100%"; }
+      new ZoomModal(app, clone).open();
+    });
+  }
+  return box;
+}
+
 // ---- input history + prompt library ----
 const DEFAULT_PROMPTS = [
   "## Notes",
@@ -327,7 +379,7 @@ class ChatClient {
   }
   setConfig(config, error) { this.config = config || null; this.configError = error || ""; }
   setStatus(state, text) { this.status = { state, text }; this.onStatus(this.status); }
-  helloFrame() { return { v: 1, type: "hello", app: this.config.app, paneId: this.paneId, token: this.config.token }; }
+  helloFrame() { return { v: 1, type: "hello", app: this.config.app, name: this.config.name || this.vaultName || undefined, paneId: this.paneId, token: this.config.token }; }
   messageFrame(id, text, context, session) {
     const f = { v: 1, type: "message", id, session: session || this.config.session, text };
     if (context) f.context = context;
@@ -432,7 +484,7 @@ class ChatModel {
       if (m && m.status === "pending") m.status = "sent";
       return true;
     }
-    if (frame.type === "reply") { this.push({ id: "r" + ts.toString(36) + this.messages.length, role: "session", text: String(frame.text || ""), ts, inReplyTo: frame.inReplyTo }); return true; }
+    if (frame.type === "reply") { this.push({ id: "r" + ts.toString(36) + this.messages.length, role: "session", text: String(frame.text || ""), ts, inReplyTo: frame.inReplyTo, ...(Array.isArray(frame.imageFiles) && frame.imageFiles.length ? { images: frame.imageFiles } : {}) }); return true; }
     if (frame.type === "error") {
       for (const m of this.messages) if (m.status === "pending") { m.status = "error"; m.error = frame.message || frame.code; }
       this.push({ id: "e" + ts.toString(36) + this.messages.length, role: "error", text: `${frame.code || "error"}: ${frame.message || ""}`.trim(), ts });
@@ -818,6 +870,9 @@ class ChatView extends ItemView {
     pb.addEventListener("click", () => this.plugin.insertPrompt());
     row.createEl("button", { text: "Send", cls: "pai-chat-send" }).addEventListener("click", () => this.submit());
     this.ta.addEventListener("keydown", (e) => this.onKey(e));
+    this.ta.addEventListener("paste", (e) => this.onImages(e, e.clipboardData));
+    this.ta.addEventListener("drop", (e) => this.onImages(e, e.dataTransfer));
+    this.ta.addEventListener("dragover", (e) => { const t = e.dataTransfer && e.dataTransfer.types; if (t && Array.prototype.includes.call(t, "Files")) e.preventDefault(); });
     this.wireLinks(this.list);
     this.render();
     this.renderStatus();
@@ -891,6 +946,15 @@ class ChatView extends ItemView {
       this.app.workspace.trigger("hover-link", { event: evt, source: VIEW_TYPE, hoverParent: this, targetEl: t.el, linktext: t.link, sourcePath: "" });
     });
   }
+  onImages(e, dt) {
+    const files = dt && dt.files ? Array.from(dt.files).filter((f) => f && IMG_EXT[f.type]) : [];
+    if (!files.length) return Promise.resolve([]);
+    e.preventDefault();
+    return this.plugin.attachImages(files).then((tags) => {
+      if (tags.length) { const cur = this.ta.value; this.setInput((cur && !cur.endsWith("\n") ? cur + "\n" : cur) + tags.join("\n")); }
+      return tags;
+    });
+  }
   setInput(v) { this.ta.value = v; if (this.ta.setSelectionRange) this.ta.setSelectionRange(v.length, v.length); }
   onKey(e) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.submit(); return; }
@@ -958,7 +1022,9 @@ class ChatView extends ItemView {
       const b = el.createDiv({ cls: `pai-chat-bubble pai-chat-${m.role}` });
       const body = b.createDiv({ cls: "pai-chat-body" });
       if (m.role === "session" && MarkdownRenderer && MarkdownRenderer.render) Promise.resolve(MarkdownRenderer.render(this.app, escapeTablePipes(normaliseMarkdown(m.text)), body, "", this)).then(() => { body.querySelectorAll("table").forEach(markNumericCells); enhanceMedia(body, this.app); }).catch(() => {});
-      else body.setText(m.text);
+      else body.setText(m.role === "me" ? splitImageTags(m.text, this.app).text : m.text);
+      if (m.role === "me") renderImages(b, splitImageTags(m.text, this.app).rels, this.app);
+      else if (m.role === "session") renderImages(b, m.images || [], this.app);
       b.addEventListener("contextmenu", (ev) => { ev.preventDefault(); messageMenu(m).showAtMouseEvent(ev); });
       const cp = b.createEl("button", { cls: "pai-chat-copy", text: "Copy", attr: { "aria-label": "Copy message" } });
       cp.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); copyMessage(m); });
@@ -1050,16 +1116,15 @@ class PaiChat extends Plugin {
     this.store = imported && imported.threads.length ? ThreadStore.fromData({ threads: imported.threads, activeId: imported.activeId }) : ThreadStore.fromData({ chat, threads, activeId });
     this.chat = new ChatClient({ paneId: this.paneId });
     this.chat.onStatus = () => this.refreshViews(true);
-    this.chat.onFrame = (f) => this.onFrame(f);
+    this.chat.onFrame = (f) => { this.onFrame(f).catch((e) => console.error("pai: frame failed", e)); };
     this.chat.onSessions = () => this.refreshSessions();
     if (this.registerHoverLinkSource) this.registerHoverLinkSource(VIEW_TYPE, { display: "PAI", defaultMod: false });
     this.registerView(VIEW_TYPE, (leaf) => new ChatView(leaf, this));
     this.addRibbonIcon("message-square", "PAI", () => this.activateView());
-    this.addCommand({ id: "save-chat", name: "PAI: save chat", callback: () => this.saveThread() });
-    this.addCommand({ id: "new-chat", name: "PAI: new chat", callback: () => this.newChat() });
+    this.addCommand({ id: "new-chat", name: "new chat", callback: () => this.newChat() });
     this.addCommand({
       id: "continue-chat",
-      name: "PAI: continue in chat pane",
+      name: "continue in chat pane",
       checkCallback: (checking) => {
         const f = this.app.workspace.getActiveFile && this.app.workspace.getActiveFile();
         if (!f || !new RegExp("^" + CHAT_DIR + "/.+\\.md$").test(f.path)) return false;
@@ -1067,12 +1132,9 @@ class PaiChat extends Plugin {
         return true;
       },
     });
-    this.addCommand({ id: "close-chat", name: "PAI: close chat", callback: () => this.closeChat() });
-    this.addCommand({ id: "open-saved-chat", name: "PAI: open saved chat", callback: () => this.openSavedChat() });
-    this.addCommand({ id: "switch-session", name: "PAI: switch session", callback: () => this.openSessionMenu() });
-    this.addCommand({ id: "open-chat", name: "PAI: open chat", callback: () => this.activateView() });
-    this.addCommand({ id: "insert-chat-prompt", name: "PAI: insert chat prompt", callback: () => this.insertPrompt() });
-    this.addCommand({ id: "migrate-chat", name: "PAI: migrate _chat to Chat", callback: async () => { const n = await this.runMigration(); new Notice(`PAI: moved ${n} notes`); } });
+    this.addCommand({ id: "close-chat", name: "close chat", callback: () => this.closeChat() });
+    this.addCommand({ id: "switch-session", name: "switch session", callback: () => this.openSessionMenu() });
+    this.addCommand({ id: "open-chat", name: "open chat", callback: () => this.activateView() });
     this.addSettingTab(new PaiChatSettingTab(this.app, this));
     const startup = () => this.runMigration().catch((e) => console.error("pai: chat migration failed", e));
     if (this.app.workspace.onLayoutReady) this.app.workspace.onLayoutReady(startup); else startup();
@@ -1091,6 +1153,7 @@ class PaiChat extends Plugin {
   onunload() { this.chat.disconnect(); }
 
   configDir() { return this.app.vault.configDir || ".obsidian"; }
+  vaultName() { try { const v = this.app && this.app.vault; return (v && v.getName && v.getName()) || ""; } catch (e) { return ""; } }
   configPath() { return `${(this.manifest && this.manifest.dir) || this.configDir() + "/plugins/" + PLUGIN_ID}/${CONFIG_FILE}`; }
   paiChatDir() { return `${this.configDir()}/plugins/${PAICHAT_ID}`; }
   oldPluginDir() { return `${this.configDir()}/plugins/${OLD_PLUGIN_ID}`; }
@@ -1130,7 +1193,7 @@ class PaiChat extends Plugin {
       }
       if (!(await adapter.exists(path))) { this.chat.setConfig(null, "file missing"); return; }
       const r = parseConfig(await adapter.read(path));
-      this.chat.setConfig(r.config, r.error ? `${path}: ${r.error}` : "");
+      this.chat.vaultName = this.vaultName(); this.chat.setConfig(r.config, r.error ? `${path}: ${r.error}` : "");
     } catch (e) {
       this.chat.setConfig(null, `${path}: ${e && e.message ? e.message : e}`);
     }
@@ -1204,7 +1267,24 @@ class PaiChat extends Plugin {
     this.refreshViews();
   }
 
-  onFrame(f) {
+  async attachImages(files, now = Date.now()) {
+    const th = this.store.active();
+    const mode = threadMode(th, this.settings.chatMode);
+    const tags = [];
+    for (const f of files) {
+      try {
+        const { abs } = await saveImage(this.app, await f.arrayBuffer(), IMG_EXT[f.type], mode, this.settings.privateFolder, now);
+        tags.push(imageTag(abs));
+      } catch (e) { new Notice("PAI: image not saved"); console.error("pai: image save failed", e); }
+    }
+    return tags;
+  }
+
+  async onFrame(f) {
+    if (f && f.type === "reply" && Array.isArray(f.images) && f.images.length) {
+      try { f.imageFiles = await saveReplyImages(this.app, f.images, normMode(this.settings.chatMode), this.settings.privateFolder); } catch (e) { console.error("pai: reply image save failed", e); }
+    }
+    if (f) delete f.images;
     const th = this.store.route(f);
     if (!th) return;
     if (f.type === "reply" && parseProgress(f.text)) {
@@ -1362,6 +1442,7 @@ Object.assign(PaiChat, {
   parseConfig, mergeConfig, backoffDelay, docContext, normaliseMarkdown, escapeTablePipes, markNumericCells,
   parsePrompts, resolvePrompt, InputHistory, PromptModal, ChatClient, ChatModel, ThreadStore, ChatView, ChatNoteModal,
   normMode, modePrefix, modeChipState, attachChipState, sessionOptions, sessionMenuItems, sessionMenuTitle, copyMessage, messageMenu,
+  IMG_EXT, attachmentDir, saveImage, imageTag, splitImageTags, saveReplyImages, renderImages,
   chatFilePath, threadMode, modeMovedPath, migrateChatNotes, migrateLegacyChat, importRolodexState,
   threadMarkdown, parseChatNote, parseChatTag, parseProgress, chatNotes, relinkThreads,
 });
