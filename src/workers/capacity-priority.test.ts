@@ -17,7 +17,7 @@ import { admitResumedWaiters, applyPriority, resumeWorker } from "./preempt.js";
 import { holdsSlot, loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { schedulerView } from "./scheduler.js";
 import { sessionCapApplies, sessionHolds } from "./run/gate.js";
-import { memoryReleaser, resetMemoryReleaseState } from "./memory-release.js";
+import { memoryReleaser } from "./memory-release.js";
 
 let dir: string;
 beforeEach(() => {
@@ -1007,14 +1007,13 @@ describe("utilization gate (targetUtilization, slackSlots)", () => {
       let used = over.usedGb;
       const logs: string[] = [];
       const clock = o.clock ?? { t: 0 };
-      const rel = memoryReleaser("m1", { idle: () => o.idle, restart: async () => { restarts++; used = 7; return true; }, log: (l) => logs.push(l), now: () => clock.t });
+      const rel = memoryReleaser("m1", { idle: () => o.idle, restart: async () => { restarts++; used = 7; return true; }, log: (l) => logs.push(l), now: () => clock.t, stateDir: mkdtempSync(join(dir, "st-")) });
       const gate = () => Promise.race([
         capacityGate({ logDir: mkdtempSync(join(dir, "u-")), self: { id: "w", provider: "fakeA" }, cap: 1, config: {}, isAlive: () => true, load: () => [], now: () => QNOW, sleep: () => new Promise((x) => setTimeout(x, 5)), utilization: async () => ({ ...calm, usedGb: used }), releaseMemory: rel }).then(() => "admitted"),
         new Promise((x) => setTimeout(() => x("waiting"), 300)),
       ]);
       return { gate, restarts: () => restarts, logs, clock };
     };
-    beforeEach(() => resetMemoryReleaseState());
     it("idle model + memory over the limit: one restart, the queue proceeds", async () => {
       const s = setup({ idle: true });
       expect(await s.gate()).toBe("admitted");
@@ -1029,7 +1028,7 @@ describe("utilization gate (targetUtilization, slackSlots)", () => {
     it("the cooldown allows one restart per 15 min per model", async () => {
       const clock = { t: 0 };
       let restarts = 0;
-      const rel = memoryReleaser("m2", { idle: () => true, restart: async () => { restarts++; return true; }, log: () => undefined, now: () => clock.t });
+      const rel = memoryReleaser("m2", { idle: () => true, restart: async () => { restarts++; return true; }, log: () => undefined, now: () => clock.t, stateDir: mkdtempSync(join(dir, "st-")) });
       expect(await rel("memory 106/102 GB")).toBe(true);
       clock.t = 14 * 60_000;
       expect(await rel("memory 106/102 GB")).toBe(false);
@@ -1038,6 +1037,14 @@ describe("utilization gate (targetUtilization, slackSlots)", () => {
       expect(await rel("load 58/43")).toBe(false);
       expect(restarts).toBe(2);
     });
+  });
+  it("two releasers in separate processes (same state dir) restart the model once", async () => {
+    const stateDir = mkdtempSync(join(dir, "st-"));
+    let restarts = 0;
+    const mk = () => memoryReleaser("m3", { idle: () => true, restart: async () => { restarts++; return true; }, log: () => undefined, now: () => 1_000_000, stateDir });
+    const [x, y] = [mk(), mk()];
+    expect([await x("memory 106/102 GB"), await y("memory 106/102 GB")]).toEqual([true, false]);
+    expect(restarts).toBe(1);
   });
   it("the queue line says why: load / memory / slack slot", async () => {
     const lines: string[] = [];
