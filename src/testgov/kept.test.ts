@@ -107,3 +107,19 @@ describe("KEPT.md merges with the union driver", () => {
     ]);
   });
 });
+
+describe("isTestPath doc/data extensions", () => {
+  it("never counts markdown/text/data files by name", async () => {
+    const { isTestPath } = await import("./audit.js");
+    expect(isTestPath("x/t7.spec.md")).toBe(false);
+    expect(isTestPath("$S/$1.spec.md")).toBe(false);
+    expect(isTestPath("tests/notes.md")).toBe(false);
+    expect(isTestPath("a.test.json")).toBe(false);
+  });
+  it("keeps code, tests dir and snapshot rules", async () => {
+    const { isTestPath } = await import("./audit.js");
+    expect(isTestPath("src/a.spec.ts")).toBe(true);
+    expect(isTestPath("tests/foo.py")).toBe(true);
+    expect(isTestPath("src/__snapshots__/x.snap")).toBe(true);
+  });
+});

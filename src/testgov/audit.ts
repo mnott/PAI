@@ -45,8 +45,10 @@ const ARTEFACT = /\.(xcresult|xcarchive)(\/|$)|(^|\/)DerivedData\/|\.(mov|mp4|m4
 const RUN_IMAGE = /(^|\/)(tests?|UITests?|e2e|__tests__)\/.*\.(png|jpe?g)$|(^|\/)[^/]*(screenshot|recording)[^/]*\.(png|jpe?g)$/i;
 
 export const isArtefactPath = (f: string): boolean => !SKIP.test(f) && (ARTEFACT.test(f) || (RUN_IMAGE.test(f) && !SNAPSHOT.test(f)));
+/** Documentation/data files are never tests, whatever their name looks like. */
+const DOC_EXT = /\.(md|markdown|txt|rst|org|json|ya?ml)$/i;
 export const isTestPath = (f: string): boolean =>
-  !SKIP.test(f) && !/(^|\/)tests\/KEPT\.md$/.test(f) && (TEST_FILE.test(f) || TEST_DIR.test(f) || UI_TARGET.test(f) || SNAPSHOT.test(f) || SIM_SCRIPT.test(f) || isArtefactPath(f));
+  !DOC_EXT.test(f) && !SKIP.test(f) && !/(^|\/)tests\/KEPT\.md$/.test(f) && (TEST_FILE.test(f) || TEST_DIR.test(f) || UI_TARGET.test(f) || SNAPSHOT.test(f) || SIM_SCRIPT.test(f) || isArtefactPath(f));
 
 export type Kind = "test" | "ui" | "snapshot" | "script" | "artefact";
 export function kindOf(f: string): Kind {
