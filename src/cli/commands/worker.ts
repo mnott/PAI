@@ -41,7 +41,7 @@ import { workerFreezeCommand, workerThawCommand } from "./freeze.js";
 import { setWorkerPaused } from "../../workers/engine-control.js";
 import { resumeWorker } from "../../workers/preempt.js";
 import { ageOf, elapsedOf, loadStatus, loadStatuses, nowStamp, saveStatus, setWorkerNote, type WorkerStatus } from "../../workers/status.js";
-import { parseExtendMinutes } from "../../workers/time-budget.js";
+import { applyHandExtend, parseExtendMinutes } from "../../workers/time-budget.js";
 import { appendLedger } from "../../workers/ledger.js";
 import { normalizeTopic } from "../../workers/topic.js";
 import { providerCap, instanceCachedUp } from "../../workers/capacity.js";
@@ -1593,16 +1593,10 @@ const extendCommand: CommandDef = {
       const ledger = ledgerPath(dir);
       if (st.state === "running" || st.state === "queued") {
         const capMin = readWorkersCached().timeBudget.cap;
-        const m = Math.min(minutes, capMin);
-        st.budgetMin = m;
-        // the hard wall moves too, by the same minutes from the run's start (waits already slid the deadline)
-        if (st.maxMinutes && m > st.maxMinutes && st.deadlineAt) {
-          st.deadlineAt += (m - st.maxMinutes) * 60_000;
-          st.maxMinutes = m;
-        }
+        const { minutes: m, capped } = applyHandExtend(st, minutes, capMin);
         saveStatus(dir, st);
         appendLedger(ledger, "WORKER-BUDGET-EXTEND", { id, minutes: m, why: `extended to ${m} min by hand`, byHand: 1 });
-        out(`${id}: budget is now ${m}m${m < minutes ? ` (capped at workers.timeBudget.cap ${capMin}m)` : ""}${st.maxMinutes ? `, hard limit ${st.maxMinutes}m` : ""}`);
+        out(`${id}: budget is now ${m}m${capped ? ` (capped at workers.timeBudget.cap ${capMin}m)` : ""}${st.maxMinutes ? `, hard limit ${st.maxMinutes}m` : ""}`);
         return;
       }
       if (st.state !== "review") throw new Error(`worker ${id} is ${st.state}; extend acts on a running worker or one stopped for review`);

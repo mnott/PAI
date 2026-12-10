@@ -58,7 +58,7 @@ import { createResultFold } from "./event-fold.js";
 import { armDeadline } from "../deadline.js";
 import { speedProbe } from "../speed-scale.js";
 import { fireHandoff, handoffLimit } from "./handoff.js";
-import { budgetCheck, budgetLimit, distinctTestRuns, fireBudget, type BudgetSnapshot } from "../time-budget.js";
+import { budgetCheck, budgetLimit, distinctTestRuns, fireBudget, pollWall, type BudgetSnapshot } from "../time-budget.js";
 import { isTestCommand } from "../hang-probe.js";
 
 import { blockedMsOf } from "../active-time.js";
@@ -403,15 +403,9 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
   const wallPoll =
     limit && headless
       ? setInterval(() => {
-          if (!wall) return;
-          const cur = loadStatus(logDir, wid);
-          if (!cur?.maxMinutes || cur.maxMinutes <= wall.minutes) return;
-          wall = { ...wall, minutes: cur.maxMinutes, deadlineAt: wall.deadlineAt + (cur.maxMinutes - wall.minutes) * 60_000 };
-          status.maxMinutes = wall.minutes;
-          status.deadlineAt = wall.deadlineAt + (wall.absolute ? 0 : (status.blockedMs ?? 0));
-          saveStatus(logDir, status);
-          process.stderr.write(`pai worker: ${wid} hard limit extended to ${wall.minutes} min by hand\n`);
-          armWall();
+          const prev = wall;
+          const raised = pollWall({ logDir, wid, status, wall, setWall: (w) => (wall = w), rearm: armWall });
+          if (raised && prev && wall) process.stderr.write(`pai worker: ${wid} hard limit extended to ${wall.minutes} min by hand\n`);
         }, 15_000)
       : null;
   wallPoll?.unref();

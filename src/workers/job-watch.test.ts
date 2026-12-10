@@ -1,11 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enqueue, removeTicket, tryStart } from "../builds/queue.js";
-import { budgetCheck, type BudgetSnapshot } from "./time-budget.js";
+import { applyHandExtend, budgetCheck, pollWall, type BudgetSnapshot } from "./time-budget.js";
 import { createJobWatch, hasLiveChild, ownsLiveBuildJob } from "./job-watch.js";
-import { saveStatus, type WorkerStatus } from "./status.js";
+import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 
 let dir: string;
 let logDir: string;
@@ -80,5 +80,54 @@ describe("an L1 with a live child is never idle", () => {
   it("a finished child does not count", () => {
     saveStatus(logDir, child({ state: "done" }));
     expect(hasLiveChild(logDir, "l1")).toBe(false);
+  });
+});
+
+describe("a hand extend (pai worker extend) on a live run", () => {
+  const mk = (o: Partial<WorkerStatus> = {}) => ({ id: "x1", state: "running", started: "2026-12-10 05:00:00", label: "t", budgetMin: 40, maxMinutes: 60, deadlineAt: 1_000_000, ...o }) as unknown as WorkerStatus;
+
+  it("saveStatus keeps the larger on-disk budgetMin/maxMinutes/deadlineAt over a stale in-memory copy", () => {
+    const mem = mk();
+    saveStatus(logDir, mem);
+    saveStatus(logDir, mk({ budgetMin: 150, maxMinutes: 150, deadlineAt: 1_000_000 + 90 * 60_000 })); // the extend process
+    saveStatus(logDir, mem); // the runner saves its stale copy
+    const disk = loadStatus(logDir, "x1")!;
+    expect([disk.budgetMin, disk.maxMinutes, disk.deadlineAt]).toEqual([150, 150, 1_000_000 + 90 * 60_000]);
+    expect([mem.budgetMin, mem.maxMinutes]).toEqual([150, 150]);
+  });
+
+  it("raises maxMinutes and moves deadlineAt by the difference, capped at timeBudget.cap", () => {
+    const st = mk();
+    expect(applyHandExtend(st, 150, 240)).toEqual({ minutes: 150, capped: false });
+    expect([st.budgetMin, st.maxMinutes, st.deadlineAt]).toEqual([150, 150, 1_000_000 + 90 * 60_000]);
+    const capped = mk();
+    expect(applyHandExtend(capped, 300, 120)).toEqual({ minutes: 120, capped: true });
+    expect([capped.maxMinutes, capped.deadlineAt]).toEqual([120, 1_000_000 + 60 * 60_000]);
+    const smaller = mk();
+    applyHandExtend(smaller, 30, 120);
+    expect([smaller.maxMinutes, smaller.deadlineAt]).toEqual([60, 1_000_000]); // never lowers the wall
+  });
+
+  it("the wall poll re-arms on a raised maxMinutes (fake timers)", () => {
+    vi.useFakeTimers();
+    try {
+      const status = mk({ blockedMs: 5_000 });
+      saveStatus(logDir, status);
+      let wall = { deadlineAt: 1_000_000, minutes: 60 };
+      let rearms = 0;
+      const t = setInterval(() => pollWall({ logDir, wid: "x1", status, wall, setWall: (w) => (wall = w), rearm: () => rearms++ }), 15_000);
+      vi.advanceTimersByTime(15_000);
+      expect(rearms).toBe(0); // nothing raised yet
+      saveStatus(logDir, mk({ budgetMin: 150, maxMinutes: 150, deadlineAt: 1_000_000 + 90 * 60_000 }));
+      vi.advanceTimersByTime(15_000);
+      expect(rearms).toBe(1);
+      expect(wall).toEqual({ deadlineAt: 1_000_000 + 90 * 60_000, minutes: 150 });
+      expect(status.deadlineAt).toBe(1_000_000 + 90 * 60_000 + 5_000);
+      vi.advanceTimersByTime(30_000);
+      expect(rearms).toBe(1); // no repeat once the wall is current
+      clearInterval(t);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
