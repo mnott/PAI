@@ -80,24 +80,21 @@ class El {
 describe("sessionOptions", () => {
   const hub = [{ id: "s2", name: "Zed" }, { id: "s1", name: "Alpha" }, { id: "s3", name: "Own" }, { id: "s4", name: "Beta" }];
   it("private mode lists all sessions, own first then by name", () => {
-    const o = P.sessionOptions(hub, { mode: "private", allow: [], current: "s4", own: "Own" });
+    const o = P.sessionOptions(hub, { mode: "private", current: "s4", own: "Own" });
     assert.deepEqual(o.map((x: any) => x.label), ["Own", "Alpha", "Beta", "Zed"]);
     assert.deepEqual(o.filter((x: any) => x.selected).map((x: any) => x.id), ["s4"]);
   });
-  it("presenting mode lists only allowed (name or id, case-insensitive) plus own", () => {
-    const o = P.sessionOptions(hub, { mode: "presenting", allow: ["alpha", "S2"], current: "s1", own: "Own" });
-    assert.deepEqual(o.map((x: any) => x.label), ["Own", "Alpha", "Zed"]);
-  });
-  it("current and own stay even when offline or not allowed", () => {
-    const o = P.sessionOptions(hub, { mode: "presenting", allow: ["Alpha"], current: "Beta", own: "Gone" });
-    assert.deepEqual(o.map((x: any) => x.label), ["Gone (offline)", "Alpha", "Beta (not allowed)"]);
-    assert.equal(o.find((x: any) => x.selected).label, "Beta (not allowed)");
-    const o2 = P.sessionOptions([], { mode: "presenting", allow: [], current: "Ghost", own: "Own" });
+  it("presenting mode lists all sessions too; current and own stay when offline", () => {
+    const o = P.sessionOptions(hub, { mode: "presenting", current: "s1", own: "Own" });
+    assert.deepEqual(o.map((x: any) => x.label), ["Own", "Alpha", "Beta", "Zed"]);
+    const o1 = P.sessionOptions(hub, { mode: "presenting", current: "Beta", own: "Gone" });
+    assert.deepEqual(o1.map((x: any) => x.label), ["Gone (offline)", "Alpha", "Beta", "Own", "Zed"]);
+    const o2 = P.sessionOptions([], { mode: "presenting", current: "Ghost", own: "Own" });
     assert.deepEqual(o2.map((x: any) => x.label), ["Own (offline)", "Ghost (offline)"]);
     assert.equal(o2.find((x: any) => x.selected).id, "Ghost");
   });
   it("no current selects own", () => {
-    const o = P.sessionOptions(hub, { mode: "private", allow: [], own: "Own" });
+    const o = P.sessionOptions(hub, { mode: "private", own: "Own" });
     assert.equal(o.find((x: any) => x.selected).label, "Own");
   });
 });
@@ -299,11 +296,11 @@ describe("ChatView header", () => {
     chat.setConfig(cfg);
     chat.sessions = [{ id: "s1", name: "Own" }, { id: "s2", name: "Other" }];
     return {
-      calls, store, chat, settings: { chatMode: mode, autoSaveChats: true, presentingSessions: [] }, history: new P.InputHistory(),
+      calls, store, chat, settings: { chatMode: mode, autoSaveChats: true }, history: new P.InputHistory(),
       get model() { return store.model(); }, notePath: () => "", configPath: () => "p",
-      sessionPickerOptions() { const th = store.active(); return P.sessionOptions(chat.sessions, { mode: this.settings.chatMode, allow: ["Own"], current: th.session, own: "Own" }); },
+      sessionPickerOptions() { const th = store.active(); return P.sessionOptions(chat.sessions, { mode: this.settings.chatMode, current: th.session, own: "Own" }); },
       setThreadSession(id: string) { calls.push(id); store.setSession(id); }, persist() {},
-      sessionMenuRows() { const th = store.active(); return P.sessionMenuItems(chat.sessions, { mode: this.settings.chatMode, allow: ["Own"], current: th.session, own: "Own" }); },
+      sessionMenuRows() { const th = store.active(); return P.sessionMenuItems(chat.sessions, { mode: this.settings.chatMode, current: th.session, own: "Own" }); },
     };
   }
   async function open(pl: any) {
@@ -325,12 +322,11 @@ describe("ChatView header", () => {
     assert.equal(v.getViewType(), "pai");
     assert.equal(v.getDisplayText(), "PAI");
   });
-  it("menu: presenting lists allowed sessions + disabled hint; private lists all, checks current", async () => {
+  it("menu: presenting and private both list all sessions, check current, no hint", async () => {
     const v = await open(plugin("presenting"));
     let m = v.openSessionMenu();
-    assert.deepEqual(m.items.map((i: any) => i.title), ["Own", "More sessions: allow them in settings (presenting mode)"]);
+    assert.deepEqual(m.items.map((i: any) => i.title), ["Own", "Other"]);
     assert.ok(m.items[0].checked);
-    assert.ok(m.items[1].disabled);
     assert.ok(m.shown);
     const v2 = await open(plugin("private"));
     m = v2.openSessionMenu();
@@ -370,7 +366,7 @@ describe("plugin wiring", () => {
     assert.equal(P.DEFAULT_SETTINGS.privateFolder, "Chat/Private");
     for (const k of ["ThreadStore", "ChatClient", "ChatModel", "migrateChatNotes", "migrateLegacyChat", "chatFilePath", "sessionOptions", "importRolodexState"]) assert.ok(P[k], k);
   });
-  it("saveThread moves the note when the mode flips (renameFile, links kept) and sessionPickerOptions uses allow default", async () => {
+  it("saveThread moves the note when the mode flips (renameFile, links kept)", async () => {
     const v = fakeVault({ "Chat/2026/01/2026-01-05 09.30 T.md": note("t1") });
     const pl: any = Object.create(P.prototype);
     pl.app = { ...v.app, vault: { ...v.app.vault, getAbstractFileByPath: (p: string) => ({ path: p }) } };
@@ -383,9 +379,6 @@ describe("plugin wiring", () => {
     assert.equal(th.file, "Chat/Private/2026/01/2026-01-05 09.30 T.md");
     assert.deepEqual(v.renames, [["Chat/2026/01/2026-01-05 09.30 T.md", th.file]]);
     assert.ok(v.map.get(th.file).includes("session: Own"));
-    assert.deepEqual(pl.allowedSessions(), ["Own"]);
-    pl.settings.presentingSessions = ["A", "B"];
-    assert.deepEqual(pl.allowedSessions(), ["A", "B"]);
   });
 });
 
@@ -449,5 +442,31 @@ describe("chat css layout", () => {
     assert.ok(rules.some((r) => r.sel === ".pai-chat-body" && /display:\s*block/.test(r.body)));
     assert.ok(rules.some((r) => /pai-chat-me/.test(r.sel) && /align-self:\s*flex-end/.test(r.body)));
     assert.ok(rules.some((r) => /pai-chat-me/.test(r.sel) && /max-width:\s*88%/.test(r.body)));
+  });
+});
+
+describe("chat text is selectable and copyable", () => {
+  const css = readFileSync(join(here, "styles.css"), "utf8").replace(/\/\*[^]*?\*\//g, "");
+  const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));
+  const sel = (s: string) => rules.some((r) => r.sel.split(",").map((x) => x.trim()).includes(s) && /(?<!-webkit-)user-select:\s*text/.test(r.body) && /-webkit-user-select:\s*text/.test(r.body) && /cursor:\s*text/.test(r.body));
+  it("messages container and message body have user-select: text", () => {
+    assert.ok(sel(".pai-chat-list"));
+    assert.ok(sel(".pai-chat-body"));
+    assert.ok(!rules.some((r) => /pai-chat-foot|pai-chat-head|pai-mode-chip|pai-session/.test(r.sel) && /user-select:\s*text/.test(r.body)));
+  });
+  it("copyMessage writes the message text to the clipboard", async () => {
+    let written: any = null;
+    Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async (t: string) => { written = t; } } }, configurable: true, writable: true });
+    assert.equal(await P.copyMessage({ text: "**md** source" }), true);
+    assert.equal(written, "**md** source");
+  });
+  it("context menu has Copy message that copies", async () => {
+    let written: any = null;
+    Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async (t: string) => { written = t; } } }, configurable: true, writable: true });
+    P.messageMenu({ text: "hello" });
+    const it0 = (stub as any).Menu.last.items[0];
+    assert.equal(it0.title, "Copy message");
+    it0.click(); await Promise.resolve();
+    assert.equal(written, "hello");
   });
 });

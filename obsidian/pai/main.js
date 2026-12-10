@@ -13,7 +13,7 @@ const CHAT_DIR = "Chat";
 const PRIVATE_DIR = "Chat/Private";
 const LEGACY_DIR = "_chat";
 const PROMPTS_PATH = "_sources/chat-prompts.md";
-const DEFAULT_SETTINGS = { autoSaveChats: true, chatMode: "presenting", privateFolder: PRIVATE_DIR, presentingSessions: [] };
+const DEFAULT_SETTINGS = { autoSaveChats: true, chatMode: "presenting", privateFolder: PRIVATE_DIR };
 const MAX_HISTORY = 200;
 const HISTORY_MAX = 100;
 const PING_MS = 25000;
@@ -265,14 +265,11 @@ function attachChipState(on, path) {
 
 // ---- session picker ----
 const lc = (s) => String(s == null ? "" : s).trim().toLowerCase();
-// sessions: [{id,name,kind?}] from the hub. Private mode lists all; presenting only those whose name or id is in `allow`.
-// `current` (thread's bound session) and `own` always stay selectable so the picker never loses the selection.
+// sessions: [{id,name,kind?}] from the hub. All sessions are listed in every mode.
+// `current` (thread's bound session) and `own` stay selectable even when offline so the picker never loses the selection.
 // Returns [{id,label,selected}], own first, then by name.
-function sessionOptions(sessions, { mode, allow, current, own } = {}) {
+function sessionOptions(sessions, { current, own } = {}) {
   const list = Array.isArray(sessions) ? sessions.filter((s) => s && s.id != null) : [];
-  const allowed = new Set((Array.isArray(allow) ? allow : []).map(lc).filter(Boolean));
-  const presenting = normMode(mode) === "presenting";
-  const isAllowed = (s) => !presenting || allowed.has(lc(s.id)) || allowed.has(lc(s.name));
   const matches = (s, key) => !!lc(key) && (lc(s.id) === lc(key) || lc(s.name) === lc(key));
   const rows = [];
   const seen = new Set();
@@ -281,12 +278,7 @@ function sessionOptions(sessions, { mode, allow, current, own } = {}) {
     seen.add(lc(id));
     rows.push({ id: String(id), name: String(name || id), label: String(name || id) + suffix, own: isOwn });
   };
-  for (const s of list) {
-    const isOwn = matches(s, own);
-    const isCur = matches(s, current);
-    if (isAllowed(s) || isOwn) add(s.id, s.name, "", isOwn);
-    else if (isCur) add(s.id, s.name, " (not allowed)", false);
-  }
+  for (const s of list) add(s.id, s.name, "", matches(s, own));
   for (const [key, isOwn] of [[own, true], [current, false]]) {
     if (!lc(key) || list.some((s) => matches(s, key)) || seen.has(lc(key))) continue;
     add(key, key, " (offline)", isOwn);
@@ -296,8 +288,7 @@ function sessionOptions(sessions, { mode, allow, current, own } = {}) {
   return rows.map((r) => ({ id: r.id, label: r.label, selected: lc(r.id) === sel || (!!sel && lc(r.name) === sel) }));
 }
 
-const SESSION_HINT = "More sessions: allow them in settings (presenting mode)";
-// Menu rows for the session chip: [{id,label,checked,state?}] plus a trailing {hint,label} row in presenting mode.
+// Menu rows for the session chip: [{id,label,checked,state?}] .
 // state (busy/idle) comes from the hub sessions frame and only shows when present.
 function sessionMenuItems(sessions, opts = {}) {
   const byId = new Map((Array.isArray(sessions) ? sessions : []).map((s) => [lc(s.id), s]));
@@ -305,7 +296,6 @@ function sessionMenuItems(sessions, opts = {}) {
     const s = byId.get(lc(o.id));
     return { id: o.id, label: o.label, checked: o.selected, ...(s && typeof s.state === "string" && s.state ? { state: s.state } : {}) };
   });
-  if (normMode(opts.mode) === "presenting") rows.push({ hint: true, label: SESSION_HINT });
   return rows;
 }
 // title text of a menu row: a status dot (busy filled, idle hollow) before the name when the hub reported a state
@@ -862,8 +852,7 @@ class ChatView extends ItemView {
     const menu = new Menu();
     for (const r of rows) {
       menu.addItem((it) => {
-        it.setTitle(r.hint ? r.label : sessionMenuTitle(r));
-        if (r.hint) { it.setDisabled(true); return; }
+        it.setTitle(sessionMenuTitle(r));
         it.setChecked(!!r.checked);
         it.onClick(() => { this.plugin.setThreadSession(r.id); this.renderSession(); });
       });
@@ -970,6 +959,9 @@ class ChatView extends ItemView {
       const body = b.createDiv({ cls: "pai-chat-body" });
       if (m.role === "session" && MarkdownRenderer && MarkdownRenderer.render) Promise.resolve(MarkdownRenderer.render(this.app, escapeTablePipes(normaliseMarkdown(m.text)), body, "", this)).then(() => { body.querySelectorAll("table").forEach(markNumericCells); enhanceMedia(body, this.app); }).catch(() => {});
       else body.setText(m.text);
+      b.addEventListener("contextmenu", (ev) => { ev.preventDefault(); messageMenu(m).showAtMouseEvent(ev); });
+      const cp = b.createEl("button", { cls: "pai-chat-copy", text: "Copy", attr: { "aria-label": "Copy message" } });
+      cp.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); copyMessage(m); });
       const time = new Date(m.ts).toTimeString().slice(0, 5);
       const mark = m.status === "pending" ? " …" : m.status === "error" ? " ! " + (m.error || "error") : "";
       b.createDiv({ cls: "pai-chat-time", text: time + mark });
@@ -1030,8 +1022,6 @@ class PaiChatSettingTab extends PluginSettingTab {
         }
       }));
     errEl = containerEl.createDiv({ cls: "mod-warning" });
-    new Setting(containerEl).setName("Sessions allowed in presenting mode").setDesc("Comma separated session names. Empty: only this vault's own session.")
-      .addText((t) => t.setValue((plugin.settings.presentingSessions || []).join(", ")).onChange(async (v) => { plugin.settings.presentingSessions = String(v).split(",").map((s) => s.trim()).filter(Boolean); await plugin.persist(); plugin.refreshViews(); }));
     new Setting(containerEl).setName("Auto-save chats").setDesc(`Save the chat to ${CHAT_DIR}/ after every reply`)
       .addToggle((t) => t.setValue(plugin.settings.autoSaveChats !== false).onChange(async (v) => { plugin.settings.autoSaveChats = v; await plugin.persist(); }));
     new Setting(containerEl).setName("Private chat folder").setDesc("Chats whose last message was sent in private mode are saved here")
@@ -1192,19 +1182,13 @@ class PaiChat extends Plugin {
 
   persist() { return this.saveData({ ...this.settings, paneId: this.paneId, ...this.store.toData(), inputHistory: this.history.items }); }
 
-  // sessions allowed in presenting mode: the setting, else the vault's own session
-  allowedSessions() {
-    const s = this.settings.presentingSessions;
-    if (Array.isArray(s) && s.length) return s;
-    return this.chat.config ? [this.chat.config.session] : [];
-  }
   sessionPickerOptions() {
     const th = this.store.active();
-    return sessionOptions(this.chat.sessions, { mode: this.settings.chatMode, allow: this.allowedSessions(), current: th && th.session, own: this.chat.config && this.chat.config.session });
+    return sessionOptions(this.chat.sessions, { current: th && th.session, own: this.chat.config && this.chat.config.session });
   }
   sessionMenuRows() {
     const th = this.store.active();
-    return sessionMenuItems(this.chat.sessions, { mode: this.settings.chatMode, allow: this.allowedSessions(), current: th && th.session, own: this.chat.config && this.chat.config.session });
+    return sessionMenuItems(this.chat.sessions, { current: th && th.session, own: this.chat.config && this.chat.config.session });
   }
   openSessionMenu() {
     const l = this.app.workspace.getLeavesOfType(VIEW_TYPE).find((x) => x.view && x.view.openSessionMenu);
@@ -1359,12 +1343,25 @@ class PaiChat extends Plugin {
   }
 }
 
+// copy a message's markdown source to the clipboard
+function copyMessage(m) {
+  const text = String(m && m.text != null ? m.text : "");
+  const cb = typeof navigator !== "undefined" && navigator.clipboard;
+  if (!cb || !cb.writeText) { new Notice("Copy not available"); return Promise.resolve(false); }
+  return Promise.resolve(cb.writeText(text)).then(() => { new Notice("Copied"); return true; }, () => { new Notice("Copy failed"); return false; });
+}
+function messageMenu(m) {
+  const menu = new Menu();
+  menu.addItem((it) => { it.setTitle("Copy message"); if (it.setIcon) it.setIcon("copy"); it.onClick(() => copyMessage(m)); });
+  return menu;
+}
+
 module.exports = PaiChat;
 Object.assign(PaiChat, {
   VIEW_TYPE, CHAT_DIR, PRIVATE_DIR, LEGACY_DIR, DEFAULT_SETTINGS, PaiChatSettingTab,
   parseConfig, mergeConfig, backoffDelay, docContext, normaliseMarkdown, escapeTablePipes, markNumericCells,
   parsePrompts, resolvePrompt, InputHistory, PromptModal, ChatClient, ChatModel, ThreadStore, ChatView, ChatNoteModal,
-  normMode, modePrefix, modeChipState, attachChipState, sessionOptions, sessionMenuItems, sessionMenuTitle,
+  normMode, modePrefix, modeChipState, attachChipState, sessionOptions, sessionMenuItems, sessionMenuTitle, copyMessage, messageMenu,
   chatFilePath, threadMode, modeMovedPath, migrateChatNotes, migrateLegacyChat, importRolodexState,
   threadMarkdown, parseChatNote, parseChatTag, parseProgress, chatNotes, relinkThreads,
 });
