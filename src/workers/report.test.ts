@@ -280,6 +280,28 @@ describe("claim check against the diff", () => {
     expect(applyClaimCheck(prose, diff)).toBe(prose);
   });
 
+  it("accepts qualified names and enclosing types shaped like the evidence", () => {
+    const d = [
+      "diff --git a/src/mail/types.ts b/src/mail/types.ts", "--- a/src/mail/types.ts", "+++ b/src/mail/types.ts",
+      "@@ -10,3 +10,4 @@ export interface X {", " export interface MailStatus {", "+  implausibleDates: number;", " }",
+      "@@ -40,3 +41,4 @@", " export interface MailStore {", "+  repairDbNames(execute: boolean): void;", " }",
+      "diff --git a/src/mail/test-support.ts b/src/mail/test-support.ts", "--- a/src/mail/test-support.ts", "+++ b/src/mail/test-support.ts",
+      "@@ -5,3 +5,4 @@ class MemStore {", "   foo() {}", "+  bar() {}", " }",
+    ].join("\n");
+    const r = applyClaimCheck({ result: "+" as const, changed: [
+      { path: "src/mail/types.ts", summary: "MailStatus.implausibleDates, MailStore.repairDbNames" },
+      { path: "src/mail/test-support.ts", summary: "MemStore stub" },
+    ] }, d);
+    expect(r.checks?.find((c) => c.name === "ClaimsInDiff")?.ok).toBe(true);
+    expect(applyClaimCheck(base("listOk guard, dragIds, dragend"), d).result).toBe("~");
+  });
+
+  it("a dotted id whose last segment is only in a removed line fails", () => {
+    const d = ["--- a/src/Board.tsx", "+++ b/src/Board.tsx", "@@ -1,3 +1,3 @@", " export interface MailStatus {", "-  implausibleDates: number;", "+  other: number;", " }"].join("\n");
+    const r = applyClaimCheck(base("MailStatus.implausibleDates"), d);
+    expect(r.checks?.find((c) => c.name === "ClaimsInDiff")?.ok).toBe(false);
+  });
+
   it("extracts backticked, dotted and call tokens, not file names", () => {
     expect(claimIdentifiers("a/x.ts", "`foo_bar` in x.ts, api.get, build() and Board")).toEqual(expect.arrayContaining(["foo_bar", "api.get", "build"]));
     expect(claimIdentifiers("a/x.ts", "x.ts")).toEqual([]);

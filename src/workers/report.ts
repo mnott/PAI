@@ -776,34 +776,77 @@ export interface ClaimMissing {
   file: string;
 }
 
-/** The text of every added line of a unified diff, per file (`+++ b/path`). */
-function addedByFile(diff: string): Map<string, string> {
-  const m = new Map<string, string>();
-  let cur = "";
+interface FileDiffText {
+  added: string;
+  /** Context lines and `@@` headers of hunks that also have added lines. */
+  ctx: string;
+  /** Added, context and header text of every hunk. */
+  full: string;
+}
+
+/** Per file (`+++ b/path`): added lines, context of changed hunks, and all non-removed text. Removed lines never count. */
+function diffTextByFile(diff: string): Map<string, FileDiffText> {
+  const m = new Map<string, FileDiffText>();
+  let cur: FileDiffText | undefined;
+  let pending = "";
+  let hunkHasAdd = false;
   for (const l of diff.split("\n")) {
     if (l.startsWith("+++ ")) {
-      cur = l.slice(4).replace(/^b\//, "").trim();
-      if (!m.has(cur)) m.set(cur, "");
-    } else if (l.startsWith("+") && cur) m.set(cur, m.get(cur) + l.slice(1) + "\n");
+      const f = l.slice(4).replace(/^b\//, "").trim();
+      if (!m.has(f)) m.set(f, { added: "", ctx: "", full: "" });
+      cur = m.get(f);
+      pending = "";
+      hunkHasAdd = false;
+    } else if (!cur || l.startsWith("--- ")) continue;
+    else if (l.startsWith("@@")) {
+      pending = l + "\n";
+      hunkHasAdd = false;
+      cur.full += l + "\n";
+    } else if (l.startsWith("+")) {
+      const t = l.slice(1) + "\n";
+      cur.added += t;
+      cur.full += t;
+      if (!hunkHasAdd) cur.ctx += pending;
+      hunkHasAdd = true;
+      pending = "";
+    } else if (l.startsWith(" ")) {
+      const t = l.slice(1) + "\n";
+      cur.full += t;
+      if (hunkHasAdd) cur.ctx += t;
+      else pending += t;
+    }
   }
   return m;
 }
 
 /**
  * Deterministic check of a report's `changed` entries against the worker's diff: every identifier an
- * entry names must occur in some added line (the entry's own files first, then the whole diff).
+ * entry names must occur in an added line (the entry's own files first, then the whole diff). A plain id
+ * also counts via a context line / hunk header of a changed hunk of the claimed file (an edit inside an
+ * existing class); a dotted `A.b` counts when `b` is in an added line and `A` anywhere in that file's
+ * diff text (an added member of an existing interface). Removed lines never count.
  * Paperfull #74: a report claimed a `dragend` handler its commit did not contain.
  */
 export function claimsAbsentFromDiff(changed: Array<{ path?: string; summary?: string }> | undefined, diff: string): ClaimMissing[] {
-  const files = addedByFile(diff);
-  const all = [...files.values()].join("\n");
+  const files = diffTextByFile(diff);
+  const all = [...files.values()].map((t) => t.added).join("\n");
+  const allFull = [...files.values()].map((t) => t.full).join("\n");
   const missing: ClaimMissing[] = [];
   for (const ch of changed ?? []) {
     const path = (ch.path ?? "").trim();
     for (const id of claimIdentifiers(path, ch.summary ?? "")) {
-      const mine = [...files].filter(([f]) => claimedPaths(path).some((p) => f === p || f.endsWith("/" + p) || p.endsWith("/" + f))).map(([, t]) => t).join("\n");
-      const hay = mine.includes(id) ? mine : all;
-      if (!hay.includes(id)) missing.push({ id, file: claimedPaths(path)[0] ?? path });
+      const mineF = [...files].filter(([f]) => claimedPaths(path).some((p) => f === p || f.endsWith("/" + p) || p.endsWith("/" + f))).map(([, t]) => t);
+      const added = mineF.map((t) => t.added).join("\n");
+      const ctx = mineF.map((t) => t.ctx).join("\n");
+      const full = mineF.map((t) => t.full).join("\n");
+      let ok = added.includes(id) || all.includes(id) || ctx.includes(id);
+      const dot = id.lastIndexOf(".");
+      if (!ok && dot > 0 && dot < id.length - 1) {
+        const head = id.slice(0, dot);
+        const last = id.slice(dot + 1);
+        ok = added.includes(last) ? full.includes(head) : all.includes(last) && allFull.includes(head);
+      }
+      if (!ok) missing.push({ id, file: claimedPaths(path)[0] ?? path });
     }
   }
   return missing;
