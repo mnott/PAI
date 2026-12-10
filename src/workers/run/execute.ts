@@ -26,6 +26,7 @@ import {
   worktreeWanted,
   assertNotScratchCwd,
   type WorktreeInfo,
+  continuationStart,
 } from "../worktree.js";
 import { parseWorkerReport, verifyReportChanges, verifyFailNote } from "../report.js";
 import { armDeadline, deadlinePromptLine } from "../deadline.js";
@@ -229,7 +230,8 @@ async function executeCliEngineRun(a: CodexArgs | OpencodeArgs, spec: CliEngineR
       throw new Error(`provider "${target.providerName}" needs the PAI router for a keyless run, but it did not take the run token — start it with \`pai router start\``);
     }
   }
-  const cwd = a.cwd ?? process.cwd();
+  const cont = continuationStart(logDir, a.fallThroughOf);
+  const cwd = cont?.cwd ?? a.cwd ?? process.cwd();
   assertNotScratchCwd(cwd, parsed.allowedTools);
   // a continuation anchors its pane to the run it repeats when this process has no terminal of its own
   const term = (restart && a.fallThroughOf ? loadStatus(logDir, a.fallThroughOf)?.term : undefined) || (await resolveHostSession()).term;
@@ -240,7 +242,7 @@ async function executeCliEngineRun(a: CodexArgs | OpencodeArgs, spec: CliEngineR
 
   let worktree: WorktreeInfo | null = null;
   if (worktreeWanted(a.worktreeFlag, { cwd, allowedTools: parsed.allowedTools })) {
-    const made = createRunWorktree(logDir, wid, cwd, parsed.allowedTools);
+    const made = createRunWorktree(logDir, wid, cwd, parsed.allowedTools, cont?.baseRef);
     if (made === "refused") return 1;
     worktree = made;
   }

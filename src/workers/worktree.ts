@@ -269,6 +269,20 @@ function branchExists(cwd: string, name: string): boolean {
   }
 }
 
+/**
+ * Where a continuation of the stopped run `origin` runs: the origin's own cwd (never the runner's) and, when the
+ * origin cut a worktree branch, that branch's head (salvage commits included) as the base of the new worktree.
+ */
+export function continuationStart(logDir: string, origin: string | undefined): { cwd: string; baseRef?: string } | null {
+  const old = origin ? loadStatus(logDir, origin) : null;
+  if (!old?.cwd || !existsSync(old.cwd)) return null;
+  let baseRef: string | undefined;
+  if (old.branch && branchExists(old.cwd, old.branch)) {
+    try { baseRef = git(old.cwd, ["rev-parse", `refs/heads/${old.branch}`]); } catch { /* no head: branch from HEAD */ }
+  }
+  return { cwd: old.cwd, ...(baseRef ? { baseRef } : {}) };
+}
+
 /** Is branch `name` checked out in any worktree of the repository? */
 function branchCheckedOut(cwd: string, name: string): boolean {
   return git(cwd, ["worktree", "list", "--porcelain"]).split("\n").includes(`branch refs/heads/${name}`);
@@ -428,12 +442,13 @@ export function selectUntracked(cwd: string): { keep: string[]; omitted: string[
  * files the operator sees, not just what was last committed. Throws when git
  * refuses (no commits yet, …) — see `worktreeRefusesStart`.
  */
-export function addWorktree(logDir: string, id: string, cwd: string): WorktreeInfo {
+export function addWorktree(logDir: string, id: string, cwd: string, baseRef?: string): WorktreeInfo {
   const dir = worktreePath(logDir, id);
-  const head = git(cwd, ["rev-parse", "HEAD"]);
+  const head = baseRef ?? git(cwd, ["rev-parse", "HEAD"]);
   const branch = pickBranch(cwd, id, head);
   ensureScratchExcluded(cwd);
-  const all = dirtyPaths(cwd);
+  // a continuation starts from its origin's branch head: the main checkout's state is never snapshotted into it
+  const all = baseRef ? [] : dirtyPaths(cwd);
   const bookkeeping = all.filter(isPaiBookkeepingPath);
   let dirty = all.length > bookkeeping.length;
   // a running in-place worker owns those edits: snapshotting would carry its half-done files elsewhere

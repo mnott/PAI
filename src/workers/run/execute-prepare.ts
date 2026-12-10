@@ -38,6 +38,7 @@ import {
   worktreeRefusesStart,
   worktreeWanted,
   type WorktreeInfo,
+  continuationStart,
 } from "../worktree.js";
 import { noteTokenSentence, workerContractPrompt } from "../report.js";
 import { loadContractAddendum, type ContractAddendum } from "../contract-addendum.js";
@@ -139,10 +140,11 @@ export function createRunWorktree(
   logDir: string,
   wid: string,
   cwd: string,
-  allowedTools: Parameters<typeof worktreeRefusesStart>[3]
+  allowedTools: Parameters<typeof worktreeRefusesStart>[3],
+  baseRef?: string
 ): WorktreeInfo | null | "refused" {
   try {
-    const worktree = addWorktree(logDir, wid, cwd);
+    const worktree = addWorktree(logDir, wid, cwd, baseRef);
     if (worktree.snapshotSkipped) process.stderr.write(`pai worker: ${worktree.snapshotSkipped}\n`);
     if (worktree.snapshotOmitted?.length) process.stderr.write(`pai worker: snapshot skipped untracked: ${worktree.snapshotOmitted.join("; ")}\n`);
     return worktree;
@@ -220,7 +222,8 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
 
   // a resume takes over the old id's tree and runs against its repo
   const adopted = a.resumeOf ? adoptTree(logDir, a.resumeOf) : null;
-  const cwd = adopted?.cwd ?? a.cwd ?? process.cwd();
+  const cont = adopted ? null : continuationStart(logDir, a.fallThroughOf);
+  const cwd = adopted?.cwd ?? cont?.cwd ?? a.cwd ?? process.cwd();
   const term = await runTerm(a.opts?._hostTerm);
   await a.paneOpening;
   if (a.paneError) throw a.paneError;
@@ -338,7 +341,7 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
     !a.printCmd &&
     worktreeWanted(a.worktreeFlag, { cwd, allowedTools: parsed.allowedTools })
   ) {
-    const made = createRunWorktree(logDir, wid, cwd, parsed.allowedTools);
+    const made = createRunWorktree(logDir, wid, cwd, parsed.allowedTools, cont?.baseRef);
     if (made === "refused") return 1;
     worktree = made;
   }

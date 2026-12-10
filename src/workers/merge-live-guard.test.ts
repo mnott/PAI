@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
-import { addWorktree, assertWorkerEnded, worktreeSystemPrompt, mergeWorker, ownedTree, recordWorktree, worktreePath, WorkerRunningError } from "./worktree.js";
+import { addWorktree, assertWorkerEnded, continuationStart, worktreeSystemPrompt, mergeWorker, ownedTree, recordWorktree, worktreePath, WorkerRunningError } from "./worktree.js";
 import { asMergeReverted, MergeRevertedError, mergeExitCode } from "./merge-reverted.js";
 
 /** A sleep alive for the whole suite: its pid is the fake worker's live pid. */
@@ -935,5 +935,28 @@ describe("merge rebuilds a non-PAI repo", () => {
     const { out, calls } = await run({ build: true, cliRoot: "self" });
     expect(calls).toHaveLength(1);
     expect(out).toContain("dist rebuilt; daemon restarted on the new build");
+  });
+});
+
+describe("continuation start", () => {
+  it("uses the stopped worker's cwd and its branch head as the base, with no snapshot", () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "old1");
+    // the main checkout is dirty: a continuation must not snapshot it
+    writeFileSync(join(repo, "f.txt"), "dirty\n");
+    const head = git(repo, ["rev-parse", "worker/old1"]);
+    const start = continuationStart(logDir, "old1");
+    expect(start).toEqual({ cwd: repo, baseRef: head });
+    const wt = addWorktree(logDir, "new1", start!.cwd, start!.baseRef);
+    expect(wt.base).toBe(head);
+    expect(wt.snapshot).toBe(false);
+    expect(git(wt.dir, ["rev-parse", "HEAD"])).toBe(head);
+    expect(readFileSync(join(wt.dir, "w.txt"), "utf8")).toBe("worker work\n");
+    expect(readFileSync(join(wt.dir, "f.txt"), "utf8")).toBe("base\n");
+  });
+  it("is null for an unknown origin", () => {
+    const { logDir } = fixture();
+    expect(continuationStart(logDir, "nope")).toBeNull();
+    expect(continuationStart(logDir, undefined)).toBeNull();
   });
 });
