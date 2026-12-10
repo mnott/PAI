@@ -286,7 +286,8 @@ export async function applyTarget(
   ctx: RunContext,
   plan: RunPlan,
   resolveIt: TargetResolver = resolveTarget,
-  parentIntent: (id: string) => "cloud" | undefined = (id) => loadStatus(workersLogDir(readWorkersSection().workers), id)?.routeIntent
+  parentIntent: (id: string) => "cloud" | undefined = (id) => loadStatus(workersLogDir(readWorkersSection().workers), id)?.routeIntent,
+  parentNow: (id: string) => boolean = (id) => loadStatus(workersLogDir(readWorkersSection().workers), id)?.routeNow === true
 ): Promise<void> {
   const target = plan.kind === "chain" ? plan.chain : plan.run;
   // the operator's urgency window (urgency.ts) fills now/where when the model left them out; an explicit target is never replaced
@@ -295,6 +296,7 @@ export async function applyTarget(
     !!ctx.opts.local || !!target.providerFlag || flag(ctx, "cloud") === true
   );
   let where = urgent.where;
+  let inheritedNow = false;
   // an explicit cloud request on the L1 (--where cloud, --cloud, --urgent) is inherited by its L2s; a cloud route it got by mode is not
   const parentId = process.env.PAI_WORKER_ID;
   if (!where && parentId && !ctx.opts.local && !target.providerFlag && !flag(ctx, "cloud") && !flag(ctx, "force-local") && !(plan.kind === "run" && (plan.run.localFlag || plan.run.cloud || plan.run.urgent))) {
@@ -307,10 +309,15 @@ export async function applyTarget(
     if (intent === "cloud") {
       process.stderr.write(`pai worker: route cloud (inherited: parent ${parentId} was asked for the cloud)\n`);
       where = "cloud";
+      try {
+        inheritedNow = parentNow(parentId);
+      } catch {
+        // unreadable parent status: no urgency to inherit
+      }
     }
   }
   const model = str(ctx.opts.model);
-  const now = urgent.now;
+  const now = urgent.now || (inheritedNow ? true : undefined);
   const forceLocal = flag(ctx, "force-local");
   const task = plan.kind === "chain" ? plan.chain.brief : parseRunnerArgs(plan.run.claudeArgs).prompt ?? undefined;
   const label = plan.kind === "run" ? plan.run.label : plan.chain.label;

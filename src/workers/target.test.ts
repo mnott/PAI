@@ -35,18 +35,24 @@ describe("--where local", () => {
 });
 
 describe("explicit cloud request is inherited by an L2", () => {
-  const run = async (opts: Record<string, unknown>, intent: "cloud" | undefined) => {
+  const run = async (opts: Record<string, unknown>, intent: "cloud" | undefined, parentNow = false) => {
     const seen: any[] = [];
     const plan: any = { kind: "run", run: { claudeArgs: [], label: "l" } };
     const ctx = { args: {}, opts, dryRun: false, rest: [] } as RunContext;
     process.env.PAI_WORKER_ID = "parent-1";
     try {
-      await applyTarget(ctx, plan, async (i: any) => (seen.push(i), { provider: i.where === "cloud" ? "cl" : undefined, description: "d" }) as any, () => intent);
+      await applyTarget(ctx, plan, async (i: any) => (seen.push(i), { provider: i.where === "cloud" ? "cl" : undefined, description: "d" }) as any, () => intent, () => parentNow);
     } finally {
       delete process.env.PAI_WORKER_ID;
     }
     return seen;
   };
+  it("parent --cloud --now: child inherits cloud and now", async () => {
+    expect((await run({}, "cloud", true))[0]).toMatchObject({ where: "cloud", now: true });
+  });
+  it("parent --cloud without --now: child gets no now", async () => {
+    expect((await run({}, "cloud", false))[0]?.now).toBeFalsy();
+  });
   it("parent routeIntent cloud, child without route flags: where cloud", async () => {
     expect((await run({}, "cloud"))[0]?.where).toBe("cloud");
   });

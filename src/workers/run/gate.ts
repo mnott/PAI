@@ -97,7 +97,7 @@ import { requireVisiblePane, runTerm, announcePane, spawnOwned, pooledFollowSpaw
 import { SIGNAL_SALVAGE_MS, printResult, identityExtras } from "./finalise.js";
 import { CLOUD, noEscalateRun, continuedLocally, fallThroughTarget, tryEscalate, rerunOn, ranLocal, stopOriginFirst } from "./escalate.js";
 import { CONTINUED_LOCALLY } from "../local-only.js";
-import { executeRun } from "./execute.js";
+import { executeRun, explicitCloudRequest } from "./execute.js";
 
 /** A named local provider that is disabled or whose server does not answer. */
 export class LocalProviderRefusedError extends Error {}
@@ -969,6 +969,9 @@ export async function gateStart(a: ExecuteArgs): Promise<void> {
     ...(a.className ? { className: a.className } : {}),
     ...(a.topic ? { topic: a.topic } : {}),
     ...(a.cloudApproved ? { cloudApproved: true } : {}),
+    // an explicit cloud pin (--cloud, --where cloud, --urgent) holds for the whole tree: the run's L2s inherit it (applyTarget)
+    ...(explicitCloudRequest(a.opts) ? { routeIntent: "cloud" as const } : {}),
+    ...(explicitCloudRequest(a.opts) && a.opts?.priority === "front" ? { routeNow: true as const } : {}),
     // a PAI-written resume prompt (local fresh-thread resume) is the run's task
     // text, whatever -p carried; a --spec path would point at the old spec only
     ...promptCopy(a.logDir, wid, a.specOverride ?? a.parsed.prompt),
