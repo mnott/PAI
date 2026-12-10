@@ -258,6 +258,26 @@ describe("importRolodexState", () => {
 });
 
 describe("ChatClient sessions", () => {
+  it("subscribe frame after hello on connect and on session switch", () => {
+    const t = timers();
+    const c = new P.ChatClient({ WebSocket: FakeWS, timers: t, paneId: "p" });
+    c.setConfig(cfg);
+    const pl: any = Object.create(P.prototype);
+    pl.chat = c; pl.saveData = async () => {}; pl.refreshViews = () => {}; pl.settings = {}; pl.history = { items: [] };
+    pl.store = new P.ThreadStore([{ id: "a", title: "A", created: 1, session: "S1", messages: [] }, { id: "b", title: "B", created: 2, session: "S1", messages: [] }], "a", "S1");
+    pl.syncSubscription();
+    c.connect(); const ws = FakeWS.last; ws.onopen();
+    ws.onmessage({ data: JSON.stringify({ v: 1, type: "ready" }) });
+    const subs = () => ws.sent.filter((x: any) => x.type === "subscribe");
+    assert.equal(ws.sent[0].type, "hello");
+    assert.ok(ws.sent.findIndex((x: any) => x.type === "subscribe") > 0);
+    assert.deepEqual(subs(), [{ v: 1, type: "subscribe", sessions: ["S1"], active: "S1" }]);
+    pl.setThreadSession("S2");
+    assert.deepEqual(subs()[1], { v: 1, type: "subscribe", sessions: ["S2", "S1"], active: "S2" });
+    pl.persist();
+    assert.equal(subs().length, 2);
+  });
+
   it("requests sessions after ready and every 30 s, stops on disconnect", () => {
     const { c, t, ws } = connected();
     assert.deepEqual(ws.sent.filter((x: any) => x.type === "sessions"), [{ v: 1, type: "sessions" }]);
