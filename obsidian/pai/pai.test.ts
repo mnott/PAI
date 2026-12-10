@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
 
 // ---- load the plugin with a stub obsidian module ----
 class Base { constructor(a) { this.app = a; this.contentEl = null; } }
@@ -414,5 +415,24 @@ describe("pai-chat import on first load", () => {
     const r = await load({ ".obsidian/plugins/rolodex-views/data.json": oldData });
     assert.equal(r.saved().importedFrom, "rolodex-views");
     assert.equal(r.pl.store.active().id, "t9");
+  });
+});
+
+describe("chat css layout", () => {
+  const css = readFileSync(join(here, "styles.css"), "utf8");
+  const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));
+  it("session reply bubble is full width, never shrunk", () => {
+    const hit = rules.filter((r) => /\.pai-chat-bubble\.pai-chat-session/.test(r.sel));
+    assert.ok(hit.some((r) => /width:\s*100%/.test(r.body) && /display:\s*block/.test(r.body)));
+    for (const r of hit) for (const m of r.body.matchAll(/max-width:\s*(\d+)(%|em|px)/g)) assert.ok(m[2] === "%" && +m[1] >= 60, r.sel + " " + m[0]);
+    assert.ok(!hit.some((r) => /inline-block|fit-content/.test(r.body)));
+  });
+  it("header select width rule does not match the reply bubble", () => {
+    for (const r of rules) if (/9em/.test(r.body)) assert.ok(!/^\.pai-chat-session\b/.test(r.sel), r.sel);
+  });
+  it("body block, user bubble right-aligned with max width", () => {
+    assert.ok(rules.some((r) => r.sel === ".pai-chat-body" && /display:\s*block/.test(r.body)));
+    assert.ok(rules.some((r) => /pai-chat-me/.test(r.sel) && /align-self:\s*flex-end/.test(r.body)));
+    assert.ok(rules.some((r) => /pai-chat-me/.test(r.sel) && /max-width:\s*88%/.test(r.body)));
   });
 });

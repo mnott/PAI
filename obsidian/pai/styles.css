@@ -47,5 +47,13 @@
 .pai-zoom-stage { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; transform-origin: 0 0; }
 .pai-zoom-stage > * { max-width: 100%; max-height: 100%; }
 .pai-chat-num { text-align: right; font-variant-numeric: tabular-nums; }
-.pai-chat-session { max-width: 9em; flex: none; font-size: 0.95em; }
+select.pai-chat-session { max-width: 9em; flex: none; font-size: 0.95em; }
 .pai-chat-head .pai-mode-chip { margin-left: auto; }
+/* replies take the full pane width; rendered markdown wraps normally */
+.pai-chat-list > .pai-chat-bubble.pai-chat-session { align-self: stretch; width: 100%; max-width: 100%; box-sizing: border-box; display: block; }
+.pai-chat-list > .pai-chat-bubble.pai-chat-me { width: auto; max-width: 88%; }
+.pai-chat-body { display: block; width: 100%; min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.pai-chat-body > *, .pai-chat-body .callout { max-width: 100%; box-sizing: border-box; }
+.pai-chat-body ul, .pai-chat-body ol { padding-inline-start: 1.5em; }
+.pai-chat-body pre { max-width: 100%; overflow-x: auto; white-space: pre; }
+.pai-chat-body table { display: block; max-width: 100%; overflow-x: auto; }
