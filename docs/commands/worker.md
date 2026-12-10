@@ -63,7 +63,7 @@ Give a worker an MCP tool by naming mcp__server__tool in --allowedTools; the ser
 | `--approved-by SESSION` | string | — | During a local-only window (`pai budget local-only`): this cloud start carries the named session's standing approval — only the configured gatekeeper session (budget.gatekeeper, default PAI) lets it through; a one-time token from `pai budget approve` is consumed beside it |
 | `--label TEXT` | string | — | Short task label shown in ps, follow and the status line |
 | `--spec FILE` | string | — | Read the task from this file (or - for stdin) instead of -p |
-| `--cwd DIR` | string | — | Directory the worker runs in (default: here) |
+| `--cwd DIR` | string | — | Directory the worker runs in (default: here). The worker branches from that checkout's HEAD; for another base: git worktree add <dir> <branch>, then --cwd <dir> |
 | `--mcp NAMES` | string | — | MCP servers or sets this worker may use, comma-separated (see `pai worker mcp`) |
 | `--no-pane` | flag | — | Ignored: every start needs a visible pane |
 | `--priority high|normal|low` | string | — | Priority when the provider is full or its local engine is shared (default: the session's workers.priority.sessions entry, else normal); never preempts a running worker; change it live with `pai worker priority <id> <level>` |
