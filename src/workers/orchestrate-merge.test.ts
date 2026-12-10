@@ -22,6 +22,39 @@ describe("joinQueue", () => {
   });
 });
 
+describe("dead leader", () => {
+  const dead = (pid: number) => pid !== 2;
+  const live = () => true;
+  it("a new request takes over from a dead leader and keeps followers' parts", () => {
+    const a = joinQueue(null, "/r", { ...req("a", 0), pid: 1 }, 20, live);
+    const b = joinQueue(a.queue, "/r", { ...req("b", 1000), pid: 3 }, 20, live);
+    const c = joinQueue(b.queue, "/r", { ...req("c", 2000), pid: 2 }, 20, (p) => p === 2);
+    expect(c.role).toBe("leader");
+    expect(c.queue.requests.map((r) => r.label)).toEqual(["c", "b"]);
+    expect(c.queue.until).toBe(22_000);
+  });
+  it("a live leader keeps followers", () => {
+    const a = joinQueue(null, "/r", req("a", 0), 20, live);
+    expect(joinQueue(a.queue, "/r", req("b", 1000), 20, live).role).toBe("follower");
+    expect(dead(2)).toBe(false);
+  });
+  it("a leader that announced its worker is not replaced", () => {
+    const a = joinQueue(null, "/r", req("a", 0), 20, live);
+    expect(joinQueue({ ...a.queue, leaderId: "w-1" }, "/r", req("b", 1000), 20, () => false).role).toBe("follower");
+  });
+  it("a follower timing out without a leader id gets undefined (not a silent merge)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omerge-"));
+    await joinRepoQueue(dir, "/r3", req("a", Date.now()), 20, live);
+    let t = 0;
+    expect(await waitLeaderId(dir, "/r3", 1000, async () => { t += 600; }, () => t)).toBeUndefined();
+  });
+  it("on disk: dead leader then new request leads", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omerge-"));
+    await joinRepoQueue(dir, "/r4", req("a", Date.now()), 20, live);
+    expect((await joinRepoQueue(dir, "/r4", req("b", Date.now()), 20, () => false)).role).toBe("leader");
+  });
+});
+
 describe("mergedBrief", () => {
   it("one request is unchanged", () => {
     expect(mergedBrief([req("a", 0, "P1")])).toEqual({ prompt: "P1", label: "a" });

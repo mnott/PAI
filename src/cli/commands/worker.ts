@@ -534,8 +534,13 @@ export async function mergeOrchestrateRequests(run: RunOptions, enabled = true):
   const j = await joinRepoQueue(dir, repo, req, windowSec);
   if (j.role === "follower") {
     const id = await waitLeaderId(dir, repo, (windowSec + 60) * 1000);
-    process.stderr.write(`pai worker: merged into the orchestrate job of "${j.queue.requests[0].label}" as part ${j.part}${id ? ` (worker ${id})` : ""}; wait on that worker\n`);
-    if (id) out(id);
+    if (!id) {
+      // The leader never announced a worker (it died): do not report a merge nobody runs; start this request alone.
+      process.stderr.write(`pai worker: the orchestrate job of "${j.queue.requests[0].label}" never started (leader gone); starting this request on its own\n`);
+      return false;
+    }
+    process.stderr.write(`pai worker: merged into the orchestrate job of "${j.queue.requests[0].label}" as part ${j.part} (worker ${id}); wait on that worker\n`);
+    out(id);
     return true;
   }
   const wait = j.queue.until - Date.now();

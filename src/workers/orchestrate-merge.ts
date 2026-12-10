@@ -39,8 +39,23 @@ export type JoinResult =
   | { role: "leader"; queue: MergeQueue }
   | { role: "follower"; queue: MergeQueue; part: number };
 
+/** Whether a process exists (EPERM = exists but not ours). */
+export function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 /** Pure: what a new request does to the repo's queue (null = none yet). */
-export function joinQueue(queue: MergeQueue | null, repo: string, req: MergeRequest, windowSec: number): JoinResult {
+export function joinQueue(queue: MergeQueue | null, repo: string, req: MergeRequest, windowSec: number, alive: (pid: number) => boolean = pidAlive): JoinResult {
+  // A leader that died before starting its job (no worker id, queue still open) leaves nobody to run
+  // the merge: this request takes over, carrying the followers' parts, and opens a fresh window.
+  if (queue && !queue.closed && !queue.leaderId && queue.requests.length > 0 && !alive(queue.requests[0].pid)) {
+    return { role: "leader", queue: { repo, until: req.at + windowSec * 1000, requests: [req, ...queue.requests.slice(1)] } };
+  }
   if (queue && !queue.closed && req.at < queue.until) {
     const next = { ...queue, requests: [...queue.requests, req] };
     return { role: "follower", queue: next, part: next.requests.length };
@@ -112,9 +127,9 @@ export async function withQueueLock<T>(logDir: string, repo: string, fn: () => T
 }
 
 /** Register a request: leads a new queue or joins an open one. */
-export function joinRepoQueue(logDir: string, repo: string, req: MergeRequest, windowSec: number): Promise<JoinResult> {
+export function joinRepoQueue(logDir: string, repo: string, req: MergeRequest, windowSec: number, alive: (pid: number) => boolean = pidAlive): Promise<JoinResult> {
   return withQueueLock(logDir, repo, () => {
-    const r = joinQueue(readQueue(logDir, repo), repo, req, windowSec);
+    const r = joinQueue(readQueue(logDir, repo), repo, req, windowSec, alive);
     writeQueue(logDir, repo, r.queue);
     return r;
   });
