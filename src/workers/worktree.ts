@@ -4217,7 +4217,7 @@ function archiveSlotBranch(
     git(repo, ["branch", "-D", tree.branch]);
     if (k.commits.length) console.error(`archived ${k.commits.length} commit(s) of worker ${id} in ${target}`);
     saveStatus(logDir, { ...st, branch: null, worktreeDir: null, archived: target });
-    appendLedger(ledgerPath(logDir), "WORKER-GC", { id, archive: target });
+    appendLedger(ledgerPath(logDir), "WORKER-GC", { id, archive: target, why: "slot-branch" });
     out.push(entry());
   } catch (e) {
     out.push({ id, skipped: (e as Error).message.split("\n")[0] });
@@ -4331,6 +4331,16 @@ function gcScratchTrees(
 }
 
 /** True when every commit main..`tip` is on main by hash or by patch-id (`git cherry` prints no "+"). */
+/** The repo (checkout dir or git dir) that owns worktree `dir`; falls back to `fallback` when unreadable. A worker's recorded cwd may belong to another repo (a child started from its parent's worktree). */
+function owningRepo(dir: string, fallback: string): string {
+  try {
+    const raw = git(dir, ["rev-parse", "--git-common-dir"]);
+    return isAbsolute(raw) ? raw : resolve(dir, raw);
+  } catch {
+    return fallback;
+  }
+}
+
 function landedOnMain(repo: string, tip: string): boolean {
   const main = mainRef(repo);
   if (isAncestor(repo, tip, main)) return true;
@@ -4432,6 +4442,7 @@ export function gcWorktrees(
   const root = worktreesDir(logDir);
   const statuses = loadStatuses(logDir);
   const owned = new Set(statuses.map((s) => ownedTree(s)?.dir).filter((d): d is string => !!d).map((d) => resolve(d)));
+  let gcWhy = "gc";
   const archive = (id: string, dir: string, branch: string, st: WorkerStatus | null): void => {
     // `pai clean --apply`: exactly the trees its dry run listed, nothing else
     if (only && !only.has(id)) return;
@@ -4444,7 +4455,7 @@ export function gcWorktrees(
       const adopted = adoptDetachedHead(dir, branch);
       const res = archiveWorktree(logDir, id, dir, branch);
       if (st) saveStatus(logDir, { ...st, branch: null, worktreeDir: null, archived: target });
-      appendLedger(ledgerPath(logDir), "WORKER-GC", { id, archive: target });
+      appendLedger(ledgerPath(logDir), "WORKER-GC", { id, archive: target, why: gcWhy });
       out.push({ id, archive: target, ...(res.salvaged.length ? { salvaged: res.salvaged } : {}), ...(adopted ? { adopted } : {}) });
     } catch (e) {
       out.push({ id, skipped: (e as Error).message.split("\n")[0] });
@@ -4463,23 +4474,25 @@ export function gcWorktrees(
     if (!st.merged && now - end < STALE_HOURS * 3_600_000) {
       try {
         const tip = git(tree.dir, ["rev-parse", "HEAD"]);
-        if (!landedOnMain(st.cwd, tip)) return "unmerged commits, ended < 24 h ago";
+        if (!landedOnMain(owningRepo(tree.dir, st.cwd), tip)) return "unmerged commits, ended < 24 h ago";
       } catch { /* unreadable tree: let the existing rules decide */ }
     }
     return null;
   };
 
   // Landed work goes first, at any age; in a dry run the trees stay on disk, so they are skipped below.
+  gcWhy = "landed-on-main";
   const landed = gcLandedTrees(logDir, statuses, [...new Set([...statuses.map((s) => s.cwd), foreignRepo, process.cwd()])], out, report, archive);
   const mark = out.length;
 
   // Superseded originals (a continuation of their lineage was merged): discarded at any age, but only when every
   // commit of their branch is on main; a tree with uncommitted work or commits not on main is kept.
+  gcWhy = "superseded";
   for (const st of statuses) {
     const tree = ownedTree(st);
     if (!st.supersededBy || !tree || !existsSync(tree.dir) || isLive(st) || isSlotWorktree(tree.dir) || landed.has(realpathOr(tree.dir))) continue;
     try {
-      const repo = st.cwd;
+      const repo = owningRepo(tree.dir, st.cwd);
       const branchExists = (() => { try { git(repo, ["rev-parse", "--verify", `refs/heads/${tree.branch}`]); return true; } catch { return false; } })();
       if (git(tree.dir, ["status", "--porcelain"])) { if (report) out.push({ id: st.id, skipped: "kept: uncommitted changes" }); continue; }
       const tips = [git(tree.dir, ["rev-parse", "HEAD"]), ...(branchExists ? [git(repo, ["rev-parse", `refs/heads/${tree.branch}`])] : [])];
@@ -4492,6 +4505,7 @@ export function gcWorktrees(
     landed.add(realpathOr(tree.dir));
   }
 
+  gcWhy = `older-than-${olderThanHours}h`;
   const young: { st: WorkerStatus; tree: { dir: string; branch: string }; end: number }[] = [];
   for (const st of statuses) {
     const tree = ownedTree(st);
@@ -4515,6 +4529,7 @@ export function gcWorktrees(
     archive(st.id, tree.dir, tree.branch, st);
   }
 
+  gcWhy = "size-cap";
   // Size guard: over the cap, archive the oldest remaining finished trees too.
   // Running workers are not in `young`; a tree that cannot be salvaged is reported, not removed.
   if (maxGb && existsSync(root) && !dryRun) {
@@ -4555,6 +4570,7 @@ export function gcWorktrees(
     if (!only) archiveSlotBranch(logDir, st, tree, dryRun, report, out);
   }
 
+  gcWhy = "orphan-dir";
   if (existsSync(root)) {
     for (const ent of readdirSync(root, { withFileTypes: true })) {
       const dir = join(root, ent.name);
@@ -4568,7 +4584,9 @@ export function gcWorktrees(
       archive(ent.name, dir, worktreeBranch(ent.name), null);
     }
   }
+  gcWhy = "scratch-tree";
   gcScratchTrees(statuses, owned, [foreignRepo, process.cwd()], out, archive);
+  gcWhy = "foreign";
   if (foreignRepo) gcForeign(logDir, foreignRepo, owned, dryRun, report, out, archive);
   // Orphan branches: no worktree, tip in main or already archived. Never a live worker's branch.
   const protect = new Set(statuses.filter((s) => isLive(s) && s.branch).map((s) => s.branch!));
@@ -4712,7 +4730,7 @@ export function gcPoolWorktrees(logDir: string, dryRun = false): GcEntry[] {
     }
     try {
       const res = archiveWorktree(logDir, id, dir, branch);
-      appendLedger(ledgerPath(logDir), "WORKER-GC", { id, archive: target });
+      appendLedger(ledgerPath(logDir), "WORKER-GC", { id, archive: target, why: "orphan-pool-tree" });
       out.push({ id, archive: target, ...(res.salvaged.length ? { salvaged: res.salvaged } : {}) });
     } catch (e) {
       out.push({ id, skipped: (e as Error).message.split("\n")[0] });
