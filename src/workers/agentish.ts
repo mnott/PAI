@@ -206,7 +206,7 @@ export function ag2ToWorkerReport(parsed: ParsedAg2): WorkerReport {
         const space = entry.indexOf(" ");
         const cut = colon >= 0 && (space < 0 || colon < space) ? colon : space;
         if (cut < 0) return { path: entry, summary: "" };
-        return { path: entry.slice(0, cut).trim(), summary: entry.slice(cut + 1).trim() };
+        return { path: entry.slice(0, cut).trim(), summary: entry.slice(cut + 1).trim(), entry };
       });
   }
 
