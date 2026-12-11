@@ -161,11 +161,15 @@ const taskSubcommands: CommandDef[] = [
     summary: "Mark a task complete",
     description: "Mark a task complete.\n\nMark a task complete on the tracker, keeping its discussion",
     args: [{ name: "ID", summary: "Task id (see: pai task list)", required: true }],
-    options: [{ name: "no-archive", type: "boolean", summary: "Complete without saving the comment thread" }],
-    examples: ["pai task done 123456","pai task done 123456 --no-archive"],
+    options: [
+      { name: "no-archive", type: "boolean", summary: "Complete without saving the comment thread" },
+      { name: "due", type: "string", value: "ISO", summary: "The Due from the dispatched task; refuses if that occurrence is already closed" },
+    ],
+    examples: ["pai task done 123456 --due 2026-12-11T06:30:00","pai task done 123456","pai task done 123456 --no-archive"],
     seeAlso: ["pai task archive"],
     run: async (ctx) => doneCommand(ctx.args.ID as string, {
-      archive: ctx.opts["no-archive"] !== true
+      archive: ctx.opts["no-archive"] !== true,
+      due: typeof ctx.opts.due === "string" ? ctx.opts.due : undefined
     })
   },
 ];

@@ -116,7 +116,7 @@ Otherwise the open items live only in a session note nobody re-reads, which is t
 
 ### Notes
 
-- \`pai task done <id>\` closes a task. Dispatched tasks instruct the receiving session to do this, so work is not dispatched twice.
+- \`pai task done <id> --due <Due from the task>\` closes a task (the --due guard refuses a stale redelivery). Dispatched tasks instruct the receiving session to do this, so work is not dispatched twice.
 - One-way by design: PAI and its sessions write; a routine reads. Nothing reads the tracker back into PAI state.
 - Architecture and verified API constraints: \`docs/task-bus.md\`.
 `,

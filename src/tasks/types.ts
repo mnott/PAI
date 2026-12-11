@@ -94,6 +94,8 @@ export interface Task {
    * DEVONthink To Go on iOS.
    */
   sourceUrl?: string;
+  /** True when the tracker reports the task as completed (getTask only). */
+  completed?: boolean;
   /** True for organizational headers that cannot be completed. */
   isHeader?: boolean;
 }

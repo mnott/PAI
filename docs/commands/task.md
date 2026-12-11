@@ -319,8 +319,10 @@ Mark a task complete on the tracker, keeping its discussion
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--no-archive` | flag | — | Complete without saving the comment thread |
+| `--due ISO` | string | — | The Due from the dispatched task; refuses if that occurrence is already closed |
 
 ```sh
+pai task done 123456 --due 2026-12-11T06:30:00
 pai task done 123456
 pai task done 123456 --no-archive
 ```
