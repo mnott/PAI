@@ -305,6 +305,43 @@ describe("worktree gc keeps trees the session still needs", () => {
     expect(existsSync(dir)).toBe(false);
   });
 
+  // 2026-12-11: an L2 in repo B whose recorded cwd was its parent's worktree in repo A was archived
+  // unmerged, because "landed on main" was judged in A (where the commit does not exist).
+  function foreignChild(id: string, landed: boolean) {
+    const f = needsFixture();
+    const repoB = join(f.logDir, "..", "repoB");
+    mkdirSync(repoB);
+    git(repoB, "init", "-q", "-b", "main");
+    git(repoB, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base");
+    const dir = join(f.logDir, "worktrees", id);
+    git(repoB, "worktree", "add", "-q", "-b", `worker/${id}`, dir);
+    writeFileSync(join(dir, `${id}.txt`), id);
+    git(dir, "add", `${id}.txt`);
+    git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", `work ${id}`);
+    if (landed) git(repoB, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--ff-only", `worker/${id}`);
+    // cwd = repo A (the parent's), the tree belongs to repo B
+    f.ended(id, dir, 60_000);
+    return { ...f, repoB, dir };
+  }
+
+  it("a child in another repo with an unmerged commit is kept even when gc would take every finished tree", async () => {
+    const { logDir, repoB, dir } = foreignChild("w-foreign-unmerged", false);
+    const { gcWorktrees } = await import("./worktree.js");
+    const res = gcWorktrees(logDir, 0, false, NOW, true);
+    expect(res.find((r) => r.id === "w-foreign-unmerged")?.archive).toBeUndefined();
+    expect(existsSync(dir)).toBe(true);
+    expect(git(repoB, "rev-parse", "--verify", "refs/heads/worker/w-foreign-unmerged")).toBeTruthy();
+  });
+
+  it("a child in another repo whose commit is in that repo's main is collected, and the ledger line has why", async () => {
+    const { logDir, dir } = foreignChild("w-foreign-landed", true);
+    const { gcWorktrees } = await import("./worktree.js");
+    const res = gcWorktrees(logDir, 0, false, NOW, true);
+    expect(res.find((r) => r.id === "w-foreign-landed")?.archive).toBeTruthy();
+    expect(existsSync(dir)).toBe(false);
+    expect(readFileSync(join(logDir, "ledger.log"), "utf8")).toMatch(/WORKER-GC id=w-foreign-landed .*why=/);
+  });
+
   it("a finished origin whose fall-through continuation is running is kept", async () => {
     const { logDir, repo, tree, ended } = needsFixture();
     const dirA = tree("w-origin");
