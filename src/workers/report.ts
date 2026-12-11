@@ -509,7 +509,7 @@ export function verifyReportChanges(
 ): ReportVerifyResult {
   const failures: ReportVerifyFailure[] = [];
   const touched = (changed ?? []).some((c) => c.entry) ? changedFiles(cwd, startMs, baseRef) : [];
-  for (const ch of resolveChanged(changed, touched)) {
+  for (const ch of resolveChanged(changed, touched, cwd)) {
     const raw = (ch.path ?? "").trim();
     if (!raw) continue;
     // `delete: <file> (<reason>)`: a pending deletion a local worker left to its orchestrator; nothing to confirm.
@@ -541,7 +541,7 @@ export function verifyReportChanges(
  * or `:`) is the path, the rest the summary. A quoted/backticked path is taken whole. With no match the
  * first-token split the parser made stays. Every consumer of `report.changed` reads it through here.
  */
-export function resolveChanged(changed: ChangedEntry[] | undefined, files: string[]): Array<{ path?: string; summary?: string }> {
+export function resolveChanged(changed: ChangedEntry[] | undefined, files: string[], cwd?: string): Array<{ path?: string; summary?: string }> {
   return (changed ?? []).map((ch) => {
     const e = ch.entry?.trim();
     if (!e) return { path: ch.path, summary: ch.summary };
@@ -551,9 +551,27 @@ export function resolveChanged(changed: ChangedEntry[] | undefined, files: strin
     for (const f of files) {
       if (f.length > best.length && e.startsWith(f) && (e.length === f.length || /[\s:]/.test(e[f.length]))) best = f;
     }
+    if (!best && cwd) best = existingPrefix(e, cwd);
     if (!best) return { path: ch.path, summary: ch.summary };
     return { path: best, summary: e.slice(best.length).replace(/^[\s:]+/, "") };
   });
+}
+
+/** Longest prefix of `e`, cut at a space, that is an existing file (relative to `cwd` or absolute); "" if none. For non-git dirs. */
+function existingPrefix(e: string, cwd: string): string {
+  const cuts: number[] = [];
+  for (let i = 0; i < e.length; i++) if (e[i] === " ") cuts.push(i);
+  cuts.push(e.length);
+  for (const n of cuts.reverse()) {
+    const p = e.slice(0, n).replace(/[:]+$/, "");
+    if (!p) continue;
+    try {
+      if (statSync(isAbsolute(p) ? p : resolve(cwd, p)).isFile()) return p;
+    } catch {
+      /* not a file */
+    }
+  }
+  return "";
 }
 
 /** Files the run changed in `cwd`: working-tree status, diff against `baseRef`, and commits since `startMs`. */
