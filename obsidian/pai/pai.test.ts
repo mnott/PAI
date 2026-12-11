@@ -271,11 +271,13 @@ describe("ChatClient sessions", () => {
     const subs = () => ws.sent.filter((x: any) => x.type === "subscribe");
     assert.equal(ws.sent[0].type, "hello");
     assert.ok(ws.sent.findIndex((x: any) => x.type === "subscribe") > 0);
-    assert.deepEqual(subs(), [{ v: 1, type: "subscribe", sessions: ["S1"], active: "S1" }]);
+    assert.deepEqual(subs(), [{ v: 1, type: "subscribe", sessions: ["S1"], active: "S1", chats: [{ title: "A", session: "S1" }, { title: "B", session: "S1" }] }]);
     pl.setThreadSession("S2");
-    assert.deepEqual(subs()[1], { v: 1, type: "subscribe", sessions: ["S2", "S1"], active: "S2" });
+    assert.deepEqual(subs()[1], { v: 1, type: "subscribe", sessions: ["S2", "S1"], active: "S2", chats: [{ title: "A", session: "S2" }, { title: "B", session: "S1" }] });
+    pl.renameChat("Z");
+    assert.deepEqual(subs()[2].chats, [{ title: "Z", session: "S2" }, { title: "B", session: "S1" }]);
     pl.persist();
-    assert.equal(subs().length, 2);
+    assert.equal(subs().length, 3);
   });
 
   it("requests sessions after ready and every 30 s, stops on disconnect", () => {
@@ -611,6 +613,14 @@ describe("images", () => {
     const img = el.find("pai-chat-images").children[0];
     assert.equal(img.tag, "img");
     assert.equal(img.attrs.src, "app://" + msg.images[0]);
+  });
+  it("applied reply to a non-active open thread brings it into view and renders", async () => {
+    const store = new P.ThreadStore([{ id: "a", title: "A", created: 1, session: "S1", messages: [] }, { id: "b", title: "B", created: 2, session: "S2", messages: [{ id: "m", role: "me", text: "q", ts: 1, status: "sent" }] }], "a", "S1");
+    let n = -1;
+    const pl: any = { store, settings: { autoSaveChats: false }, persist() {}, refreshViews() { n = store.model().messages.length; }, progressTimer: 0 };
+    await P.prototype.onFrame.call(pl, { type: "reply", text: "[Chat: B] answer" });
+    assert.equal(store.activeId, "b");
+    assert.equal(n, 2);
   });
   it("user message with image tag renders thumbnail and stripped text", () => {
     const { app } = imgVault();
