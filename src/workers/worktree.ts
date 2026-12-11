@@ -590,6 +590,14 @@ export function repoCheckoutOf(dir: string): string {
   return basename(common) === ".git" ? dirname(common) : common;
 }
 
+/** True when `cwd` is a different repository than the one that owns the worker's worktree `dir`. */
+function foreignRepo(cwd: string, dir: string): boolean {
+  if (!existsSync(cwd) || !existsSync(dir)) return false;
+  const a = commonDir(cwd);
+  const b = commonDir(dir);
+  return !!a && !!b && realpathOr(a) !== realpathOr(b);
+}
+
 /**
  * Record the worktree result in the status file: branch and commit count on
  * success, the worktree cleaned up on failure. Returns the updated status.
@@ -607,6 +615,12 @@ export function recordWorktree(
   // A worker started in a subdirectory merges into the repo toplevel, never into the subdirectory itself.
   if (existsSync(s.cwd)) {
     try { const top = git(s.cwd, ["rev-parse", "--show-toplevel"]); if (realpathOr(top) !== realpathOr(s.cwd)) s.cwd = top; } catch { /* not a git dir */ }
+  }
+  // the worktree was created in another repo than the caller's cwd (an L1's tree elsewhere): the merge
+  // target is the repo that owns the worktree, never the caller's checkout
+  if (foreignRepo(s.cwd, info.dir)) {
+    s.cwd = repoCheckoutOf(info.dir);
+    delete s.startBranch;
   }
   if (info.startBranch) s.startBranch = info.startBranch;
   if (ok) {
@@ -2235,6 +2249,13 @@ async function mergeWorkerInner(
   if (st.merged && !live && !(st.branch && restoreRevertedMergeBranch(st.cwd, id, st.branch))) return `worker ${id}: branch ${st.branch} already merged`;
   // a merge from inside a worker lands on the caller's own branch, never on main
   const callerId = callerWorkerId(process.env);
+  // records written before the spawn fix: cwd names another repo (an L1's worktree). The owner of the
+  // worker's worktree decides the target; its start branch belonged to the other repo.
+  if (st.worktreeDir && foreignRepo(st.cwd, st.worktreeDir)) {
+    st.cwd = repoCheckoutOf(st.worktreeDir);
+    st.startBranch = null;
+    saveStatus(logDir, st);
+  }
   const target = opts.targetToplevel !== undefined ? opts.targetToplevel : mergeTargetForCaller(logDir, id, st, process.env);
   // a worker whose child's recorded cwd is not its own tree (the record names
   // the repo's main checkout): land on the caller's toplevel, never on main.

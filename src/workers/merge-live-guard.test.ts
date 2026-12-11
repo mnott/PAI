@@ -960,3 +960,30 @@ describe("continuation start", () => {
     expect(continuationStart(logDir, undefined)).toBeNull();
   });
 });
+
+describe("worker whose status.cwd is another repository's worker worktree", () => {
+  it("merges into the repo that owns the worker's worktree, not the foreign cwd", async () => {
+    const a = fixture();
+    const b = fixture();
+    makeWorker(a.repo, a.logDir, "l1", { file: "l1.txt" });
+    makeWorker(b.repo, a.logDir, "l2", { file: "l2.txt" });
+    git(a.repo, ["checkout", "-q", "-b", "elsewhere"]);
+    git(a.repo, ["checkout", "-q", "main"]);
+    saveStatus(a.logDir, { ...loadStatus(a.logDir, "l2")!, parent: "l1", cwd: worktreePath(a.logDir, "l1"), startBranch: "worker/l1" });
+    const out = await mergeWorker(a.logDir, "l2", { verifyTests: false, rebuild: false, cliRoot: null });
+    expect(out).toContain("merged worker/l2");
+    expect(existsSync(join(b.repo, "l2.txt"))).toBe(true);
+    expect(existsSync(join(a.repo, "l2.txt"))).toBe(false);
+    expect(realpathSync(loadStatus(a.logDir, "l2")!.cwd)).toBe(realpathSync(b.repo));
+  });
+
+  it("recordWorktree points cwd at the owning repo", () => {
+    const a = fixture();
+    const b = fixture();
+    makeWorker(a.repo, a.logDir, "l1", { file: "l1.txt" });
+    makeWorker(b.repo, a.logDir, "l2", { file: "l2.txt" });
+    const st = { ...loadStatus(a.logDir, "l2")!, cwd: worktreePath(a.logDir, "l1") };
+    const out = recordWorktree(a.logDir, st, { dir: worktreePath(a.logDir, "l2"), branch: "worker/l2", base: git(b.repo, ["rev-parse", "main"]), snapshot: false }, true);
+    expect(realpathSync(out.cwd)).toBe(realpathSync(b.repo));
+  });
+});
