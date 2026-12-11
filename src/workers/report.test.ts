@@ -344,3 +344,33 @@ describe("suspect test", () => {
     expect(suspectLines(d, undefined, t0 + 25 * 3600_000 + 1)).toEqual([]);
   });
 });
+
+import { ag2ToWorkerReport, parseAg2Report } from "./agentish.js";
+import { execFileSync as gitSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+
+describe("c= paths with spaces", () => {
+  const repo = (): string => {
+    const d = mkdtempSync(pjoin(tmpdir(), "spaces-"));
+    gitSync("git", ["init", "-q"], { cwd: d });
+    mkdirSync(pjoin(d, "Accounts/Next Steps"), { recursive: true });
+    writeFileSync(pjoin(d, "Accounts/Next Steps/Gov Cloud - map.md"), "x\n");
+    writeFileSync(pjoin(d, "plain.ts"), "x\n");
+    return d;
+  };
+  const changed = (c: string) => ag2ToWorkerReport(parseAg2Report(`R\ni=x\nr=+\nc=${c}\nz=z`)!).changed;
+  it("confirms a changed path containing spaces", () => {
+    const d = repo();
+    const r = verifyReportChanges(changed("Accounts/Next Steps/Gov Cloud - map.md bidder map note, 62 lines | plain.ts helper"), d, 0);
+    expect(r.failures).toEqual([]);
+  });
+  it("leaves a path without spaces unchanged", () => {
+    const d = repo();
+    expect(verifyReportChanges(changed("plain.ts helper"), d, 0).ok).toBe(true);
+  });
+  it("an unchanged claimed spaced path is still unconfirmed", () => {
+    const d = repo();
+    const r = verifyReportChanges(changed("Accounts/Other Dir/nope.md note"), d, 0);
+    expect(r.failures.map((f) => f.path)).toEqual(["Accounts/Other"]);
+  });
+});

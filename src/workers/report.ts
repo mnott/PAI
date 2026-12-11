@@ -367,8 +367,15 @@ export const AG2_REASK_NO_TOOLS_TEXT =
 /** The full-contract AG2 prompt — the keepalive path's identical-construction baseline. */
 export const WORKER_CONTRACT_PROMPT = fullContractPrompt("ag2");
 
+/** One `changed` claim. `entry` is the whole AG2 `c=` item (path and summary, unsplit) when the path may contain spaces. */
+export interface ChangedEntry {
+  path?: string;
+  summary?: string;
+  entry?: string;
+}
+
 export interface WorkerReport {
-  changed?: Array<{ path?: string; summary?: string }>;
+  changed?: Array<ChangedEntry>;
   commands?: string[];
   checks?: Array<{ name?: string; ok?: boolean; detail?: string }>;
   open?: string[];
@@ -495,13 +502,14 @@ const DELETED_RE = /^\W*(delete|deleted|deleting|remove|removed|removing)\b/i;
  * something the filesystem can confirm or refute).
  */
 export function verifyReportChanges(
-  changed: Array<{ path?: string; summary?: string }> | undefined,
+  changed: ChangedEntry[] | undefined,
   cwd: string,
   startMs: number,
   baseRef?: string | null
 ): ReportVerifyResult {
   const failures: ReportVerifyFailure[] = [];
-  for (const ch of changed ?? []) {
+  const touched = (changed ?? []).some((c) => c.entry) ? changedFiles(cwd, startMs, baseRef) : [];
+  for (const ch of resolveChanged(changed, touched)) {
     const raw = (ch.path ?? "").trim();
     if (!raw) continue;
     // `delete: <file> (<reason>)`: a pending deletion a local worker left to its orchestrator; nothing to confirm.
@@ -525,6 +533,44 @@ export function verifyReportChanges(
     }
   }
   return { ok: failures.length === 0, failures };
+}
+
+/**
+ * The one place an AG2 `c=` item becomes path + summary. A path may contain spaces, so the entry is matched
+ * against the files actually changed: the longest changed file the entry starts with (followed by end, space
+ * or `:`) is the path, the rest the summary. A quoted/backticked path is taken whole. With no match the
+ * first-token split the parser made stays. Every consumer of `report.changed` reads it through here.
+ */
+export function resolveChanged(changed: ChangedEntry[] | undefined, files: string[]): Array<{ path?: string; summary?: string }> {
+  return (changed ?? []).map((ch) => {
+    const e = ch.entry?.trim();
+    if (!e) return { path: ch.path, summary: ch.summary };
+    const q = e.match(/^(["'`])(.+?)\1[\s:]*(.*)$/s);
+    if (q) return { path: q[2], summary: q[3] };
+    let best = "";
+    for (const f of files) {
+      if (f.length > best.length && e.startsWith(f) && (e.length === f.length || /[\s:]/.test(e[f.length]))) best = f;
+    }
+    if (!best) return { path: ch.path, summary: ch.summary };
+    return { path: best, summary: e.slice(best.length).replace(/^[\s:]+/, "") };
+  });
+}
+
+/** Files the run changed in `cwd`: working-tree status, diff against `baseRef`, and commits since `startMs`. */
+function changedFiles(cwd: string, startMs: number, baseRef?: string | null): string[] {
+  const run = (args: string[]): string[] => {
+    try {
+      return execFileSync("git", ["-c", "core.quotepath=off", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n").filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+  const out = new Set<string>();
+  for (const l of run(["status", "--porcelain", "-uall"])) out.add(l.slice(3).replace(/^"|"$/g, "").replace(/.* -> /, ""));
+  if (baseRef) for (const l of run(["diff", "--name-only", baseRef])) out.add(l);
+  const since = new Date(Math.max(0, startMs - 1000)).toISOString();
+  for (const l of run(["log", `--since=${since}`, "--name-only", "--format="])) out.add(l);
+  return [...out];
 }
 
 /**
@@ -771,6 +817,8 @@ export function claimIdentifiers(path: string, summary: string): string[] {
   return [...out];
 }
 
+const diffTextFiles = (diff: string): string[] => [...diffTextByFile(diff).keys()];
+
 export interface ClaimMissing {
   id: string;
   file: string;
@@ -827,8 +875,9 @@ function diffTextByFile(diff: string): Map<string, FileDiffText> {
  * diff text (an added member of an existing interface). Removed lines never count.
  * Paperfull #74: a report claimed a `dragend` handler its commit did not contain.
  */
-export function claimsAbsentFromDiff(changed: Array<{ path?: string; summary?: string }> | undefined, diff: string): ClaimMissing[] {
+export function claimsAbsentFromDiff(changedIn: ChangedEntry[] | undefined, diff: string): ClaimMissing[] {
   const files = diffTextByFile(diff);
+  const changed = resolveChanged(changedIn, [...files.keys()]);
   const all = [...files.values()].map((t) => t.added).join("\n");
   const allFull = [...files.values()].map((t) => t.full).join("\n");
   const missing: ClaimMissing[] = [];
@@ -858,7 +907,7 @@ export function claimsAbsentFromDiff(changed: Array<{ path?: string; summary?: s
  * name no identifier. Never blocks a merge: it only moves the verdict and shows in the report.
  */
 export function applyClaimCheck(report: WorkerReport, diff: string): WorkerReport {
-  const named = (report.changed ?? []).some((ch) => claimIdentifiers((ch.path ?? "").trim(), ch.summary ?? "").length);
+  const named = resolveChanged(report.changed, diffTextFiles(diff)).some((ch) => claimIdentifiers((ch.path ?? "").trim(), ch.summary ?? "").length);
   if (!named) return report;
   const missing = claimsAbsentFromDiff(report.changed, diff);
   const checks = (report.checks ?? []).filter((c) => c.name !== "ClaimsInDiff");
