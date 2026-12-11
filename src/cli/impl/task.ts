@@ -608,14 +608,50 @@ export async function archiveCommand(
   return 0;
 }
 
+/** Due value as epoch minutes, parsed like the scheduler (date-only = local midnight). */
+function dueMinute(due: string): number | null {
+  const d = due.trim().length <= 10 ? `${due.trim()}T00:00:00` : due.trim();
+  const ms = new Date(d).getTime();
+  return Number.isNaN(ms) ? null : Math.floor(ms / 60_000);
+}
+
+/**
+ * Guard against a stale dispatch closing the NEXT occurrence of a recurring
+ * task. Returns the refusal line, or null when `expected` is still the open
+ * occurrence.
+ */
+export function staleOccurrence(task: Task | null, expected: string): string | null {
+  const current = task && !task.completed ? task.due : null;
+  if (task && !task.completed && task.due) {
+    const a = dueMinute(expected);
+    const b = dueMinute(task.due);
+    if (a !== null && b !== null && a === b) return null;
+    if (a === null || b === null) {
+      if (task.due === expected) return null;
+    }
+  }
+  const shown = current ?? (task ? "none (task completed)" : "none (task completed or missing)");
+  return `occurrence ${expected} already closed; current due is ${shown} — nothing done`;
+}
+
 export async function doneCommand(
   id: string,
-  opts: { archive?: boolean }
+  opts: { archive?: boolean; due?: string },
+  injected?: TodoistProvider
 ): Promise<number> {
-  const provider = await buildProvider();
+  const provider = injected ?? (await buildProvider());
   if (!provider) {
     reportUnconfigured();
     return 1;
+  }
+
+  if (opts.due) {
+    const current = provider.getTask ? await provider.getTask(id) : null;
+    const refusal = staleOccurrence(current, opts.due);
+    if (refusal) {
+      console.error(chalk.yellow(`  ${refusal}`));
+      return 1;
+    }
   }
 
   // Archive BEFORE completing. A completed task is harder to read back on

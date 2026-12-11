@@ -77,7 +77,7 @@ export function renderTask(task: Task): string {
   parts.push(
     "",
     `Tracker id: ${task.id}`,
-    `When done, run \`pai task done ${task.id}\` so it is not dispatched again.`,
+    `When done, run \`pai task done ${task.id}${task.due ? ` --due ${task.due}` : ""}\` so it is not dispatched again.`,
     "No reply is expected — the process that sent this has already exited.",
     "If you are blocked, file it back to the tracker with `pai task add` rather than replying.",
   );

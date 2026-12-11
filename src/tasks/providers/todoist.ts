@@ -373,6 +373,7 @@ export class TodoistProvider implements TaskProvider {
       priority: toPriority(w.priority),
       labels: w.labels ?? [],
       sourceUrl: `https://app.todoist.com/app/task/${w.id}`,
+      ...(w.checked ? { completed: true } : {}),
     };
   }
 
