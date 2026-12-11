@@ -373,4 +373,14 @@ describe("c= paths with spaces", () => {
     const r = verifyReportChanges(changed("Accounts/Other Dir/nope.md note"), d, 0);
     expect(r.failures.map((f) => f.path)).toEqual(["Accounts/Other"]);
   });
+  it("non-git dir: spaced path found on the filesystem", () => {
+    const d = mkdtempSync(pjoin(tmpdir(), "nogit-"));
+    mkdirSync(pjoin(d, "A/Next Steps"), { recursive: true });
+    writeFileSync(pjoin(d, "A/Next Steps/x y.md"), "x\n");
+    expect(verifyReportChanges(changed("A/Next Steps/x y.md note"), d, 0).failures).toEqual([]);
+  });
+  it("non-git dir: nonexistent spaced path still fails", () => {
+    const d = mkdtempSync(pjoin(tmpdir(), "nogit-"));
+    expect(verifyReportChanges(changed("A/Next Steps/x y.md note"), d, 0).ok).toBe(false);
+  });
 });
