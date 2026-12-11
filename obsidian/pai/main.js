@@ -385,18 +385,19 @@ class ChatClient {
     this.pinger = null;
     this.sessionTimer = null;
     this.stopped = true;
-    this.subscription = { sessions: [], active: "" };
+    this.subscription = { sessions: [], active: "", chats: [] };
   }
   setConfig(config, error) { this.config = config || null; this.configError = error || ""; }
   setStatus(state, text) { this.status = { state, text }; this.onStatus(this.status); }
   helloFrame() { return { v: 1, type: "hello", app: this.config.app, name: this.config.name || this.vaultName || undefined, paneId: this.paneId, token: this.config.token }; }
-  subscribeFrame() { return { v: 1, type: "subscribe", sessions: this.subscription.sessions, active: this.subscription.active }; }
+  subscribeFrame() { return { v: 1, type: "subscribe", sessions: this.subscription.sessions, active: this.subscription.active, chats: this.subscription.chats }; }
   // sessions of the open threads + the active one; sent when connected, re-sent on change and after every (re)connect
-  setSubscription(sessions, active) {
+  setSubscription(sessions, active, chats) {
     const list = [...new Set((sessions || []).filter(Boolean).map(String))];
     const act = active ? String(active) : "";
-    const same = list.length === this.subscription.sessions.length && list.every((x, i) => x === this.subscription.sessions[i]) && act === this.subscription.active;
-    this.subscription = { sessions: list, active: act };
+    const cl = (chats || []).filter((c) => c && c.title).map((c) => ({ title: String(c.title), session: String(c.session || "") }));
+    const same = list.length === this.subscription.sessions.length && list.every((x, i) => x === this.subscription.sessions[i]) && act === this.subscription.active && JSON.stringify(cl) === JSON.stringify(this.subscription.chats);
+    this.subscription = { sessions: list, active: act, chats: cl };
     if (!same) this.rawSend(this.subscribeFrame());
   }
   messageFrame(id, text, context, session) {
@@ -1037,6 +1038,7 @@ class ChatView extends ItemView {
     this.renderThreads();
     this.updateChip();
     const el = this.list;
+    const atBottom = !(el.scrollHeight > 0) || el.scrollHeight - el.scrollTop - (el.clientHeight || 0) <= 40;
     el.empty();
     let day = "";
     for (const m of this.plugin.model.messages) {
@@ -1068,7 +1070,7 @@ class ChatView extends ItemView {
       const fill = bar.createDiv({ cls: "pai-chat-progress-fill" });
       if (pg.cur.m) fill.style.width = Math.round((pg.cur.n / pg.cur.m) * 100) + "%";
     }
-    el.scrollTop = el.scrollHeight;
+    if (atBottom) el.scrollTop = el.scrollHeight;
   }
 }
 
@@ -1272,7 +1274,7 @@ class PaiChat extends Plugin {
   syncSubscription() {
     if (!this.chat || !this.store) return;
     const act = this.store.active();
-    this.chat.setSubscription(this.store.threads.map((t) => t.session), act && act.session);
+    this.chat.setSubscription(this.store.threads.map((t) => t.session), act && act.session, this.store.threads.map((t) => ({ title: t.title, session: t.session })));
   }
   persist() { this.syncSubscription(); return this.saveData({ ...this.settings, paneId: this.paneId, ...this.store.toData(), inputHistory: this.history.items }); }
 
@@ -1334,6 +1336,8 @@ class PaiChat extends Plugin {
       this.progressTimer = setTimeout(() => this.refreshViews(), PROGRESS_TIMEOUT_MS + 500);
       return;
     }
+    // the view renders the active thread: a reply applied to another open thread brings that thread into view
+    if (f.type === "reply" && th.id !== this.store.activeId) this.store.switchTo(th.id);
     this.persist();
     this.refreshViews();
     if (f.type === "reply" && this.settings.autoSaveChats !== false) this.saveThread(th, true).catch((e) => console.error("pai: chat save failed", e));
