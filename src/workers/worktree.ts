@@ -2258,12 +2258,12 @@ async function mergeWorkerInner(
   }
   // L0 merging a child whose recorded cwd is a PAI worker worktree of the same repo (a reroute or
   // escalation continuation inherits its L1's tree): the target is the repo's main checkout, never the L1's tree
-  if (!callerId && opts.targetToplevel === undefined && existsSync(st.cwd) && isRealWorktree(st.cwd) && !isSlotWorktree(st.cwd) && isUnder(worktreesDir(logDir), st.cwd)) {
+  if (!callerId && opts.targetToplevel == null && existsSync(st.cwd) && isRealWorktree(st.cwd) && !isSlotWorktree(st.cwd) && isUnder(worktreesDir(logDir), st.cwd)) {
     st.cwd = repoCheckoutOf(st.cwd);
     try { st.startBranch = git(st.cwd, ["rev-parse", "--verify", "-q", "refs/heads/main"]) ? "main" : null; } catch { st.startBranch = null; }
     saveStatus(logDir, st);
   }
-  const target = opts.targetToplevel !== undefined ? opts.targetToplevel : mergeTargetForCaller(logDir, id, st, process.env);
+  const target = opts.targetToplevel != null ? opts.targetToplevel : mergeTargetForCaller(logDir, id, st, process.env);
   // a worker whose child's recorded cwd is not its own tree (the record names
   // the repo's main checkout): land on the caller's toplevel, never on main.
   // A foreign branch was refused above; this only re-points an already-agreed merge.
