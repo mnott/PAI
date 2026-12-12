@@ -327,7 +327,29 @@ pai task done 123456
 pai task done 123456 --no-archive
 ```
 
-See also: `pai task archive`
+See also: `pai task archive`, `pai task release`
+
+### pai task release
+
+Drop a task's claim without completing it
+
+```
+pai task release ID
+```
+
+Drop a task's claim without completing it.
+
+Removes pai-running and the poller's probe/stuck state and leaves the task open. Use for an operator to-do that was dispatched by mistake: release it, then add the label operator so the bus skips it
+
+| Argument | Required | Description |
+|---|---|---|
+| `ID` | yes | Task id (see: pai task list) |
+
+```sh
+pai task release 123456
+```
+
+See also: `pai task done`
 
 ## Subcommands
 
@@ -343,6 +365,7 @@ See also: `pai task archive`
 | `pai task archive` | Save a task's discussion into the project notes |
 | `pai task triggers` | List event-trigger rules and their last fires |
 | `pai task done` | Mark a task complete |
+| `pai task release` | Drop a task's claim without completing it |
 
 ## See also
 

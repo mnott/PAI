@@ -707,6 +707,30 @@ export async function doneCommand(
 }
 
 /**
+ * `pai task release <id>` — drop the claim and run state without completing.
+ *
+ * For an operator-only to-do that got dispatched: the task stays open and
+ * undone, only `pai-running` and the poller's probe/stuck state go.
+ */
+export async function releaseCommand(id: string, injected?: TodoistProvider): Promise<number> {
+  const provider = injected ?? (await buildProvider());
+  if (!provider) {
+    reportUnconfigured();
+    return 1;
+  }
+  const task = await provider.getTask(id);
+  if (!task) {
+    console.error(chalk.yellow(`  No task ${id}.`));
+    return 1;
+  }
+  const state = loadState(STATE_FILE);
+  await releaseClaim(task, provider, state);
+  saveState(state, STATE_FILE);
+  console.log(chalk.green(`  Released ${id}: claim and probe state cleared, task left open.`));
+  return 0;
+}
+
+/**
  * `pai task archive <id>` — save a task's discussion without completing it.
  *
  * Split out from `done` so the webhook has something to call. Ticking the

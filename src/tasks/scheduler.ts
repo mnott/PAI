@@ -35,6 +35,9 @@ import type { Task } from "./types.js";
 /** Set when dispatched, cleared when the due date advances. */
 export const RUNNING_LABEL = "pai-running";
 
+/** Marks a to-do the human does themselves: never dispatched, claimed or probed. */
+export const OPERATOR_LABEL = "operator";
+
 /** Run however late. The default when nothing is specified. */
 export const CATCHUP_LABEL = "pai-catchup";
 
@@ -110,7 +113,9 @@ export type Decision =
    */
   | { action: "abandoned"; task: Task; elapsedMinutes: number; thresholdMinutes: number }
   /** Marked running but nothing knows about it — reconcile. */
-  | { action: "orphaned"; task: Task; reason: string };
+  | { action: "orphaned"; task: Task; reason: string }
+  /** Operator-owned task still carrying a claim — take the claim off, nothing else. */
+  | { action: "operator-release"; task: Task };
 
 /** In-flight run bookkeeping. Transient: losing it costs one extra probe. */
 export interface RunState {
@@ -156,6 +161,11 @@ export function isOurRun(state: RunState, taskId: string): boolean {
  */
 export function isClaimedByAnyone(task: Task, state: RunState): boolean {
   return isRunning(task) || isOurRun(state, task.id);
+}
+
+/** Operator-owned to-do (label `operator`, any case): the bus must leave it alone. */
+export function isOperatorOwned(task: Task): boolean {
+  return task.labels.some((l) => l.trim().toLowerCase() === OPERATOR_LABEL);
 }
 
 export function isRunning(task: Task): boolean {
@@ -393,6 +403,12 @@ export interface DecideOptions {
 export function decide(task: Task, opts: DecideOptions): Decision {
   const { now, state } = opts;
   const running = isRunning(task);
+
+  // Operator to-dos are never dispatched, claimed or probed. A claim left on one
+  // (by a webhook dispatch or an earlier tick) is released; otherwise ignore it.
+  if (isOperatorOwned(task)) {
+    return running ? { action: "operator-release", task } : { action: "wait", task };
+  }
   const overdue = overdueMinutes(task, now);
   const startedAt = state.startedAt[task.id];
 

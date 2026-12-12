@@ -79,6 +79,7 @@ export function renderTask(task: Task): string {
     `Tracker id: ${task.id}`,
     `When done, run \`pai task done ${task.id}${task.due ? ` --due ${task.due}` : ""}\` so it is not dispatched again.`,
     "No reply is expected — the process that sent this has already exited.",
+    `Operator to-do (the human must do it themselves)? Run \`pai task release ${task.id}\` and add the label operator; do not complete it.`,
     "If you are blocked, file it back to the tracker with `pai task add` rather than replying.",
   );
   return parts.join("\n");

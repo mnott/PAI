@@ -26,6 +26,7 @@ import {
   isRunning,
   isClaimedByAnyone,
   RUNNING_LABEL,
+  isOperatorOwned,
   STUCK_AFTER_FAILED_PROBES,
   type Decision,
   expectedMinutes,
@@ -530,7 +531,7 @@ export async function tick(opts: TickOptions): Promise<TickReport> {
       // claim on the same task is timed from when IT appeared rather than from a
       // stale entry belonging to a previous run.
       if (!opts.dryRun) {
-        if (isRunning(task)) {
+        if (isRunning(task) && !isOperatorOwned(task)) {
           // A claim appearing at the same moment the due date advanced by exactly
           // one period is the signature of a webhook-triggered run: the user
           // ticked the box, AIBroker claimed it and dispatched, all before this
@@ -607,6 +608,11 @@ export async function tick(opts: TickOptions): Promise<TickReport> {
           }
           break;
         }
+
+        case "operator-release":
+          note = "operator to-do — releasing the claim, not working it";
+          if (!opts.dryRun) await releaseClaim(task, opts.provider, state);
+          break;
 
         case "probe":
         case "orphaned": {

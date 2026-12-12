@@ -4,7 +4,7 @@
  */
 
 import type { CommandDef } from "../define.js";
-import { projectsCommand, listCommand, addCommand, dispatchCommand, pollCommand, scheduleInstallCommand, scheduleUninstallCommand, scheduleStatusCommand, configCommand, archiveCommand, doneCommand, triggersCommand } from "../impl/task.js";
+import { projectsCommand, listCommand, addCommand, dispatchCommand, pollCommand, scheduleInstallCommand, scheduleUninstallCommand, scheduleStatusCommand, configCommand, archiveCommand, doneCommand, releaseCommand, triggersCommand } from "../impl/task.js";
 
 const taskSubcommands: CommandDef[] = [
   {
@@ -166,11 +166,21 @@ const taskSubcommands: CommandDef[] = [
       { name: "due", type: "string", value: "ISO", summary: "The Due from the dispatched task; refuses if that occurrence is already closed" },
     ],
     examples: ["pai task done 123456 --due 2026-12-11T06:30:00","pai task done 123456","pai task done 123456 --no-archive"],
-    seeAlso: ["pai task archive"],
+    seeAlso: ["pai task archive","pai task release"],
     run: async (ctx) => doneCommand(ctx.args.ID as string, {
       archive: ctx.opts["no-archive"] !== true,
       due: typeof ctx.opts.due === "string" ? ctx.opts.due : undefined
     })
+  },
+  {
+    name: "release",
+    summary: "Drop a task's claim without completing it",
+    description: "Drop a task's claim without completing it.\n\nRemoves pai-running and the poller's probe/stuck state and leaves the task open. Use for an operator to-do that was dispatched by mistake: release it, then add the label operator so the bus skips it",
+    args: [{ name: "ID", summary: "Task id (see: pai task list)", required: true }],
+    options: [],
+    examples: ["pai task release 123456"],
+    seeAlso: ["pai task done"],
+    run: async (ctx) => releaseCommand(ctx.args.ID as string)
   },
 ];
 
