@@ -982,7 +982,7 @@ describe("worker whose status.cwd is another repository's worker worktree", () =
     makeWorker(a.repo, a.logDir, "l1", { file: "l1.txt" });
     makeWorker(a.repo, a.logDir, "l2", { file: "l2.txt" });
     saveStatus(a.logDir, { ...loadStatus(a.logDir, "l2")!, parent: "l1", cwd: worktreePath(a.logDir, "l1"), startBranch: "worker/l1" });
-    const out = await mergeWorker(a.logDir, "l2", { verifyTests: false, rebuild: false, cliRoot: null });
+    const out = await mergeWorker(a.logDir, "l2", { verifyTests: false, rebuild: false, cliRoot: null, targetToplevel: null });
     expect(out).toContain("merged worker/l2");
     expect(existsSync(join(a.repo, "l2.txt"))).toBe(true);
     expect(realpathSync(loadStatus(a.logDir, "l2")!.cwd)).toBe(realpathSync(a.repo));
