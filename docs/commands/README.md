@@ -475,6 +475,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai task list` | List open tasks |
 | `pai task poll` | Run one scheduler tick: dispatch what is due and report |
 | `pai task projects` | Show which projects can receive tasks, and create missing ones |
+| `pai task release` | Drop a task's claim without completing it |
 | `pai task schedule` | Install, remove or check the timer that runs the scheduler |
 | `pai task schedule install` | Install the timer (default: every 15 minutes) |
 | `pai task schedule status` | Show whether the timer is installed and running |
@@ -489,6 +490,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai tasks list` | List open tasks |
 | `pai tasks poll` | Run one scheduler tick: dispatch what is due and report |
 | `pai tasks projects` | Show which projects can receive tasks, and create missing ones |
+| `pai tasks release` | Drop a task's claim without completing it |
 | `pai tasks schedule` | Install, remove or check the timer that runs the scheduler |
 | `pai tasks schedule install` | Install the timer (default: every 15 minutes) |
 | `pai tasks schedule status` | Show whether the timer is installed and running |

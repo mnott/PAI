@@ -141,3 +141,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/provision-deps.test.ts | a | L1 20261210-061544-88754: clones without node_modules got no deps; pins origin clone, lockfile fallback, existing dest untouched |
 | obsidian/pai/pai.test.ts | c | Obsidian PAI plugin contract: AIBroker appchannel/pane_reply/sessions frame handling, config and migration from pai-chat/rolodex-views (operator 2026-12-10) |
 | src/cli/impl/task-done.test.ts | a | stale redelivery closed next occurrence of recurring task 2026-12-11 |
+| src/tasks/operator-owned.test.ts | a | Guards operator-only Todoist to-dos from being dispatched, claimed or probed; release clears claim without completing |
