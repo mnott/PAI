@@ -977,6 +977,17 @@ describe("worker whose status.cwd is another repository's worker worktree", () =
     expect(realpathSync(loadStatus(a.logDir, "l2")!.cwd)).toBe(realpathSync(b.repo));
   });
 
+  it("L0 merges a child whose cwd is a same-repo worker worktree onto the main checkout", async () => {
+    const a = fixture();
+    makeWorker(a.repo, a.logDir, "l1", { file: "l1.txt" });
+    makeWorker(a.repo, a.logDir, "l2", { file: "l2.txt" });
+    saveStatus(a.logDir, { ...loadStatus(a.logDir, "l2")!, parent: "l1", cwd: worktreePath(a.logDir, "l1"), startBranch: "worker/l1" });
+    const out = await mergeWorker(a.logDir, "l2", { verifyTests: false, rebuild: false, cliRoot: null });
+    expect(out).toContain("merged worker/l2");
+    expect(existsSync(join(a.repo, "l2.txt"))).toBe(true);
+    expect(realpathSync(loadStatus(a.logDir, "l2")!.cwd)).toBe(realpathSync(a.repo));
+  });
+
   it("recordWorktree points cwd at the owning repo", () => {
     const a = fixture();
     const b = fixture();
