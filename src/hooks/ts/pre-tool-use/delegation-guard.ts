@@ -6,14 +6,14 @@
  * one). The decision lives in lib/delegation-gate.ts; this entry only does the I/O.
  */
 
-import { decideDelegationGate, latestOperatorPrompt } from "../lib/delegation-gate.js";
+import { decideDelegationGate, latestOperatorPrompt, recentOperatorPrompts } from "../lib/delegation-gate.js";
 import { allow, deny, readGateInput } from "../lib/gate-io.js";
 
 async function main(): Promise<void> {
   const input = await readGateInput<{ tool_name?: string; transcript_path?: string; tool_input?: { command?: string } }>();
   const command = input?.tool_input?.command;
   if (!input || (input.tool_name && input.tool_name !== "Bash") || typeof command !== "string") return allow();
-  const d = decideDelegationGate(command, process.env, latestOperatorPrompt(input.transcript_path));
+  const d = decideDelegationGate(command, process.env, latestOperatorPrompt(input.transcript_path), recentOperatorPrompts(input.transcript_path));
   if (d.decision === "deny") return deny(d.reason!);
   return allow();
 }
