@@ -689,6 +689,8 @@ export interface WorkersConfig {
   waitAlarmMinutes: number;
   /** Milliseconds the end-of-run rule scan may take before it is skipped (workers.scanBudgetMs); default 5000. */
   scanBudgetMs?: number;
+  /** Env var names (exact or `*` globs, e.g. `*_DSN`) stripped from every worker's env (workers.envUnset): keeps live-database DSNs out of worker tests. */
+  envUnset?: string[];
   /** OS write sandbox for a worker's Bash (workers.sandbox, sandbox.ts): on by default; allowWrite extends the built-in write allowlist. */
   sandbox: { enabled: boolean; allowWrite: string[]; allowUnixSockets?: string[]; network: "open" | "restricted"; excludedCommands: string[] };
   /** Start gate for same-provider runs (workers.stagger); see stagger.ts. */
@@ -829,6 +831,7 @@ export function defaultWorkersConfig(): WorkersConfig {
     timeBudget: { ...DEFAULT_TIME_BUDGET, ...obj(w.timeBudget) },
     waitAlarmMinutes: num(w.waitAlarmMinutes, 120),
     scanBudgetMs: num(w.scanBudgetMs, 5000),
+    envUnset: Array.isArray(w.envUnset) ? (w.envUnset as unknown[]).filter((x): x is string => typeof x === "string" && !!x) : [],
     sandbox: {
       enabled: bool(obj(w.sandbox).enabled, true),
       allowWrite: Array.isArray(obj(w.sandbox).allowWrite) ? (obj(w.sandbox).allowWrite as unknown[]).filter((x): x is string => typeof x === "string") : [],
@@ -1663,6 +1666,11 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     }
     scanBudgetMs = w.scanBudgetMs;
   }
+  let envUnset = [...(d.envUnset ?? [])];
+  if (w.envUnset !== undefined) {
+    if (!Array.isArray(w.envUnset) || w.envUnset.some((x) => typeof x !== "string" || !x)) bad(".envUnset", "must be a list of env var names or * globs");
+    envUnset = [...(w.envUnset as string[])];
+  }
   const sandbox = { enabled: d.sandbox?.enabled ?? true, allowWrite: [...(d.sandbox?.allowWrite ?? [])], allowUnixSockets: [...(d.sandbox?.allowUnixSockets ?? [])], network: (d.sandbox?.network ?? "open") as "open" | "restricted", excludedCommands: [...(d.sandbox?.excludedCommands ?? [])] };
   if (w.sandbox !== undefined) {
     if (typeof w.sandbox !== "object" || w.sandbox === null || Array.isArray(w.sandbox)) bad(".sandbox", "must be an object {enabled, allowWrite, network, excludedCommands}");
@@ -1913,6 +1921,7 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     timeBudget,
     waitAlarmMinutes,
     scanBudgetMs,
+    envUnset,
     sandbox,
     stagger,
     capacity,
@@ -2144,6 +2153,7 @@ export function writeWorkersSection(
         timeBudget: workers.timeBudget,
         waitAlarmMinutes: workers.waitAlarmMinutes,
         scanBudgetMs: workers.scanBudgetMs,
+        envUnset: workers.envUnset,
         sandbox: workers.sandbox,
         stagger: workers.stagger,
         capacity: workers.capacity,

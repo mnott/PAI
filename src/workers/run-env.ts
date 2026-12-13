@@ -249,6 +249,28 @@ export function buildRunEnv(
   orchestrate?: boolean,
   runToken?: string
 ): NodeJS.ProcessEnv {
+  const env = buildRunEnvInner(provider, headless, proxyUrl, providerName, routerEnabled, orchestrate, runToken);
+  // every headless worker spawn (direct, pooled slot, resume, reroute, L1->L2) builds its env here
+  if (headless) applyEnvUnset(env, readWorkersCached().envUnset ?? []);
+  return env;
+}
+
+/** Delete env keys matching a workers.envUnset entry: an exact name, or a glob where `*` matches any run of characters. */
+export function applyEnvUnset(env: Record<string, string | undefined>, patterns: string[]): void {
+  if (!patterns.length) return;
+  const res = patterns.map((p) => new RegExp("^" + p.split("*").map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$"));
+  for (const k of Object.keys(env)) if (res.some((r) => r.test(k))) delete env[k];
+}
+
+function buildRunEnvInner(
+  provider: WorkerProvider,
+  headless: boolean,
+  proxyUrl?: string,
+  providerName?: string,
+  routerEnabled?: boolean,
+  orchestrate?: boolean,
+  runToken?: string
+): NodeJS.ProcessEnv {
   const env = nativeLaunchEnv();
   if (headless) {
     for (const k of SESSION_IDENTITY_VARS) delete env[k];

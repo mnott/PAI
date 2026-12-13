@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nativeAnthropicProvider } from "./config.js";
-import { buildRunEnv, runSizeEnv, selectWorkerShell, selectWorkerShellUncached, resetWorkerShellCache } from "./run-env.js";
+import { applyEnvUnset, buildRunEnv, runSizeEnv, selectWorkerShell, selectWorkerShellUncached, resetWorkerShellCache } from "./run-env.js";
 
 /** A fake shell that prints a chosen `--version` line. */
 function fakeShell(dir: string, name: string, versionLine: string): string {
@@ -111,5 +111,42 @@ describe("runSizeEnv (--output / --compact-window)", () => {
     Object.assign(env, runSizeEnv("large", 200000));
     expect(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("65536");
     expect(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("200000");
+  });
+});
+
+describe("workers.envUnset", () => {
+  const saved = { cfg: process.env.PAI_CONFIG_FILE, a: process.env.PAPERFULL_DMS_DSN, b: process.env.FOO_DSN, c: process.env.DSN_FOO };
+  afterEach(() => {
+    for (const [k, v] of [["PAI_CONFIG_FILE", saved.cfg], ["PAPERFULL_DMS_DSN", saved.a], ["FOO_DSN", saved.b], ["DSN_FOO", saved.c]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  function withConfig(list: string): void {
+    const dir = mkdtempSync(join(tmpdir(), "envunset-"));
+    const f = join(dir, "config.yaml");
+    writeFileSync(f, `workers:\n  envUnset: ${list}\n`);
+    process.env.PAI_CONFIG_FILE = f;
+    process.env.PAPERFULL_DMS_DSN = "postgres://live";
+    process.env.FOO_DSN = "x";
+    process.env.DSN_FOO = "y";
+  }
+  it("removes an exact name on the headless (direct and pooled slot) env", () => {
+    withConfig("[PAPERFULL_DMS_DSN]");
+    const env = buildRunEnv(nativeAnthropicProvider({ default: "claude-sonnet-4-5" }), true);
+    expect(env.PAPERFULL_DMS_DSN).toBeUndefined();
+    expect(env.FOO_DSN).toBe("x");
+  });
+  it("*_DSN glob removes FOO_DSN and keeps DSN_FOO", () => {
+    withConfig('["*_DSN"]');
+    const env = buildRunEnv(nativeAnthropicProvider({ default: "claude-sonnet-4-5" }), true);
+    expect(env.FOO_DSN).toBeUndefined();
+    expect(env.PAPERFULL_DMS_DSN).toBeUndefined();
+    expect(env.DSN_FOO).toBe("y");
+  });
+  it("applyEnvUnset handles exact and glob patterns on a plain env", () => {
+    const env: Record<string, string> = { A_DSN: "1", DSN_A: "2", EXACT: "3" };
+    applyEnvUnset(env, ["*_DSN", "EXACT"]);
+    expect(env).toEqual({ DSN_A: "2" });
   });
 });
