@@ -108,9 +108,10 @@ export function memoryReleaser(model: string, d: MemoryReleaserDeps): (reason: s
     }
     if (!d.idle()) return false;
     if (!claimRestart(d.stateDir ?? paiHomePath("state"), model, now(), d.cooldownMs ?? RESTART_COOLDOWN_MS)) return false;
-    d.log(`memory gate: restarted ${model} to release its idle cache (${gb} GB)`);
     try {
-      return await d.restart();
+      const ok = await d.restart();
+      if (ok) d.log(`memory gate: restarted ${model} to release its idle cache (${gb} GB)`);
+      return ok;
     } catch (e) {
       d.log(`memory gate: restart of ${model} failed: ${e instanceof Error ? e.message : String(e)}`);
       return false;

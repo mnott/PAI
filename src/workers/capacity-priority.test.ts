@@ -1002,6 +1002,22 @@ describe("utilization gate (targetUtilization, slackSlots)", () => {
     expect(await g("real session-move-selectors c6-real-rep1 bench")).toBe("admitted");
     expect(await g("fix the thing")).toBe("waiting");
   });
+  it("PAI_BENCH_GO=1 skips the gate for a label without bench; neither waits", async () => {
+    const { skipsUtilizationGate, isBenchmarkRun } = await import("../daemon/battery-guard.js");
+    expect(skipsUtilizationGate("L1 hier c9-hier builds rep1", { PAI_BENCH_GO: "1" })).toBe(true);
+    expect(skipsUtilizationGate("L1 hier c9-hier builds rep1", {})).toBe(false);
+    expect(isBenchmarkRun("x bench", {})).toBe(true);
+  });
+  it("a refused restart logs only the refusal, a real one logs restarted", async () => {
+    const logs: string[] = [];
+    const refuse = memoryReleaser("m5", { idle: () => true, restart: async () => { logs.push("memory gate: not restarting m5: nope"); return false; }, log: (l) => logs.push(l), now: () => 1, stateDir: mkdtempSync(join(dir, "st-")) });
+    expect(await refuse("memory 86/80 GB")).toBe(false);
+    expect(logs).toEqual(["memory gate: not restarting m5: nope"]);
+    const ok: string[] = [];
+    const rel = memoryReleaser("m6", { idle: () => true, restart: async () => true, log: (l) => ok.push(l), now: () => 1, stateDir: mkdtempSync(join(dir, "st-")) });
+    expect(await rel("memory 86/80 GB")).toBe(true);
+    expect(ok).toEqual(["memory gate: restarted m6 to release its idle cache (86 GB)"]);
+  });
   it("memory above 0.8 x the budget holds the job", async () => {
     expect(await gateFor("n1", [], { util: () => ({ ...calm, usedGb: 0.8 * 128 + 1 }) })).toBe("waiting");
   });

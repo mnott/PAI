@@ -8,7 +8,7 @@ import { utilizationReader } from "../local-memory.js";
 import { IDLE_RESTART_MS, memoryReleaser, restartRuntimeAtPort } from "../memory-release.js";
 import { readRuntimeCommands, liveRestartGuardDeps } from "../model-runtimes.js";
 import { loadWatchConfig } from "../../daemon/load-watch.js";
-import { skipsUtilizationGate } from "../../daemon/battery-guard.js";
+import { isBenchmarkRun, skipsUtilizationGate } from "../../daemon/battery-guard.js";
 import { loadConfig } from "../../daemon/config.js";
 import { freezeHold } from "../freeze.js";
 import { spawnOrigin } from "../pane-waiver.js";
@@ -797,7 +797,7 @@ async function runGatesInner(a: ExecuteArgs, wid: string, status: WorkerStatus, 
       }
     },
     // a hold queues new work; a benchmark-labelled run (the bench harness itself) passes it
-    holdExempt: isBenchmarkLabel(a.label),
+    holdExempt: isBenchmarkRun(a.label),
     holdOf: () => {
       // `pai freeze`: nothing is admitted while the machine is frozen
       // priority (--now, urgency window, `pai worker priority <id> now`) passes the freeze
@@ -834,7 +834,7 @@ async function runGatesInner(a: ExecuteArgs, wid: string, status: WorkerStatus, 
                 log: (line) => { process.stderr.write(`${line}\n`); },
               });
             },
-            benchmark: isBenchmarkLabel(a.label),
+            benchmark: isBenchmarkRun(a.label),
           }),
           ...(skipsUtilizationGate(a.label) ? {} : { utilization: utilizationReader({ maxLoadPerCore: (() => { try { return loadWatchConfig(loadConfig().workers as unknown).maxLoadPerCore; } catch { return 3; } })(), memoryBudgetFraction: capacityOf(config.capacity).memoryBudgetFraction }) }),
         }
@@ -897,7 +897,7 @@ async function runGatesInner(a: ExecuteArgs, wid: string, status: WorkerStatus, 
       await capacityGate({ ...gate, capOf: () => getProfile(key)?.max_parallel, holdOf: undefined, scope: { key: sessionScopeKey(key), label: `session ${key}`, holds: sessionHolds(key, wid, a.logDir, () => getProfile(key), providerLocal) }, cap: max });
     }
   }
-  if (local && isBenchmarkLabel(a.label)) process.stderr.write("memory gate: skipped for a benchmark run\n");
+  if (local && isBenchmarkRun(a.label)) process.stderr.write("memory gate: skipped for a benchmark run\n");
   await capacityGate(gate);
   await staggerGate({
     logDir,
