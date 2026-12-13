@@ -347,7 +347,8 @@ function withLine(doc: Document, path: (string | number)[], yamlPath: string, e:
  * naming `<path>:<line>` for anything wrong — an unknown provider referenced
  * by a class is a load error here, not a spawn-time surprise.
  */
-export function parseWorkersYamlDocument(doc: Document, yamlPath: string): WorkersYamlData {
+/** `userRawOverride`: the user file content when it is not on disk yet (a validate-before-write probe) — the cross-checks must see the NEW text, not the old file. */
+export function parseWorkersYamlDocument(doc: Document, yamlPath: string, userRawOverride?: Record<string, unknown>): WorkersYamlData {
   const root = doc.toJS() ?? {};
   if (typeof root !== "object" || Array.isArray(root)) {
     throw new WorkersConfigError(`${yamlPath}: top level must be a mapping`);
@@ -397,7 +398,7 @@ export function parseWorkersYamlDocument(doc: Document, yamlPath: string): Worke
   // spawn time), workers.yaml catches this at load time — and the merged doc
   // keeps the user file's node ranges, so the error names `<path>:<line>` of
   // the user's file.
-  const userRaw = existsSync(yamlPath) ? userWorkersYamlRaw(yamlPath) : {};
+  const userRaw = userRawOverride ?? (existsSync(yamlPath) ? userWorkersYamlRaw(yamlPath) : {});
   const userClassesRaw = userRaw.classes;
   let classes: Record<string, ClassTarget>;
   try {
@@ -619,19 +620,6 @@ function tiersForFile(before: TierDef[], after: TierDef[], rawTiers: unknown[]):
  */
 function syncWorkersYamlDocument(doc: Document, before: WorkersYamlData, after: WorkersYamlData, rawTiers: unknown[] = []): void {
   // providers: add/update changed, remove gone (never touch the builtin anthropic block).
-  // A provider that exists in `before` but is gone from `after` while STILL in
-  // the file is a reader artifact (a config.yaml partial override that merged
-  // into it, or one dropped when workers.yaml gained the entry) — deleting it
-  // would rewrite the user's provider block as a side effect of an unrelated
-  // write, so leave it alone. Only entries absent from the file are true removals.
-  const fileProviderNames = new Set<string>();
-  const providersNode = doc.get("providers", true);
-  if (isMap(providersNode)) {
-    for (const item of providersNode.items) {
-      const k = item.key as Scalar | undefined;
-      if (isScalar(k)) fileProviderNames.add(String(k.value));
-    }
-  }
   for (const [name, p] of Object.entries(after.providers)) {
     const beforeP = before.providers[name];
     const changed = !beforeP || !shallowEqual(providerToYamlPlain(beforeP), providerToYamlPlain(p));
@@ -649,7 +637,6 @@ function syncWorkersYamlDocument(doc: Document, before: WorkersYamlData, after: 
   }
   for (const name of Object.keys(before.providers)) {
     if (name in after.providers) continue;
-    if (fileProviderNames.has(name)) continue;
     doc.deleteIn(["providers", name]);
   }
 
@@ -819,7 +806,7 @@ export function writeWorkersYamlText(yamlPath: string, text: string): void {
     throw new WorkersConfigError(`refusing to write ${yamlPath}: ${probe.errors[0].message} (previous file left unchanged)`);
   }
   try {
-    parseWorkersYamlDocument(probe, yamlPath);
+    parseWorkersYamlDocument(probe, yamlPath, (probe.toJS() ?? {}) as Record<string, unknown>);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     throw new WorkersConfigError(`refusing to write ${yamlPath}: ${msg} (previous file left unchanged)`);

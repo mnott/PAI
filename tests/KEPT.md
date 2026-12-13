@@ -145,3 +145,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/cli/run-exitcode.test.ts | a | pai models start exited 0 though the command set exitCode 2: entry process.exit(code) dropped it |
 | src/workers/scratch.test.ts | a | parallel workers shared sandbox TMPDIR; per-run CLAUDE_CODE_TMPDIR |
 | src/cli/lib/aibroker-root.test.ts | a | mcpServers.aibroker could point at a different AIBroker checkout than the launchd daemon runs; plist-root derivation and mismatch check |
+| src/workers/providers-write.test.ts | b | 2026-12-13 'pai worker providers remove' printed removed but workers.yaml stayed unchanged (38 providers); proves mutations land in workers.yaml and a no-op write fails loud |
