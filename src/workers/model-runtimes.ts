@@ -16,7 +16,7 @@
  * (`pai worker local`), which this module does not touch.
  */
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -447,4 +447,67 @@ export function runtimeAtPort(commands: Record<string, RuntimeCommands>, port: n
     }
   }
   return undefined;
+}
+
+export interface RestartGuardDeps {
+  /** Full command line of the process listening on `port`; undefined when nothing listens (or it cannot be read). */
+  listenerCommand: (port: number) => string | undefined;
+  exists: (path: string) => boolean;
+  home: string;
+}
+
+export const liveRestartGuardDeps = (): RestartGuardDeps => ({
+  listenerCommand: (port) => {
+    try {
+      const pid = execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8", timeout: 5000 }).split("\n")[0]?.trim();
+      if (!pid) return undefined;
+      return execFileSync("ps", ["-o", "command=", "-p", pid], { encoding: "utf8", timeout: 5000 }).trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  exists: existsSync,
+  home: homedir(),
+});
+
+const IDENTITY_FILE = /\.(ya?ml|json|toml|conf|cfg|py|sh|js|mjs)$/;
+
+/** What a start line needs to work (its cd target and absolute executable exist) and what identifies its process (basenames of its paths, scripts and config files). */
+function startLineFacts(start: string, d: RestartGuardDeps): { missing?: string; identity: string[] } {
+  const expand = (t: string): string => t.replace(/^["']|["']$/g, "").replace(/\$\{?HOME\}?|^~(?=\/|$)/g, d.home);
+  const identity: string[] = [];
+  for (const seg of start.split(/&&|;/).map((s) => s.trim()).filter(Boolean)) {
+    const toks = (seg.split(/\s*[>|]/)[0] ?? "").match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    if (toks[0] === "cd") {
+      const dir = expand(toks[1] ?? "");
+      if (dir && !d.exists(dir)) return { missing: `cd target ${dir} does not exist`, identity };
+      continue;
+    }
+    const words = toks[0] === "exec" ? toks.slice(1) : toks;
+    for (let i = 0; i < words.length; i++) {
+      const t = expand((words[i] ?? "").replace(/^--?[\w-]+=/, ""));
+      if (t.includes("$") || t.startsWith("-")) continue;
+      if (i === 0 && !t.includes("/")) continue; // bare command word (python, node): too generic to identify
+      if (i === 0 && t.startsWith("/") && !d.exists(t)) return { missing: `executable ${t} does not exist`, identity };
+      if (t.includes("/") || IDENTITY_FILE.test(t)) identity.push(t.split("/").pop() ?? t);
+    }
+  }
+  return { identity: identity.filter(Boolean) };
+}
+
+/**
+ * Why a restart of `runtime` (found by port) must not happen, or null when it may: its start line cannot work
+ * (cd target or executable missing: the stop would only lose a server), or the process listening on the port is not that
+ * runtime's (2026-12-13: a port-matched stop killed a bench-started server on :8035 that the configured runtime never launched).
+ */
+export function runtimeRestartRefusal(runtime: string, cmd: RuntimeCommands, port: number, d: RestartGuardDeps = liveRestartGuardDeps()): string | null {
+  if (!cmd.start) return `${runtime} has no start command`;
+  const facts = startLineFacts(cmd.start, d);
+  if (facts.missing) return `${runtime} start command cannot work: ${facts.missing}`;
+  const listener = d.listenerCommand(port);
+  if (listener && facts.identity.length) {
+    const absent = facts.identity.filter((x) => !listener.includes(x));
+    if (absent.length) return `listener on :${port} (${listener.slice(0, 160)}) is not runtime ${runtime} (its start line names ${absent.join(", ")})`;
+  }
+  return null;
 }
