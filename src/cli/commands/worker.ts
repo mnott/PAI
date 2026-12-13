@@ -201,11 +201,14 @@ export function buildRunPlan(ctx: RunContext): RunPlan {
   if (report !== undefined && report !== "json" && report !== "ag2") {
     throw new Error(`--report: expected "json" or "ag2", got "${report}"`);
   }
-  const cwd = str(o.cwd);
-  if (cwd !== undefined) {
+  const cwdArg = str(o.cwd);
+  if (cwdArg !== undefined) {
+    const cwd = cwdArg;
     if (!existsSync(cwd)) throw new Error(`--cwd: directory does not exist: ${cwd}`);
     if (!statSync(cwd).isDirectory()) throw new Error(`--cwd: not a directory: ${cwd}`);
   }
+  // stored verbatim, "." would later resolve against whichever process reads it: keep an absolute realpath
+  const cwd = cwdArg === undefined ? undefined : realpathSync(resolve(cwdArg));
   assertRunCwd(cwd ?? process.cwd(), className, o["no-worktree"] === true);
   if (o["no-pane"] === true) process.stderr.write("[pai worker] --no-pane is ignored: every start needs a visible pane\n");
   let claudeArgs = ctx.rest;

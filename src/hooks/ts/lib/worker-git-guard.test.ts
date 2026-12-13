@@ -3,7 +3,7 @@ import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { decideWorkerGuard, type WorkerGuardContext } from "./worker-guard.js";
-import { ownWorktreeDir } from "./own-worktree.js";
+import { ownWorktreeDir, launchCwdWithoutWorktree, resolveLaunchCwd } from "./own-worktree.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decideWorkerGitGuard, workerGitGuardMessage, PRIVATE_CLONE_MARKER } from "./worker-git-guard.js";
@@ -316,6 +316,21 @@ describe("nested fixture repo inside the worker's worktree", () => {
     writeFileSync(join(nlog, "w1.status"), JSON.stringify({ id: "w1", worktreeDir: W }));
     expect(ownWorktreeDir(fixture, nenv, nlog)).toBe(W);
     expect(ownWorktreeDir(nbase, nenv, nlog)).toBe(null);
+  });
+
+  it("launchCwdWithoutWorktree: absolute stored cwd and legacy relative \".\" both fence the launch dir", () => {
+    const launch = realpathSync(mkdtempSync(join(tmpdir(), "launch-")));
+    const wnt = (id: string, cwd: string, pid?: number) => writeFileSync(join(nlog, id + ".status"), JSON.stringify({ id, cwd, worktreeDir: null, ...(pid ? { pid } : {}) }));
+    wnt("abs1", launch);
+    expect(launchCwdWithoutWorktree({ ...nenv, PAI_WORKER_ID: "abs1" }, nlog)).toBe(launch);
+    // legacy ".": resolved against the worker process's cwd (this test process), not a hook cwd
+    wnt("leg1", ".", process.pid);
+    expect(launchCwdWithoutWorktree({ ...nenv, PAI_WORKER_ID: "leg1" }, nlog)).toBe(realpathSync(process.cwd()));
+    expect(resolveLaunchCwd(".", undefined, launch)).toBe(launch);
+    const ctxL = (l: string | null): WorkerGuardContext => ({ cwd: launch, home: "/home/x", worktreeRoot: launch, launchCwd: l, inWorktree: false, mainCheckout: null, testScript: () => null });
+    const w = (l: string | null) => decideWorkerGuard({ tool_name: "Write", cwd: launch, tool_input: { file_path: join(launch, "x", "a.ts"), content: "x" } }, nenv, () => ctxL(l)).decision;
+    expect(w(resolveLaunchCwd(".", undefined, launch))).toBe("allow");
+    expect(w(resolveLaunchCwd(launch))).toBe("allow");
   });
 
   it("with the root fixed to the worktree: scratch, src, fixture git allowed; outside paths and main-checkout git blocked", () => {
