@@ -341,7 +341,7 @@ export async function tryPoolRun(a: ExecuteArgs): Promise<number | null> {
       reportFormat: a.reportFormat,
       outputFormat: a.parsed.outputFormat === "json" ? "json" : "text",
       maxMinutes: limitMinutes,
-      handoffMinutes: a.route?.local && a.route.policy !== "local-only" && !isBenchmarkLabel(a.label) ? handoffLimit(a.config.localHandoffMinutes, a.limit)?.minutes ?? null : null,
+      handoffMinutes: a.route?.local && a.route.policy !== "local-only" && !isBenchmarkRun(a.label) ? handoffLimit(a.config.localHandoffMinutes, a.limit)?.minutes ?? null : null,
       trailer: promptTrailer(a.reportFormat),
       worktree: a.parsed.headless && !a.printCmd && worktreeWanted(a.worktreeFlag, { cwd, allowedTools: a.parsed.allowedTools }),
       ...(claim ? { runStartedAt: a.runT0 ?? Date.now() } : {}),
@@ -400,6 +400,10 @@ export async function tryPoolRun(a: ExecuteArgs): Promise<number | null> {
     const commits = st.worktreeDir && st.worktreeBase ? commitLines(st.worktreeDir, st.worktreeBase) : [];
     // local-first rule (2026-11-30): mode local or --local never falls an invalid/missing report through to the cloud
     const localFirst = localFirstReportGuard(readMode(), a.opts?.localFlag);
+    if (isBenchmarkRun(a.label) && (st.reportValid === false || st.state === "failed")) {
+      st.last = "bench: no fall-through";
+      saveStatus(a.logDir, st);
+    }
     const why = fallThroughReasonGuarded(a.route, st, report, a.label, ranLocal(a, st), localFirst) ?? (st.loopStopped ? "loop-guard stop" : st.timedOut ? "max-minutes" : null);
     // kept for review (it committed) stays: no cloud re-run, no escalation
     const reviewed = st.handoffMin ? null : committedFallThrough(why, commits);
@@ -969,7 +973,7 @@ export async function gateStart(a: ExecuteArgs): Promise<void> {
     ...(sessionKey ? { sessionKey } : {}),
     ...(spawner ? { spawnerSession: spawner } : {}),
     ...(a.routeWhy ? { routeWhy: a.routeWhy } : {}),
-    ...(a.noEscalate ? { noEscalate: true } : {}),
+    ...(a.noEscalate || isBenchmarkRun(a.label) ? { noEscalate: true } : {}),
     ...(a.className ? { className: a.className } : {}),
     ...(a.topic ? { topic: a.topic } : {}),
     ...(a.cloudApproved ? { cloudApproved: true } : {}),

@@ -35,7 +35,7 @@ import {
 import { certainContextWindow } from "../../utils/model-window.js";
 import { fallThroughReason, fallThroughReasonGuarded, localFirstReportGuard, reportInvalidMessage } from "../policy.js";
 import { readMode } from "../mode.js";
-import { isBenchmarkLabel } from "../../daemon/battery-guard.js";
+import { isBenchmarkLabel, isBenchmarkRun } from "../../daemon/battery-guard.js";
 import { recordWarmup } from "../stagger.js";
 import { autoOrder, isQuotaFailure, nextAutoProvider, setCooldown } from "../routing.js";
 import { paneTitle } from "../pane-title.js";
@@ -161,7 +161,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     outputFormat: parsed.outputFormat,
     ...(a.route ? { route: a.route } : {}),
     ...(a.routeWhy ? { routeWhy: a.routeWhy } : {}),
-    ...(a.noEscalate ? { noEscalate: true } : {}),
+    ...(a.noEscalate || isBenchmarkRun(a.label) ? { noEscalate: true } : {}),
     ...(a.opts.codeGraph ? { codeGraph: a.opts.codeGraph } : {}),
     ...(a.sandboxFlag || env.PAI_WORKER_SANDBOX === "1" ? { sandbox: true } : {}),
     ...(a.sandboxNetwork ? { sandboxNetwork: a.sandboxNetwork } : {}),
@@ -401,7 +401,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
   armWall();
   stopDeadline = () => stopWall?.();
   // a local run past workers.localHandoffMinutes hands its branch to the cloud (handoff.ts)
-  const handoff = headless && a.route?.local && a.route.policy !== "local-only" && !isBenchmarkLabel(label) ? handoffLimit(config.localHandoffMinutes, limit) : null;
+  const handoff = headless && a.route?.local && a.route.policy !== "local-only" && !isBenchmarkRun(label) ? handoffLimit(config.localHandoffMinutes, limit) : null;
   const stopHandoff = handoff ? armDeadline(proc, handoff, () => fireHandoff(logDir, status, ledger, handoff.minutes), undefined, () => blockedMsOf(logDir, wid), Date.now, {}, wid) : null;
   const stopLimit = stopDeadline;
   const wallPoll =
@@ -940,12 +940,17 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     fallbackText: resultEvent?.result,
     worktree,
     timedOut: status.timedOut ? (limit?.minutes ?? status.handoffMin) : undefined,
-    cloudRun: (st) => headless && !isBenchmarkLabel(label) && !ranLocal(a, st),
+    cloudRun: (st) => headless && !isBenchmarkRun(label) && !ranLocal(a, st),
     fallThroughWhy: (st, rep) => (headless ? fallThroughReasonGuarded(a.route, st, rep, label, ranLocal(a, st), localFirst) : null),
     onReviewed: () => {
       reviewed = true;
     },
     beforeHandoff: async (st, rep) => {
+      // a benchmark run ends with its own result: no fall-through, escalation, reroute or cloud takeover
+      if (headless && isBenchmarkRun(label) && (st.reportValid === false || st.state === "failed")) {
+        st.last = "bench: no fall-through";
+        saveStatus(logDir, st);
+      }
       // Fall-through: a local run that failed its own report is repeated once on the cloud
       // (unless it committed: finaliseRun keeps that one for review — and a run
       // kept for review is not escalated either; escalation starts from the

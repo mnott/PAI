@@ -927,6 +927,22 @@ describe("progress-based time budget", () => {
     expect(fallThroughReason(route, ended, null, "task", true)).toBeNull();
   });
 
+  it("a benchmark run (PAI_BENCH_GO=1 or bench label) with an invalid report never falls through; a plain run does", () => {
+    const route = { local: true, policy: "local-first" } as never;
+    const invalid = { state: "done", rc: 0, reportValid: false } as never;
+    const prev = process.env.PAI_BENCH_GO;
+    try {
+      delete process.env.PAI_BENCH_GO;
+      expect(fallThroughReason(route, invalid, null, "task", true)).toBe("invalid report");
+      expect(fallThroughReason(route, invalid, null, "c10 bench", true)).toBeNull();
+      process.env.PAI_BENCH_GO = "1";
+      expect(fallThroughReason(route, invalid, null, "task", true)).toBeNull();
+    } finally {
+      if (prev === undefined) delete process.env.PAI_BENCH_GO;
+      else process.env.PAI_BENCH_GO = prev;
+    }
+  });
+
   it("mailbox line names the ways on; extend and --budget parse durations", () => {
     const n = reviewNote("w1", "task", "no progress", ["abc fix"], "boom");
     expect(n).toContain("pai worker extend w1 30m");

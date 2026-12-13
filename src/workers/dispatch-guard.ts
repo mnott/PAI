@@ -6,6 +6,7 @@
  * injected.
  */
 
+import { isBenchmarkRun } from "../daemon/battery-guard.js";
 import { existsSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { findTier } from "./route-lists.js";
@@ -95,6 +96,8 @@ export function guardLocalDispatch(input: GuardInput): GuardResult {
   if (className === "orchestrate" || className === "plan") return null;
   if (env.PAI_WORKER_ID || opts.parent) return null;
   if (opts.printCmd) return null;
+  // a benchmark run always runs on the provider it was given: never moved to the cloud
+  if (isBenchmarkRun((opts as { label?: string }).label, env)) return null;
   if (!(input.headless ?? false)) return null;
 
   const spec = specText(opts, input.readFile);
