@@ -144,3 +144,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/tasks/operator-owned.test.ts | a | Guards operator-only Todoist to-dos from being dispatched, claimed or probed; release clears claim without completing |
 | src/cli/run-exitcode.test.ts | a | pai models start exited 0 though the command set exitCode 2: entry process.exit(code) dropped it |
 | src/workers/scratch.test.ts | a | parallel workers shared sandbox TMPDIR; per-run CLAUDE_CODE_TMPDIR |
+| src/cli/lib/aibroker-root.test.ts | a | mcpServers.aibroker could point at a different AIBroker checkout than the launchd daemon runs; plist-root derivation and mismatch check |

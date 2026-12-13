@@ -49,6 +49,7 @@ import { resolveClaudeBin } from "../../workers/claude-bin.js";
 import { SESSION_PROVIDER_ENV } from "../../workers/session-provider.js";
 import { stripModelVariant } from "../../utils/model-window.js";
 import { printExitDir } from "./exit-dir.js";
+import { startDevChannelsConfirm } from "./aibroker-root.js";
 import { backgroundHostFor } from "./bg-session.js";
 import { effectiveSessionConfigForDir } from "../impl/project/session-config.js";
 import type { SessionConfig } from "../impl/project/types.js";
@@ -951,6 +952,12 @@ export async function launchInDir(dir: string, name: string, opts: LaunchOpts = 
     }
     console.log();
     return;
+  }
+
+  // The channel flag makes claude ask "Loading development channels"; AIBroker's own
+  // acceptDevChannelsDialog answers it from a detached watcher. Warn-only: never blocks the launch.
+  if (route.engine === "claude" && extras.args.includes(CHANNEL_ARGS[0])) {
+    startDevChannelsConfirm(process.env, { warn: (m) => process.stderr.write(chalk.dim(`  pai: ${m}\n`)) });
   }
 
   // Worker path: interactive `pai worker run`, fresh by design — no resume.

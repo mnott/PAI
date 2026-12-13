@@ -16,6 +16,7 @@ import { existsSync } from "node:fs";
 import { ok, warn, err, dim, bold, renderTable } from "../lib/utils.js";
 import { readClaudeJson, writeClaudeJson, mcpEntryRunsScript } from "../../config/claude-json.js";
 import { join } from "node:path";
+import { daemonMcpScript, compareAibrokerRoots } from "../lib/aibroker-root.js";
 import { packageRoot, resolveFromModule } from "../../module-paths.js";
 import {
   inventory,
@@ -110,6 +111,14 @@ export function mcpInstallCmd(): number {
       console.log(warn(`  Note: MCP binary not found at ${bin}`));
       console.log(dim("  Run `bun run build` to compile it first."));
     }
+  }
+
+  // aibroker: write the dist/mcp/index.js of the checkout the launchd daemon runs.
+  const abScript = daemonMcpScript();
+  if (abScript && !("aibroker" in servers)) {
+    servers["aibroker"] = { command: "node", args: [abScript] };
+    changed = true;
+    console.log(ok(`AIBroker MCP server registered as "aibroker" (${abScript}).`));
   }
 
   if (!changed) {
@@ -295,7 +304,23 @@ export async function mcpDoctorCmd(opts: { fix?: boolean; name?: string; json?: 
     for (const p of blocked) console.log(dim(`  ${p.name}: ${p.note ?? ""}`));
   }
 
+  let rootMismatch = false;
+  if (!opts.name || opts.name === "aibroker") {
+    const servers = (readClaudeJson().mcpServers ?? {}) as Record<string, unknown>;
+    if ("aibroker" in servers) {
+      const chk = compareAibrokerRoots(servers["aibroker"]);
+      if (chk.status === "mismatch") {
+        rootMismatch = true;
+        console.log();
+        console.log(err(`  FAIL aibroker root: ${chk.detail}`));
+      } else if (chk.status === "ok" && !opts.json) {
+        console.log(dim(`  aibroker root: ${chk.detail}`));
+      }
+    }
+  }
+
   const stillFailing = results.filter((r) => r.status === "error");
+  if (rootMismatch && stillFailing.length === 0) return 1;
   if (stillFailing.length > 0) {
     console.log();
     console.log(warn(`  ${stillFailing.length} server(s) still failing.`));
