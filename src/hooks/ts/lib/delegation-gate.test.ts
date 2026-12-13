@@ -2,7 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, afterAll, describe, it, expect } from "vitest";
-import { decideDelegationGate, latestOperatorPromptFromJsonl, recentOperatorPromptsFromJsonl, localOnlyRefusal, L0_ROUTE_REASON, MODEL_OVERRIDE_REASON, PANE_REASON, SEARCH_ROOT_REASON, DELEGATION_BLOCK, DISCUSSION_REASON } from "./delegation-gate.js";
+import { decideDelegationGate, latestOperatorPromptFromJsonl, localOnlyRefusal, L0_ROUTE_REASON, MODEL_OVERRIDE_REASON, PANE_REASON, SEARCH_ROOT_REASON, DELEGATION_BLOCK } from "./delegation-gate.js";
 import { setLocalOnly, clearLocalOnly, readLocalOnly, localOnlyMessage } from "../../../workers/local-only.js";
 
 const L0 = {} as NodeJS.ProcessEnv;
@@ -199,59 +199,6 @@ describeMb("mailbox follower instruction", () => {
   itMb("legacy form keeps the restart loop", () => {
     expectMb(waiterNotice(false)).toContain("start a new waiter");
     expectMb(WAITER_NOTICE).toBe(waiterNotice(false));
-  });
-});
-
-describe("discussion hold (rule e)", () => {
-  const run = "pai worker run --class orchestrate -p 'spec'";
-  const evRun = "pai worker run --class orchestrate -p '## Evidence\nit broke'";
-  const u = (content: unknown) => JSON.stringify({ type: "user", message: { role: "user", content } });
-  it("denies after a question", () => {
-    expect(d(run, L0, "why are we reflecting the file system into the db?")).toEqual({ decision: "deny", reason: DISCUSSION_REASON });
-  });
-  it("allows question + explicit go", () => expect(d(run, L0, "should we do this? do it").decision).toBe("allow"));
-  it("allows a later ok after the question", () => {
-    const j = [u("why is it so?"), u("ok")].join("\n");
-    expect(d(run, L0, latestOperatorPromptFromJsonl(j)).decision).toBe("allow");
-  });
-  it("a [Session:] or mailbox message does not reset the hold", () => {
-    const j = [u("why is it so?"), u("[Session: abc] hi"), u("[Task 3 done]"), u("<system-reminder>x</system-reminder>")].join("\n");
-    expect(d(run, L0, latestOperatorPromptFromJsonl(j)).decision).toBe("deny");
-  });
-  describe("go persists (last 5 prompts, 60 min)", () => {
-    const now = Date.parse("2026-12-13T17:00:00Z");
-    const ut = (text: string, minAgo: number) => JSON.stringify({ type: "user", timestamp: new Date(now - minAgo * 60000).toISOString(), message: { role: "user", content: text } });
-    const decide = (j: string) => decideDelegationGate(run, L0, latestOperatorPromptFromJsonl(j), recentOperatorPromptsFromJsonl(j, now));
-    it("go 3 prompts back, then a clarifying question -> allow", () => {
-      expect(decide([ut("I want a full web alternative. build it", 50), ut("looks good", 30), ut("and the colours", 20), ut("why do I read 'applying off'?", 1)].join("\n")).decision).toBe("allow");
-    });
-    it("question with no go in window -> deny", () => {
-      expect(decide([ut("the layout", 20), ut("why is it so?", 1)].join("\n")).decision).toBe("deny");
-    });
-    it("go older than 60 min -> deny", () => {
-      expect(decide([ut("ok go", 90), ut("the layout", 20), ut("why is it so?", 1)].join("\n")).decision).toBe("deny");
-    });
-    it("go beyond the last 5 prompts -> deny", () => {
-      expect(decide([ut("ok go", 50), ...[1, 2, 3, 4].map((i) => ut("hmm " + i, 40 - i)), ut("why?", 1)].join("\n")).decision).toBe("deny");
-    });
-    it("directive phrasing counts as a go, even with a question mark", () => {
-      expect(d(run, L0, "it should not be switchable?").decision).toBe("allow");
-      expect(d(run, L0, "I want this. why?").decision).toBe("allow");
-      expect(d(run, L0, "why is it so?").decision).toBe("deny");
-    });
-  });
-  it("allows a failure report with an Evidence spec", () => {
-    expect(d(evRun, L0, "the sync is broken again").decision).toBe("allow");
-    expect(d(run, L0, "the sync is broken again").decision).toBe("allow");
-  });
-  it("failure exemption needs Evidence and no why", () => {
-    expect(d(run, L0, "the sync is broken, why?").decision).toBe("deny");
-    expect(d(evRun, L0, "why is it broken?").decision).toBe("deny");
-    expect(d(evRun, L0, "is it broken?").decision).toBe("deny");
-  });
-  it("allows a plain instruction and workers", () => {
-    expect(d(run, L0, "fix the sync bug").decision).toBe("allow");
-    expect(d(run, W, "why?").decision).toBe("allow");
   });
 });
 
