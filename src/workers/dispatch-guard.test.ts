@@ -28,6 +28,9 @@ describe("guardLocalDispatch", () => {
     const o = { cwd: "/wt", logDir: "/l", gitDir: null, className: "implement" };
     expect(sandboxSettings({ enabled: true, allowWrite: [] }, o, {})).toBeDefined();
   });
+  it("a benchmark run (PAI_BENCH_GO=1) is never rerouted to the cloud", () => {
+    expect(run(vague, {}, { PAI_BENCH_GO: "1" })).toBeNull();
+  });
   it("precise implement stays local", () => {
     expect(run(precise)).toBeNull();
   });
