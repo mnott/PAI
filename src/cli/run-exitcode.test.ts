@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { GroupDef } from "./registry.js";
+import type { GroupDef } from "./define.js";
 import { defaultIo, runCli } from "./run.js";
 
 const mk = (run: () => Promise<number | void>): GroupDef[] =>
