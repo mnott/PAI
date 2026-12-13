@@ -49,6 +49,7 @@ import { resolveClaudeBin } from "../../workers/claude-bin.js";
 import { SESSION_PROVIDER_ENV } from "../../workers/session-provider.js";
 import { stripModelVariant } from "../../utils/model-window.js";
 import { printExitDir } from "./exit-dir.js";
+import { CHANNEL_ARGS, INTERACTIVE_ENV, withInteractiveArgs } from "./claude-defaults.js";
 import { startDevChannelsConfirm } from "./aibroker-root.js";
 import { backgroundHostFor } from "./bg-session.js";
 import { effectiveSessionConfigForDir } from "../impl/project/session-config.js";
@@ -687,12 +688,11 @@ export function splitFlags(flags: string): string[] {
  * events. The flag is variadic in claude: it must come after every positional (prompt) and be followed
  * by nothing but another --flag, so it is always appended at the very end of the argument list.
  */
-export const CHANNEL_ARGS = ["--dangerously-load-development-channels", "server:aibroker"];
+export { CHANNEL_ARGS };
 
-/** `args` plus the channel flag, unless headless (-p/--print) or already present. */
+/** `args` plus the interactive defaults (skip-permissions, channel flag last), unless headless or already present. */
 export function withChannelArgs(args: string[]): string[] {
-  if (args.some((a) => a === "-p" || a === "--print" || a.startsWith("--dangerously-load-development-channels"))) return args;
-  return [...args, ...CHANNEL_ARGS];
+  return withInteractiveArgs(args);
 }
 
 /** What a project's session config adds to a claude launch. */
@@ -866,7 +866,7 @@ export async function launchInDir(dir: string, name: string, opts: LaunchOpts = 
   const explicitModel = !!(opts.provider || opts.model);
   const sessionCfg = await effectiveSessionConfigForDir(cwd);
   let extras = sessionLaunchExtras(sessionCfg, baseArgs, !explicitModel);
-  const withEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, ...extras.env });
+  const withEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, ...INTERACTIVE_ENV, ...extras.env });
   if (opts.provider) {
     const wantsResume = !opts.forceFresh && !!opts.resumableUuid;
     const argv = providerLaunchArgv(
