@@ -9,6 +9,8 @@
  *      or --class orchestrate|plan (L1); the worker mode (workers.yaml) picks the models.
  *  (d) outside a worker: no --model / --provider on `pai worker run|resume` unless the operator
  *      named that model or provider in their latest prompt (the guard reads it from the transcript).
+ *  (e) outside a worker: no `pai worker run` while the operator's latest prompt is a question or design
+ *      point without an explicit go (a narrow failure-report + "## Evidence" spec exemption).
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -189,6 +191,15 @@ function registryFamilies(): Set<string> {
   }
 }
 
+/** Turns that are not the operator typing: notifications, session/task/mailbox lines, system-reminder-only or hook text. */
+function isNonOperatorText(t: string): boolean {
+  if (t.startsWith("<task-notification>") || t.includes("[SYSTEM NOTIFICATION") || t.startsWith("[Session:")) return true;
+  if (/^\[Task\b/.test(t) || /^\[?(?:mailbox|Mailbox)\b/.test(t) || t.startsWith("<mailbox")) return true;
+  if (t.startsWith("<system-reminder>") && t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim() === "") return true;
+  if (t.startsWith("<user-prompt-submit-hook>") || t.startsWith("<command-name>") || t.startsWith("<local-command-")) return true;
+  return false;
+}
+
 /** Last genuine operator prompt in a transcript's tail JSONL (plain text user entries only). */
 export function latestOperatorPromptFromJsonl(jsonl: string): string | undefined {
   const lines = jsonl.split("\n");
@@ -199,7 +210,7 @@ export function latestOperatorPromptFromJsonl(jsonl: string): string | undefined
     const content = e.message?.content;
     if (typeof content === "string") {
       const t = content.trim();
-      if (!t || t.startsWith("<task-notification>") || t.includes("[SYSTEM NOTIFICATION") || t.startsWith("[Session:")) continue;
+      if (!t || isNonOperatorText(t)) continue;
       return content;
     }
     if (Array.isArray(content)) {
@@ -207,7 +218,7 @@ export function latestOperatorPromptFromJsonl(jsonl: string): string | undefined
       if (!content.some((b: any) => b && typeof b === "object" && b.type === "text")
         && content.some((b: any) => b && typeof b === "object" && b.type === "tool_result")) continue;
       const t = contentToText(content).trim();
-      if (!t || t.startsWith("<task-notification>") || t.includes("[SYSTEM NOTIFICATION") || t.startsWith("[Session:")) continue;
+      if (!t || isNonOperatorText(t)) continue;
       return contentToText(content);
     }
   }
@@ -268,6 +279,29 @@ const SEARCH_RES = [
   new RegExp(`${CP}mdfind[ \\t][^;&|)]*-onlyin${RT}`, "m"),
 ];
 
+export const DISCUSSION_REASON = "operator is still discussing (last prompt is a question/design point): post a one-paragraph design summary and wait for an explicit go (ok / go / yes / do it) in a later message before starting a worker.";
+
+const DISCUSSION_RE = /\?\s*$|(?<![\p{L}\p{N}_])(?:why|should we|should I|what if|how about|would it|could we|I don't get|makes no sense|I'm wondering|do you think|warum|sollten wir|was wäre wenn)(?![\p{L}\p{N}_])/iu;
+const GO_RE = /(?<![\p{L}\p{N}_])(?:go|ok|okay|yes|do it|just do it|proceed|start|mach|los|ja)(?![\p{L}\p{N}_])/iu;
+const FAILURE_RE = /(?<![\p{L}\p{N}_])(?:broken|fails|error|crash|doesn't work|does not work|not working|geht nicht|kaputt)(?![\p{L}\p{N}_])/iu;
+
+/** True when the operator's latest prompt is a question/design point with no explicit go. */
+export function operatorIsDiscussing(prompt: string | undefined): boolean {
+  if (!prompt) return false;
+  const t = prompt.trim();
+  if (!DISCUSSION_RE.test(t)) return false;
+  return !GO_RE.test(t);
+}
+
+/** Spec text of a run: the command itself plus the file a `$(cat <file>)` prompt reads. */
+function runSpecText(sc: string): string {
+  let out = sc;
+  for (const m of sc.matchAll(/\bcat\s+["']?([^\s"')]+)/g)) {
+    try { out += "\n" + readFileSync(m[1]!, "utf8"); } catch { /* not a readable file */ }
+  }
+  return out;
+}
+
 export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, operatorPrompt?: string): DelegationDecision {
   const sc = dropHeredocBodies(command);
   const sq = blankQuotes(sc);
@@ -293,6 +327,10 @@ export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, op
     // --approved-by <gatekeeper> passes; nothing else (never the class) touches the window here
     const lo = localOnlyRefusal(sc, env);
     if (lo) return { decision: "deny", reason: lo };
+  }
+  if (run && operatorIsDiscussing(operatorPrompt)) {
+    const failureReport = FAILURE_RE.test(operatorPrompt!) && /^\s*## Evidence/m.test(runSpecText(sc));
+    if (!failureReport) return { decision: "deny", reason: DISCUSSION_REASON };
   }
   if (run && !/--class[ \t=]+(?:orchestrate|plan|implement|simple)(?:\s|$)/m.test(sc)) {
     return { decision: "deny", reason: L0_ROUTE_REASON };
