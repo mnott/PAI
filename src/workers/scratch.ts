@@ -6,7 +6,7 @@
  * repo, and tools that assume tmpdir is outside any repo break there.
  */
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -58,16 +58,6 @@ export function applySlotTmpEnv(env: Record<string, string | undefined>, slotNam
   mkdirSync(root, { recursive: true, mode: 0o700 });
   env.CLAUDE_CODE_TMPDIR = root;
   return root;
-}
-
-/** Empty what the slot's sandboxed Bash saw as $TMPDIR so the next task starts clean. */
-export function cleanSlotTmp(root: string): void {
-  const dir = sandboxTmpdir(root);
-  try {
-    for (const e of readdirSync(dir)) rmSync(join(dir, e), { recursive: true, force: true });
-  } catch {
-    /* not created yet */
-  }
 }
 
 export function removeScratch(id: string): void {

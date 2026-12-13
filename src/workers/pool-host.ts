@@ -80,7 +80,7 @@ import {
 } from "./slots.js";
 import { commitsSince, git, isPaiBookkeepingPath, salvageNotes, salvageOnExit, uncommittedPaths, worktreeBranch, worktreeSystemPrompt } from "./worktree.js";
 import { AG2_REASK_TEXT, noteTokenSentence, parseWorkerReport, untrackedPaths } from "./report.js";
-import { applyScratchEnv, applySlotTmpEnv, cleanSlotTmp, sandboxTmpdir, scratchPromptLine } from "./scratch.js";
+import { applyScratchEnv, applySlotTmpEnv, sandboxTmpdir, scratchPromptLine } from "./scratch.js";
 import { createToolFold, proofNote, runProofCheck } from "./run/tool-fold.js";
 import {
   appendPoolMetric,
@@ -1189,7 +1189,6 @@ export function createPoolHost(opts: PoolHostOptions = {}): PoolHost {
     // the task's own scratch dir: the slot spans tasks and carries no scratch
     // env, so the dir is created here and stated in the task's boundary
     const taskScratch = applyScratchEnv({}, wid, workDir);
-    if (session.slotTmp) cleanSlotTmp(session.slotTmp);
     const taskSandboxTmp = session.slotTmp ? sandboxTmpdir(session.slotTmp) : undefined;
     // the client hung up before the answer was written: nobody wants this
     // result, so cancel through the same kill the deadline uses
