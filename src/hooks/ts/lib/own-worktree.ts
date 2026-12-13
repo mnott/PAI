@@ -29,3 +29,18 @@ export function ownWorktreeDir(cwd: string, env: NodeJS.ProcessEnv, logDirOverri
     return null;
   }
 }
+
+/**
+ * The launch cwd of a worker that has no worktree (status.worktreeDir empty): the fence's root then, since the
+ * shell's cwd may sit in a git sub-clone of it. Null for a worktree run (its cwd is the main checkout: never a root).
+ */
+export function launchCwdWithoutWorktree(env: NodeJS.ProcessEnv, logDirOverride?: string): string | null {
+  try {
+    const logDir = logDirOverride || env.PAI_WORKER_LOOP_DIR || workersLogDir(readWorkersSection().workers);
+    const id = currentWorkerId(env, logDir);
+    const st = id ? loadStatus(logDir, id) : null;
+    return st && !st.worktreeDir && st.cwd ? st.cwd : null;
+  } catch {
+    return null;
+  }
+}

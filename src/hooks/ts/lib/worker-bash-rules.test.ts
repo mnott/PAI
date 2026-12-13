@@ -631,6 +631,36 @@ describe("worker guard GNU sed X,+N range", () => {
     const own = decideWorkerGuard({ tool_name: "Write", tool_input: { file_path: join(mine, "a.txt"), content: "x" } } as never, { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir", TMPDIR: mine }, fenceCtx) as { decision: string };
     expect(own.decision).toBe("allow");
   });
+  describe("worktree-less run: launch cwd is a write root even when the shell sits in a git sub-clone", () => {
+    const launch = join(fenceBase, "group");
+    const sub = join(launch, "task-clone");
+    mkdirSync(sub, { recursive: true });
+    const subCtx = (launchCwd: string | null): WorkerGuardContext => ({
+      cwd: sub,
+      home: "/home/u",
+      worktreeRoot: sub,
+      launchCwd,
+      inWorktree: false,
+      mainCheckout: null,
+      testScript: () => null,
+    });
+    const write = (file: string, launchCwd: string | null) =>
+      (decideWorkerGuard({ tool_name: "Write", tool_input: { file_path: file, content: "x" } } as never, { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir" }, () => subCtx(launchCwd)) as { decision: string }).decision;
+    it("allows cwd/_pkg and the sub-clone, denies outside the launch cwd", () => {
+      expect(write(join(launch, "_pkg", "a.md"), launch)).toBe("allow");
+      expect(write(join(sub, "a.md"), launch)).toBe("allow");
+      expect(write(join(fence.other, "a.md"), launch)).toBe("deny");
+    });
+    it("without the launch cwd the sub-clone fence still blocks cwd/_pkg (before)", () => {
+      expect(write(join(launch, "_pkg", "a.md"), null)).toBe("deny");
+    });
+    it.skipIf(process.platform !== "darwin")("/var and /private/var spellings are equivalent", () => {
+      const alias = launch.startsWith("/private/") ? launch.slice("/private".length) : launch.startsWith("/var/") ? `/private${launch}` : null;
+      if (!alias) return;
+      expect(write(join(alias, "_pkg", "a.md"), launch)).toBe("allow");
+      expect(write(join(launch, "_pkg", "a.md"), alias)).toBe("allow");
+    });
+  });
   it.skipIf(process.platform !== "darwin")("allows sed -i.bak inside (GNU form: no separate suffix word)", () => {
     const d = fenceRun(`sed -i.bak 's/a/b/' ${join(fence.wt, "file.txt")}`);
     expect(d.decision).toBe("allow");
