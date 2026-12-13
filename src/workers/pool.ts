@@ -501,13 +501,13 @@ export function poolIneligibleReason(input: PoolEligibilityInput): PoolIneligibl
  * tasks and carries no scratch env, so this is the only place a pooled worker
  * learns its own dir (the execute path states it in the system prompt).
  */
-export function poolTaskBoundary(taskNo: number, cwd: string, scratch?: string): string {
+export function poolTaskBoundary(taskNo: number, cwd: string, scratch?: string, sandboxTmp?: string): string {
   return (
     `<system-reminder>NEW TASK ${taskNo} — this session is a worker pool slot; the ` +
     `preceding turns were other, unrelated tasks by other workers. Ignore them ` +
     `completely: never reference, reuse or continue anything from them. Your working ` +
     `directory is ${cwd}; relative paths in the spec resolve there. Work only on the task ` +
-    `below.${scratch ? ` Scratch dir: ${scratch} — use this absolute path in Write/Edit; the Write tool does not expand $TMPDIR (Bash does).` : ""}</system-reminder>`
+    `below.${scratch ? ` Scratch dir: ${scratch} — use this absolute path in Write/Edit; the Write tool does not expand $TMPDIR (Bash does${sandboxTmp ? `; sandboxed Bash has $TMPDIR=${sandboxTmp}, private to this slot` : ""}).` : ""}</system-reminder>`
   );
 }
 
@@ -544,10 +544,11 @@ export function pooledTaskText(
   prompt: string,
   trailer: string,
   noteToken?: string,
-  scratch?: string
+  scratch?: string,
+  sandboxTmp?: string
 ): string {
   const note = noteToken ? `${noteTokenSentence(noteToken)}\n\n` : "";
-  return `${poolTaskBoundary(taskNo, cwd, scratch)}\n\n${prompt}${note}${trailer}`;
+  return `${poolTaskBoundary(taskNo, cwd, scratch, sandboxTmp)}\n\n${prompt}${note}${trailer}`;
 }
 
 // ---------------------------------------------------------------------------

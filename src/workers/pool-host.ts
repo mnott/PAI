@@ -80,7 +80,7 @@ import {
 } from "./slots.js";
 import { commitsSince, git, isPaiBookkeepingPath, salvageNotes, salvageOnExit, uncommittedPaths, worktreeBranch, worktreeSystemPrompt } from "./worktree.js";
 import { AG2_REASK_TEXT, noteTokenSentence, parseWorkerReport, untrackedPaths } from "./report.js";
-import { applyScratchEnv, scratchPromptLine } from "./scratch.js";
+import { applyScratchEnv, applySlotTmpEnv, sandboxTmpdir, scratchPromptLine } from "./scratch.js";
 import { createToolFold, proofNote, runProofCheck } from "./run/tool-fold.js";
 import {
   appendPoolMetric,
@@ -179,6 +179,8 @@ export class PoolSlotSession {
   noteToken = "";
   /** Stable PAI_POOL_SLOT name of this process. */
   slotName = "";
+  /** CLAUDE_CODE_TMPDIR root of this slot's claude process. */
+  slotTmp = "";
   private proc: SlotProcess;
   private listeners = new Set<(e: StreamEvent) => void>();
   private exited = false;
@@ -576,6 +578,8 @@ export function createPoolHost(opts: PoolHostOptions = {}): PoolHost {
     // ...but it does have a stable name; the job it serves is in slots/<name>.current (worker-id.ts)
     const slotName = slotNameFor(cwd);
     env[POOL_SLOT_ENV] = slotName;
+    // the sandbox roots $TMPDIR at <CLAUDE_CODE_TMPDIR>/claude-<uid>: fixed at spawn, so per slot (one task at a time keeps concurrent workers apart)
+    const slotTmp = applySlotTmpEnv(env, slotName);
     // the note hook delivers only with a token; the slot lives across tasks, so one token per slot process
     const noteToken = newNoteToken();
     env[NOTE_TOKEN_ENV] = noteToken;
@@ -631,6 +635,7 @@ export function createPoolHost(opts: PoolHostOptions = {}): PoolHost {
     record.pid = proc.pid;
     const session = new PoolSlotSession(record, proc);
     session.slotName = slotName;
+    session.slotTmp = slotTmp;
     session.noteToken = noteToken;
     session.shared = shared ?? null;
 
@@ -1184,6 +1189,7 @@ export function createPoolHost(opts: PoolHostOptions = {}): PoolHost {
     // the task's own scratch dir: the slot spans tasks and carries no scratch
     // env, so the dir is created here and stated in the task's boundary
     const taskScratch = applyScratchEnv({}, wid, workDir);
+    const taskSandboxTmp = session.slotTmp ? sandboxTmpdir(session.slotTmp) : undefined;
     // the client hung up before the answer was written: nobody wants this
     // result, so cancel through the same kill the deadline uses
     let clientGoneFired = false;
@@ -1269,8 +1275,8 @@ export function createPoolHost(opts: PoolHostOptions = {}): PoolHost {
     const unitSpec = session.shared && split.shared === session.shared ? split.unit : task.prompt;
     // a spare's task is the whole first turn: no boundary, it has no earlier turns to separate from
     const text = spareEntry
-      ? `${pooledUnitPrompt(unitSpec, wtNote)}${scratchPromptLine(taskScratch)}\n${noteTokenSentence(session.noteToken)}\n\n${task.trailer}`
-      : pooledTaskText(taskNo, workDir, pooledUnitPrompt(unitSpec, wtNote), task.trailer, session.noteToken, taskScratch);
+      ? `${pooledUnitPrompt(unitSpec, wtNote)}${scratchPromptLine(taskScratch, taskSandboxTmp)}\n${noteTokenSentence(session.noteToken)}\n\n${task.trailer}`
+      : pooledTaskText(taskNo, workDir, pooledUnitPrompt(unitSpec, wtNote), task.trailer, session.noteToken, taskScratch, taskSandboxTmp);
     // the slot process and its earlier children outlive the task; whatever the task started does not
     const reapOpts = { rootPid: session.pid, id: wid, ...(prep ? { dir: prep.dir } : {}) };
     const beforeTask = snapshotWorkerPids(reapOpts);

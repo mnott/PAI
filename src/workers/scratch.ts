@@ -47,11 +47,24 @@ export function sandboxTmpdir(dir: string): string {
   return join(dir, `claude-${process.getuid?.() ?? 0}`);
 }
 
+/** Short per-slot root for CLAUDE_CODE_TMPDIR of a pooled slot (sockets live under it: keep it far below sun_path's 104 bytes). */
+export function slotTmpRoot(slotName: string): string {
+  return join("/tmp", `claude-${process.getuid?.() ?? 0}`, "w", slotName.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 40));
+}
+
+/** Create the slot root (0700) and point the slot's claude process at it; returns the root. */
+export function applySlotTmpEnv(env: Record<string, string | undefined>, slotName: string): string {
+  const root = slotTmpRoot(slotName);
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  env.CLAUDE_CODE_TMPDIR = root;
+  return root;
+}
+
 export function removeScratch(id: string): void {
   rmSync(scratchDir(id), { recursive: true, force: true });
 }
 
 /** Prompt line stating the scratch dir literally: Write/Edit do not expand $TMPDIR and would create a folder named "$TMPDIR". */
-export function scratchPromptLine(dir: string): string {
-  return `Scratch dir: ${dir} — use this absolute path in Write/Edit; the Write tool does not expand $TMPDIR (Bash does; sandboxed Bash has $TMPDIR=${sandboxTmpdir(dir)}, also private to this run).`;
+export function scratchPromptLine(dir: string, sandboxTmp: string = sandboxTmpdir(dir)): string {
+  return `Scratch dir: ${dir} — use this absolute path in Write/Edit; the Write tool does not expand $TMPDIR (Bash does; sandboxed Bash has $TMPDIR=${sandboxTmp}, also private to this run).`;
 }
