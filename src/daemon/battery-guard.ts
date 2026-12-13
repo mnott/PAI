@@ -247,6 +247,11 @@ export function isBenchmarkLabel(label: string | undefined | null): boolean {
   return !!label && /strata-bench|night[- ]?queue|\bbench(mark)?\b/i.test(label);
 }
 
+/** A benchmark run: the operator's bench go (PAI_BENCH_GO=1, inherited by child spawns) or a benchmark label. */
+export function isBenchmarkRun(label: string | undefined | null, env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.PAI_BENCH_GO === "1" || isBenchmarkLabel(label);
+}
+
 /** The label of the merge gate's smoke start (offline stub model): it is a probe, never repeated or moved up a tier. */
 export const SMOKE_LABEL = "merge gate smoke start";
 export function isSmokeLabel(label: string | undefined | null): boolean {
@@ -254,8 +259,8 @@ export function isSmokeLabel(label: string | undefined | null): boolean {
 }
 
 /** Smoke and benchmark runs skip the utilization/memory gate: the server under test owns the memory (prefix cache) and a restart would invalidate the measurement. */
-export function skipsUtilizationGate(label: string | undefined | null): boolean {
-  return isSmokeLabel(label) || isBenchmarkLabel(label);
+export function skipsUtilizationGate(label: string | undefined | null, env: NodeJS.ProcessEnv = process.env): boolean {
+  return isSmokeLabel(label) || isBenchmarkRun(label, env);
 }
 
 /** Percent per minute lost over the last `windowReadings` readings; null when too short or not falling. */
