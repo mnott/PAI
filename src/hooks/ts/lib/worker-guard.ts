@@ -24,7 +24,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
-import { livePaiHomeDirs } from "../../../config/pai-home.js";
+import { livePaiHomeDirs, paiHomePath } from "../../../config/pai-home.js";
 import { type GateDecision } from "./render-decision.js";
 import { decideWorkerGitGuard, isPrivateClone } from "./worker-git-guard.js";
 import { isBrowserTool } from "../../../workers/browser-tools.js";
@@ -391,7 +391,9 @@ function defaultScratchDirs(env: Record<string, string | undefined>): string[] {
 
 /** realpath of every allowed write root: the worktree plus each scratch dir, missing ones resolved through their parent. */
 function allowedWriteRoots(c: WorkerGuardContext, env: Record<string, string | undefined>): string[] {
-  const roots = [c.worktreeRoot, ...(c.scratchDirs ?? defaultScratchDirs(env))].filter((r): r is string => !!r);
+  // no git tree (a worktree-less run): fail closed to the cwd and the PAI state dirs, never "anything goes"
+  const own = c.worktreeRoot ? [c.worktreeRoot] : [c.cwd, paiHomePath("logs"), paiHomePath("locks"), paiHomePath("state")];
+  const roots = [...own, ...(c.scratchDirs ?? defaultScratchDirs(env))].filter((r): r is string => !!r);
   return [...new Set(roots.map((r) => realish(r)))];
 }
 
@@ -401,10 +403,9 @@ const isInsideAny = (p: string, roots: string[]): boolean =>
 
 /** Deny message when an Edit/Write/MultiEdit/NotebookEdit target resolves outside the worker's worktree and scratch dirs. */
 function outsideWorktreeReason(p: string, c: WorkerGuardContext, env: Record<string, string | undefined>): string | null {
-  if (!c.worktreeRoot) return null; // no git tree: nothing to fence against
   const real = realish(p);
   if (isInsideAny(real, allowedWriteRoots(c, env))) return null;
-  return `worker: file writes outside your worktree are blocked (${p}); work in ${c.worktreeRoot}, or report what another repo needs so L0 can hand it over`;
+  return `worker: file writes outside your worktree are blocked (${p}); work in ${c.worktreeRoot ?? c.cwd}, or report what another repo needs so L0 can hand it over`;
 }
 
 /** A Bash redirect target every command legitimately writes to regardless of the fence: /dev/null (and its symlink), /dev/stdout, /dev/fd/N. */
