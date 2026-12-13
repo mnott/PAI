@@ -45,7 +45,7 @@ import { PaiClient } from "../daemon/ipc-client.js";
 import { routerPort } from "../router/router.js";
 import { routerRunningPid } from "../router/supervisor.js";
 import { paiHomeDir } from "../config/pai-home.js";
-import { readRuntimeCommands, readyIsUrl, liveRuntimeOpDeps, isRuntimeStopped } from "./model-runtimes.js";
+import { readRuntimeCommands, readyOnce, liveRuntimeOpDeps, isRuntimeStopped } from "./model-runtimes.js";
 import { readLocalConfig, healthUrl, type LocalTier } from "./local-tiers.js";
 import { workersYamlPath } from "./workers-config.js";
 import { runtimeAutostartConfig, liveRuntimeAlive, liveRuntimePortAccepts } from "../daemon/runtime-autostart.js";
@@ -243,7 +243,7 @@ async function liveRuntimeUp(name: string): Promise<boolean> {
     return liveRuntimeAlive(name);
   }
   // a models.runtimes entry has its own ready URL/command: no {port} template to expand there
-  return readyIsUrl(cmd.ready) ? liveRuntimeOpDeps.getUrl(cmd.ready) : (await liveRuntimeOpDeps.runCmd(cmd.ready)) === 0;
+  return readyOnce(cmd.ready, liveRuntimeOpDeps);
 }
 
 export interface UpBeforeProbes {

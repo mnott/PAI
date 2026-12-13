@@ -1557,3 +1557,40 @@ describe("liveLoadWatchDeps cached status listing", () => {
     }
   });
 });
+
+describe("runtime readiness is a real chat, not /v1/models", () => {
+  const url = "http://127.0.0.1:1/v1/models";
+  const mk = (chat: boolean): RuntimeOpDeps => {
+    let t = 0;
+    return {
+      runShell: async () => ({ code: 0 }),
+      spawnDetached: () => ({ exit: new Promise(() => {}) }),
+      getUrl: async () => true, // /v1/models always answers
+      chatProbe: async () => chat,
+      runCmd: async () => 0,
+      now: () => t,
+      sleep: async (ms) => void (t += ms),
+    };
+  };
+  it("models ok but chat 503: not ready", async () => {
+    const home = mkdtempSync(join(tmpdir(), "rtchat-"));
+    const r = await runRuntimeOp("m", "start", { m: { start: "serve", ready: url } }, mk(false), home, { readyTimeoutMs: 5000 });
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("not ready");
+    rmSync(home, { recursive: true, force: true });
+  });
+  it("chat ok: ready, with the time to ready", async () => {
+    const home = mkdtempSync(join(tmpdir(), "rtchat-"));
+    const r = await runRuntimeOp("m", "start", { m: { start: "serve", ready: url } }, mk(true), home);
+    expect(r.ok).toBe(true);
+    expect(r.message).toMatch(/ready in \d/);
+    rmSync(home, { recursive: true, force: true });
+  });
+  it("no start command configured: fails with the config key", async () => {
+    const home = mkdtempSync(join(tmpdir(), "rtchat-"));
+    const r = await runRuntimeOp("inkling-omlx", "start", { "inkling-omlx": { ready: url } }, mk(true), home);
+    expect(r.ok).toBe(false);
+    expect(r.message).toBe("no start command configured for inkling-omlx (models.runtimes.inkling-omlx.start)");
+    rmSync(home, { recursive: true, force: true });
+  });
+});
