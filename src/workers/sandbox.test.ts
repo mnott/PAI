@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -28,6 +28,27 @@ describe("worker sandbox", () => {
     for (const p of ["/wt/x", "/logs/w", "/var/tmpx", "/tmp", "/repo/.git", "/home/u/.npm", "/home/u/.cache", "/home/u/.pub-cache", "/home/u/.gradle2", "/opt/y"]) expect(list).toContain(p);
     expect(list).not.toContain(home);
     expect(list).not.toContain(join(home, ".claude.json"));
+  });
+
+  it("node_modules cache dirs: symlinked -> realpath dirs, plain -> under it, none -> nothing", () => {
+    const dirsWanted = [".vite-temp", ".vite", ".vitest", ".cache"];
+    const base = realpathSync(tmp());
+    const real = join(base, "real-nm");
+    mkdirSync(real);
+    const linked = join(base, "wt-link");
+    mkdirSync(linked);
+    symlinkSync(real, join(linked, "node_modules"));
+    const l = sandboxAllowWrite({ cwd: linked, logDir: "/l", home: "/home/u", tmp: "/x", gitDir: null });
+    for (const d of dirsWanted) expect(l).toContain(join(real, d));
+    expect(l).not.toContain(real);
+    expect(l).not.toContain(join(linked, "node_modules", ".vite-temp"));
+    const plain = join(base, "wt-plain");
+    mkdirSync(join(plain, "node_modules"), { recursive: true });
+    const p = sandboxAllowWrite({ cwd: plain, logDir: "/l", home: "/home/u", tmp: "/x", gitDir: null });
+    for (const d of dirsWanted) expect(p).toContain(join(realpathSync(plain), "node_modules", d));
+    const none = join(base, "wt-none");
+    mkdirSync(none);
+    expect(sandboxAllowWrite({ cwd: none, logDir: "/l", home: "/home/u", tmp: "/x", gitDir: null }).some((e) => e.includes("node_modules"))).toBe(false);
   });
 
   it("settings block is off when disabled or opted out", () => {
