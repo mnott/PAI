@@ -681,6 +681,19 @@ export function splitFlags(flags: string): string[] {
   return out;
 }
 
+/**
+ * Channel flag for interactive claude sessions so the AIBroker MCP server can push mail as channel
+ * events. The flag is variadic in claude: it must come after every positional (prompt) and be followed
+ * by nothing but another --flag, so it is always appended at the very end of the argument list.
+ */
+export const CHANNEL_ARGS = ["--dangerously-load-development-channels", "server:aibroker"];
+
+/** `args` plus the channel flag, unless headless (-p/--print) or already present. */
+export function withChannelArgs(args: string[]): string[] {
+  if (args.some((a) => a === "-p" || a === "--print" || a.startsWith("--dangerously-load-development-channels"))) return args;
+  return [...args, ...CHANNEL_ARGS];
+}
+
 /** What a project's session config adds to a claude launch. */
 export interface SessionLaunchExtras {
   args: string[];
@@ -858,7 +871,7 @@ export async function launchInDir(dir: string, name: string, opts: LaunchOpts = 
     const argv = providerLaunchArgv(
       opts.provider,
       opts.model,
-      [...(wantsResume ? ["--resume", opts.resumableUuid!] : []), "--name", name, ...promptArgs, ...extras.args],
+      withChannelArgs([...(wantsResume ? ["--resume", opts.resumableUuid!] : []), "--name", name, ...promptArgs, ...extras.args]),
       opts.dryRun
     );
     const result = spawnSync("pai", argv, { cwd, stdio: "inherit", env: withEnv(nativeLaunchEnv()) });
@@ -877,6 +890,7 @@ export async function launchInDir(dir: string, name: string, opts: LaunchOpts = 
   if (wantResume && !explicitModel && providerResumePlan(opts.resumableUuid!, cwd, workers)) {
     extras = sessionLaunchExtras(sessionCfg, baseArgs, false);
   }
+  if (route.engine === "claude") extras = { ...extras, args: withChannelArgs(extras.args) };
 
   // A session hosted by Claude Code's background daemon cannot be resumed
   // ("is running in the background"): attach to it in this terminal instead.

@@ -70,6 +70,57 @@ function terminalId(env: NodeJS.ProcessEnv): string | undefined {
   return raw.includes(":") ? raw.split(":").pop() : raw;
 }
 
+/** True when the parent claude process was started with the development-channels flag. */
+export function parentHasChannelFlag(): boolean {
+  try {
+    const out = execFileSync("ps", ["-o", "args=", "-p", String(process.ppid)], { encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"] });
+    return out.includes("--dangerously-load-development-channels");
+  } catch {
+    return false;
+  }
+}
+
+export interface ChannelDeps {
+  /** Ask the daemon whether a channel subscriber is live for this session. */
+  live: () => Promise<boolean>;
+  sleep: (ms: number) => Promise<void>;
+  parentHasFlag: () => boolean;
+}
+
+export const CHANNEL_NOTICE = "Mail for this session arrives as channel events; no mailbox waiter is needed.";
+
+/**
+ * Whether this session receives mail as channel events. The MCP server subscribes a moment after
+ * start, so retry (400 ms steps, up to 2.5 s) before concluding it is not live. The launcher flag
+ * on the parent process counts as enabled immediately.
+ */
+export async function channelEnabled(deps: ChannelDeps): Promise<boolean> {
+  if (deps.parentHasFlag()) return true;
+  for (let waited = 0; ; waited += 400) {
+    if (await deps.live()) return true;
+    if (waited + 400 > 2500) return false;
+    await deps.sleep(400);
+  }
+}
+
+/** Default deps: daemon verb channel_live; unknown verb or error means not live. */
+export function defaultChannelDeps(claudeSessionId: string | undefined, env: NodeJS.ProcessEnv = process.env): ChannelDeps {
+  return {
+    live: async () => {
+      const res = await call("channel_live", { sessionId: terminalId(env), claudeSessionId });
+      return res?.ok === true && res.result?.live === true;
+    },
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    parentHasFlag: parentHasChannelFlag,
+  };
+}
+
+/** The SessionStart reminder: channel line when live, else the Monitor/waiter instruction. */
+export async function mailboxReminder(follow: boolean, deps: ChannelDeps): Promise<string> {
+  const text = (await channelEnabled(deps)) ? CHANNEL_NOTICE : waiterNotice(follow);
+  return `<system-reminder>\n${text}\n</system-reminder>`;
+}
+
 /** The delivery text for waiting messages, or null when there are none. */
 export function formatDelivery(messages: MailboxMessage[], now = Date.now()): string | null {
   if (messages.length === 0) return null;

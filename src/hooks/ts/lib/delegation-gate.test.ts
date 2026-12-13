@@ -232,3 +232,28 @@ describe("discussion hold (rule e)", () => {
     expect(d(run, W, "why?").decision).toBe("allow");
   });
 });
+
+import { channelEnabled, mailboxReminder, CHANNEL_NOTICE } from "./session-mailbox.js";
+
+describeMb("mailbox reminder vs channel", () => {
+  const mk = (liveAfter: number, flag = false) => {
+    let calls = 0; const slept: number[] = [];
+    return { slept, deps: { live: async () => ++calls > liveAfter, sleep: async (ms: number) => { slept.push(ms); }, parentHasFlag: () => flag } };
+  };
+  itMb("emits the Monitor reminder when no channel ever goes live", async () => {
+    const m = mk(99);
+    const t = await mailboxReminder(true, m.deps);
+    expectMb(t).toContain("mailbox wait --follow");
+    expectMb(m.slept.length).toBe(6);
+  });
+  itMb("suppresses it when the channel goes live within the retry window", async () => {
+    const t = await mailboxReminder(true, mk(2).deps);
+    expectMb(t).toContain(CHANNEL_NOTICE);
+    expectMb(t).not.toContain("Monitor");
+  });
+  itMb("parent flag counts as enabled with no daemon call", async () => {
+    const m = mk(99, true);
+    expectMb(await channelEnabled(m.deps)).toBe(true);
+    expectMb(m.slept.length).toBe(0);
+  });
+});
