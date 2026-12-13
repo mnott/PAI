@@ -663,6 +663,31 @@ describe("worker guard GNU sed X,+N range", () => {
     it("without the launch cwd the sub-clone fence still blocks cwd/_pkg (before)", () => {
       expect(write(join(launch, "_pkg", "a.md"), null)).toBe("deny");
     });
+    it("symlinked leaf in the launch dir (Edit, sed -i, cp src dst, tracked cd ~) is judged where it sits", () => {
+      const real = join(fenceBase, "shared-eval");
+      mkdirSync(real, { recursive: true });
+      writeFileSync(join(real, "lib.sh"), "a\n");
+      const eval_ = join(fenceBase, "evaldir");
+      mkdirSync(eval_, { recursive: true });
+      try { symlinkSync(join(real, "lib.sh"), join(eval_, "lib.sh")); } catch { /* exists */ }
+      const ctx = (): WorkerGuardContext => ({ cwd: eval_, home: "/home/u", worktreeRoot: null, launchCwd: eval_, inWorktree: false, mainCheckout: null, testScript: () => null });
+      const env = { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir", TMPDIR: join(fenceBase, "T2") };
+      const edit = decideWorkerGuard({ tool_name: "Edit", tool_input: { file_path: join(eval_, "lib.sh"), old_string: "a", new_string: "b" } } as never, env, ctx) as { decision: string };
+      expect(edit.decision).toBe("allow");
+      const bash = (command: string) => decideWorkerGuard({ tool_name: "Bash", tool_input: { command } } as never, env, ctx) as { decision: string };
+      expect(bash(`sed -i '' 's/a/b/' lib.sh`).decision).toBe("allow");
+      expect(bash(`cp lib.sh $TMPDIR/w/lib.sh`).decision).toBe("allow");
+      // the symlink's directory is not a root: a file in the target dir itself stays fenced
+      const direct = decideWorkerGuard({ tool_name: "Edit", tool_input: { file_path: join(real, "lib.sh"), old_string: "a", new_string: "b" } } as never, env, ctx) as { decision: string };
+      expect(direct.decision).toBe("deny");
+    });
+    it("a tracked `cd ~/x` is expanded against home", () => {
+      const home = fenceBase;
+      const ctx = (): WorkerGuardContext => ({ cwd: "/", home, worktreeRoot: null, launchCwd: join(home, "group"), inWorktree: false, mainCheckout: null, testScript: () => null });
+      const env = { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir" };
+      const d = decideWorkerGuard({ tool_name: "Bash", tool_input: { command: "cd ~/group; sed -i '' 's/a/b/' f.txt" } } as never, env, ctx) as { decision: string };
+      expect(d.decision).toBe("allow");
+    });
     it.skipIf(process.platform !== "darwin")("/var and /private/var spellings are equivalent", () => {
       const alias = launch.startsWith("/private/") ? launch.slice("/private".length) : launch.startsWith("/var/") ? `/private${launch}` : null;
       if (!alias) return;
