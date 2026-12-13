@@ -109,7 +109,7 @@ function fileNotInlineBlock(): string[] {
 function guardRulesBlock(scratch: string): string[] {
   return [
     scratch
-      ? `Scratch dir: ${scratch} (= $TMPDIR in Bash — so a Bash path is "$TMPDIR/<name>", never "$TMPDIR/pai-scratch/<id>/…").`
+      ? `Scratch dir: ${scratch} (unsandboxed Bash: $TMPDIR; sandboxed Bash: $TMPDIR is <scratch>/claude-<uid>, also private to this run — use the absolute path to share files between Bash and Write).`
       : "Scratch files go to \"$TMPDIR/<name>\" (private to this worker, Bash expands it): a literal /tmp/<name>",
     ...(scratch
       ? ["Use this absolute path in Write/Read/Edit — the Write tool does not expand $TMPDIR."]
