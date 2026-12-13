@@ -26,7 +26,7 @@ import { renderDecision } from "../lib/render-decision.js";
 import { isSharedCheckout } from "../lib/shared-checkout.js";
 import { readWorkersSection } from "../../../workers/config.js";
 import { expandHome } from "../../../daemon/config.js";
-import { ownWorktreeDir } from "../lib/own-worktree.js";
+import { launchCwdWithoutWorktree, ownWorktreeDir } from "../lib/own-worktree.js";
 import { workersLogDir } from "../../../workers/paths.js";
 import { recordLoopTelemetry } from "../lib/loop-guard-telemetry.js";
 import { failLedgerOn } from "../lib/fail-ledger.js";
@@ -63,6 +63,7 @@ function buildContext(cwd: string, env: NodeJS.ProcessEnv = process.env): Worker
     cwd,
     home: homedir(),
     worktreeRoot,
+    launchCwd: own ? null : launchCwdWithoutWorktree(env),
     inWorktree,
     mainCheckout: inWorktree && common ? dirname(common) : null,
     sharedCheckout: () => {

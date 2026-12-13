@@ -56,6 +56,8 @@ export interface WorkerGuardContext {
   home: string;
   /** Top level of the git tree containing cwd, null outside git. */
   worktreeRoot: string | null;
+  /** The launch cwd of a worktree-less worker (from its status): always a write root, whatever git tree the shell's cwd is in. */
+  launchCwd?: string | null;
   /** True when cwd is a linked worktree (git-dir differs from common dir). */
   inWorktree: boolean;
   /** The main checkout the worktree hangs off; null when not in a worktree. */
@@ -393,7 +395,7 @@ function defaultScratchDirs(env: Record<string, string | undefined>): string[] {
 function allowedWriteRoots(c: WorkerGuardContext, env: Record<string, string | undefined>): string[] {
   // no git tree (a worktree-less run): fail closed to the cwd and the PAI state dirs, never "anything goes"
   const own = c.worktreeRoot ? [c.worktreeRoot] : [c.cwd, paiHomePath("logs"), paiHomePath("locks"), paiHomePath("state")];
-  const roots = [...own, ...(c.scratchDirs ?? defaultScratchDirs(env))].filter((r): r is string => !!r);
+  const roots = [...own, ...(c.launchCwd ? [c.launchCwd] : []), ...(c.scratchDirs ?? defaultScratchDirs(env))].filter((r): r is string => !!r);
   return [...new Set(roots.map((r) => realish(r)))];
 }
 
