@@ -690,7 +690,7 @@ export interface WorkersConfig {
   /** Milliseconds the end-of-run rule scan may take before it is skipped (workers.scanBudgetMs); default 5000. */
   scanBudgetMs?: number;
   /** OS write sandbox for a worker's Bash (workers.sandbox, sandbox.ts): on by default; allowWrite extends the built-in write allowlist. */
-  sandbox: { enabled: boolean; allowWrite: string[]; network: "open" | "restricted"; excludedCommands: string[] };
+  sandbox: { enabled: boolean; allowWrite: string[]; allowUnixSockets?: string[]; network: "open" | "restricted"; excludedCommands: string[] };
   /** Start gate for same-provider runs (workers.stagger); see stagger.ts. */
   stagger: StaggerConfig;
   /** Per-provider concurrency cap (workers.capacity); see capacity.ts. */
@@ -832,6 +832,7 @@ export function defaultWorkersConfig(): WorkersConfig {
     sandbox: {
       enabled: bool(obj(w.sandbox).enabled, true),
       allowWrite: Array.isArray(obj(w.sandbox).allowWrite) ? (obj(w.sandbox).allowWrite as unknown[]).filter((x): x is string => typeof x === "string") : [],
+      allowUnixSockets: Array.isArray(obj(w.sandbox).allowUnixSockets) ? (obj(w.sandbox).allowUnixSockets as unknown[]).filter((x): x is string => typeof x === "string") : [],
       network: obj(w.sandbox).network === "restricted" ? "restricted" : "open",
       excludedCommands: Array.isArray(obj(w.sandbox).excludedCommands) ? (obj(w.sandbox).excludedCommands as unknown[]).filter((x): x is string => typeof x === "string") : [],
     },
@@ -1662,7 +1663,7 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     }
     scanBudgetMs = w.scanBudgetMs;
   }
-  const sandbox = { enabled: d.sandbox?.enabled ?? true, allowWrite: [...(d.sandbox?.allowWrite ?? [])], network: (d.sandbox?.network ?? "open") as "open" | "restricted", excludedCommands: [...(d.sandbox?.excludedCommands ?? [])] };
+  const sandbox = { enabled: d.sandbox?.enabled ?? true, allowWrite: [...(d.sandbox?.allowWrite ?? [])], allowUnixSockets: [...(d.sandbox?.allowUnixSockets ?? [])], network: (d.sandbox?.network ?? "open") as "open" | "restricted", excludedCommands: [...(d.sandbox?.excludedCommands ?? [])] };
   if (w.sandbox !== undefined) {
     if (typeof w.sandbox !== "object" || w.sandbox === null || Array.isArray(w.sandbox)) bad(".sandbox", "must be an object {enabled, allowWrite, network, excludedCommands}");
     const sb = w.sandbox as Record<string, unknown>;
@@ -1673,6 +1674,10 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     if (sb.allowWrite !== undefined) {
       if (!Array.isArray(sb.allowWrite) || sb.allowWrite.some((x) => typeof x !== "string" || !x)) bad(".sandbox.allowWrite", "must be a list of paths");
       sandbox.allowWrite = [...(sb.allowWrite as string[])];
+    }
+    if (sb.allowUnixSockets !== undefined) {
+      if (!Array.isArray(sb.allowUnixSockets) || sb.allowUnixSockets.some((x) => typeof x !== "string" || !x)) bad(".sandbox.allowUnixSockets", "must be a list of socket paths");
+      sandbox.allowUnixSockets = [...(sb.allowUnixSockets as string[])];
     }
     if (sb.network !== undefined) {
       if (sb.network !== "open" && sb.network !== "restricted") bad(".sandbox.network", "must be open or restricted");

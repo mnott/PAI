@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -57,6 +57,18 @@ describe("worker sandbox", () => {
     expect(net.allowLocalBinding).toBe(true);
     // the daemon/AIBroker sockets are read through runtime-paths (env-overridable; the test guard redirects them)
     for (const p of [paiHomePath("state", "pane-exec"), "/logs/w", "/tmp", "/private/tmp", paiSocketPath(), aibrokerSocketPath()]) expect(net.allowUnixSockets).toContain(p);
+  });
+
+  it("workers.sandbox.allowUnixSockets extends the socket list; a symlink adds its target; default unchanged", () => {
+    const o = { cwd: "/wt", logDir: "/logs/w", gitDir: null };
+    const base = (sandboxSettings({ enabled: true, allowWrite: [] }, o, {}) as any).network.allowUnixSockets as string[];
+    expect((sandboxSettings({ enabled: true, allowWrite: [], allowUnixSockets: [] }, o, {}) as any).network.allowUnixSockets).toEqual(base);
+    const home = tmp();
+    const target = join(home, "real.sock");
+    writeFileSync(target, "");
+    symlinkSync(target, join(home, "link.sock"));
+    const socks = (sandboxSettings({ enabled: true, allowWrite: [], allowUnixSockets: ["~/link.sock", "/nonexistent/x.sock"] }, { ...o, home }, {}) as any).network.allowUnixSockets as string[];
+    expect(socks).toEqual([...base, join(home, "link.sock"), realpathSync(target), "/nonexistent/x.sock"]);
   });
 
   it("default config is open: no host list, no strictAllowlist; restricted has the same write allowlist", () => {
