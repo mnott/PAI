@@ -200,6 +200,22 @@ function isNonOperatorText(t: string): boolean {
   return false;
 }
 
+/** Text of a genuine operator user entry's content, or undefined (tool_result, notification, empty). */
+function operatorTextOf(content: any): string | undefined {
+  if (typeof content === "string") {
+    const t = content.trim();
+    return !t || isNonOperatorText(t) ? undefined : content;
+  }
+  if (Array.isArray(content)) {
+    // A tool_result is delivered as a user entry: it counts only when the entry has no text block of its own.
+    if (!content.some((b: any) => b && typeof b === "object" && b.type === "text")
+      && content.some((b: any) => b && typeof b === "object" && b.type === "tool_result")) return undefined;
+    const t = contentToText(content).trim();
+    return !t || isNonOperatorText(t) ? undefined : contentToText(content);
+  }
+  return undefined;
+}
+
 /** Last genuine operator prompt in a transcript's tail JSONL (plain text user entries only). */
 export function latestOperatorPromptFromJsonl(jsonl: string): string | undefined {
   const lines = jsonl.split("\n");
@@ -207,26 +223,14 @@ export function latestOperatorPromptFromJsonl(jsonl: string): string | undefined
     let e: any;
     try { e = JSON.parse(lines[i]); } catch { continue; }
     if (!e || e.type !== "user" || e.isMeta) continue;
-    const content = e.message?.content;
-    if (typeof content === "string") {
-      const t = content.trim();
-      if (!t || isNonOperatorText(t)) continue;
-      return content;
-    }
-    if (Array.isArray(content)) {
-      // A tool_result is delivered as a user entry: it counts only when the entry has no text block of its own.
-      if (!content.some((b: any) => b && typeof b === "object" && b.type === "text")
-        && content.some((b: any) => b && typeof b === "object" && b.type === "tool_result")) continue;
-      const t = contentToText(content).trim();
-      if (!t || isNonOperatorText(t)) continue;
-      return contentToText(content);
-    }
+    const t = operatorTextOf(e.message?.content);
+    if (t !== undefined) return t;
   }
   return undefined;
 }
 
-/** The operator's latest prompt from a hook transcript file: reads only the tail, any read error -> undefined (fail closed for the model-override rule). */
-export function latestOperatorPrompt(transcriptPath: string | undefined): string | undefined {
+/** Tail window of a transcript file, undefined on any read error. */
+function readTail(transcriptPath: string | undefined): string | undefined {
   if (!transcriptPath) return undefined;
   try {
     const size = statSync(transcriptPath).size;
@@ -243,11 +247,17 @@ export function latestOperatorPrompt(transcriptPath: string | undefined): string
       let text = buf.subarray(0, got).toString("utf8");
       // The first line of a mid-file window is probably cut — drop it.
       if (start > 0) { const nl = text.indexOf("\n"); text = nl < 0 ? "" : text.slice(nl + 1); }
-      return latestOperatorPromptFromJsonl(text);
+      return text;
     } finally { closeSync(fd); }
   } catch {
     return undefined;
   }
+}
+
+/** The operator's latest prompt from a hook transcript file: reads only the tail, any read error -> undefined (fail closed for the model-override rule). */
+export function latestOperatorPrompt(transcriptPath: string | undefined): string | undefined {
+  const tail = readTail(transcriptPath);
+  return tail === undefined ? undefined : latestOperatorPromptFromJsonl(tail);
 }
 
 const TAIL_BYTES = 2 * 1024 * 1024;
@@ -282,15 +292,42 @@ const SEARCH_RES = [
 export const DISCUSSION_REASON = "operator is still discussing (last prompt is a question/design point): post a one-paragraph design summary and wait for an explicit go (ok / go / yes / do it) in a later message before starting a worker.";
 
 const DISCUSSION_RE = /\?\s*$|(?<![\p{L}\p{N}_])(?:why|should we|should I|what if|how about|would it|could we|I don't get|makes no sense|I'm wondering|do you think|warum|sollten wir|was wäre wenn)(?![\p{L}\p{N}_])/iu;
-const GO_RE = /(?<![\p{L}\p{N}_])(?:go|ok|okay|yes|do it|just do it|proceed|start|mach|los|ja)(?![\p{L}\p{N}_])/iu;
+const GO_RE = /(?<![\p{L}\p{N}_])(?:go|ok|okay|yes|do it|just do it|proceed|start|mach|los|ja|build it|I want|I'd like|I would like|should be|should not be|shouldn't be|must|of course|sure|fine|agreed|einverstanden|bitte)(?![\p{L}\p{N}_])/iu;
 const FAILURE_RE = /(?<![\p{L}\p{N}_])(?:broken|fails|error|crash|doesn't work|does not work|not working|geht nicht|kaputt)(?![\p{L}\p{N}_])/iu;
 
 /** True when the operator's latest prompt is a question/design point with no explicit go. */
-export function operatorIsDiscussing(prompt: string | undefined): boolean {
+export function operatorIsDiscussing(prompt: string | undefined, recent: string[] = []): boolean {
   if (!prompt) return false;
   const t = prompt.trim();
   if (!DISCUSSION_RE.test(t)) return false;
-  return !GO_RE.test(t);
+  // a go persists: none of the recent real prompts (this one included) may contain one
+  return ![t, ...recent].some((p) => GO_RE.test(p));
+}
+
+const GO_WINDOW_PROMPTS = 5;
+const GO_WINDOW_MS = 60 * 60 * 1000;
+
+/** The operator's last real prompts (newest first, at most 5) from the last 60 minutes of a transcript tail; entries without a timestamp count as recent. */
+export function recentOperatorPromptsFromJsonl(jsonl: string, now: number = Date.now()): string[] {
+  const out: string[] = [];
+  const lines = jsonl.split("\n");
+  for (let i = lines.length - 1; i >= 0 && out.length < GO_WINDOW_PROMPTS; i--) {
+    let e: any;
+    try { e = JSON.parse(lines[i]); } catch { continue; }
+    if (!e || e.type !== "user" || e.isMeta) continue;
+    const text = operatorTextOf(e.message?.content);
+    if (text === undefined) continue;
+    const ts = typeof e.timestamp === "string" ? Date.parse(e.timestamp) : NaN;
+    if (!Number.isNaN(ts) && now - ts > GO_WINDOW_MS) break;
+    out.push(text);
+  }
+  return out;
+}
+
+/** Recent real operator prompts from a hook transcript file (same tail read); any error -> []. */
+export function recentOperatorPrompts(transcriptPath: string | undefined): string[] {
+  const tail = readTail(transcriptPath);
+  return tail === undefined ? [] : recentOperatorPromptsFromJsonl(tail);
 }
 
 /** Spec text of a run: the command itself plus the file a `$(cat <file>)` prompt reads. */
@@ -302,7 +339,7 @@ function runSpecText(sc: string): string {
   return out;
 }
 
-export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, operatorPrompt?: string): DelegationDecision {
+export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, operatorPrompt?: string, recentPrompts: string[] = []): DelegationDecision {
   const sc = dropHeredocBodies(command);
   const sq = blankQuotes(sc);
   if (SEARCH_RES.some((r) => r.test(sq))) return { decision: "deny", reason: SEARCH_ROOT_REASON };
@@ -328,7 +365,7 @@ export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, op
     const lo = localOnlyRefusal(sc, env);
     if (lo) return { decision: "deny", reason: lo };
   }
-  if (run && operatorIsDiscussing(operatorPrompt)) {
+  if (run && operatorIsDiscussing(operatorPrompt, recentPrompts)) {
     const failureReport = FAILURE_RE.test(operatorPrompt!) && /^\s*## Evidence/m.test(runSpecText(sc));
     if (!failureReport) return { decision: "deny", reason: DISCUSSION_REASON };
   }
