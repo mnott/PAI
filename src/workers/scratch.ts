@@ -22,6 +22,8 @@ export function applyScratchEnv(env: Record<string, string | undefined>, id: str
   const dir = scratchDir(id);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   env.TMPDIR = dir;
+  // The Claude Code sandbox resets TMPDIR to <CLAUDE_CODE_TMPDIR or /tmp>/claude-<uid>, shared by all workers; rooting it in the scratch dir makes it per-run.
+  env.CLAUDE_CODE_TMPDIR = dir;
   if (cwd) linkScratchModules(dir, cwd);
   return dir;
 }
@@ -40,11 +42,16 @@ const lstatSyncOrNull = (p: string) => {
   }
 };
 
+/** What sandboxed Bash sees as $TMPDIR once CLAUDE_CODE_TMPDIR is the scratch dir. */
+export function sandboxTmpdir(dir: string): string {
+  return join(dir, `claude-${process.getuid?.() ?? 0}`);
+}
+
 export function removeScratch(id: string): void {
   rmSync(scratchDir(id), { recursive: true, force: true });
 }
 
 /** Prompt line stating the scratch dir literally: Write/Edit do not expand $TMPDIR and would create a folder named "$TMPDIR". */
 export function scratchPromptLine(dir: string): string {
-  return `Scratch dir: ${dir} — use this absolute path in Write/Edit; the Write tool does not expand $TMPDIR (Bash does).`;
+  return `Scratch dir: ${dir} — use this absolute path in Write/Edit; the Write tool does not expand $TMPDIR (Bash does; sandboxed Bash has $TMPDIR=${sandboxTmpdir(dir)}, also private to this run).`;
 }
