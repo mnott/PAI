@@ -107,7 +107,9 @@ export async function runCli(groups: GroupDef[], argv: string[], io: Io = defaul
       io.err("See: pai help more");
       return 1;
     }
-    return (await cmd.run(parsed, io)) ?? 0;
+    // A command may report failure via process.exitCode instead of returning a code; the entry ends with process.exit(code), which would discard it.
+    const rc = (await cmd.run(parsed, io)) ?? 0;
+    return rc !== 0 ? rc : Number(process.exitCode) || 0;
   } catch (e) {
     if (e instanceof UsageError) {
       io.err(st.red(`pai: ${e.message}`));

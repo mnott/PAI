@@ -142,3 +142,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | obsidian/pai/pai.test.ts | c | Obsidian PAI plugin contract: AIBroker appchannel/pane_reply/sessions frame handling, config and migration from pai-chat/rolodex-views (operator 2026-12-10) |
 | src/cli/impl/task-done.test.ts | a | stale redelivery closed next occurrence of recurring task 2026-12-11 |
 | src/tasks/operator-owned.test.ts | a | Guards operator-only Todoist to-dos from being dispatched, claimed or probed; release clears claim without completing |
+| src/cli/run-exitcode.test.ts | a | pai models start exited 0 though the command set exitCode 2: entry process.exit(code) dropped it |
