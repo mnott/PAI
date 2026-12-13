@@ -87,6 +87,11 @@ export function escalationHeldNote(s: WorkerStatus, nowMs: number, p: ReroutePol
   return r ? `stalled ${m ? `${m[1]}m` : r}, escalation off for this session` : null;
 }
 
+/** A findings deliverable, or a bench/eval/series label: exempt from the no-edit turn rule. */
+export function isMeasurementTask(s: Pick<WorkerStatus, "deliverable" | "label">): boolean {
+  return s.deliverable === "findings" || /\b(bench(mark)?|eval|series)\b/i.test(s.label ?? "");
+}
+
 function overdueReason(s: WorkerStatus, nowMs: number, p: ReroutePolicy, sched: SchedSnapshot | null, honourSwitch: boolean): string | null {
   if (s.rerouted || s.continuedBy || s.origin === "chat" || s.paused || providerPinned(s)) return null;
   if (s.noEscalate) return null;
@@ -115,6 +120,8 @@ function overdueReason(s: WorkerStatus, nowMs: number, p: ReroutePolicy, sched: 
   // GPU sharing) reads as busy, not stuck. The only wall-clock limit left is
   // the outer max-minutes backstop, which speed-scale.ts stretches instead.
   const since = (s.turns ?? 0) - (s.turnsAtProgress ?? 0);
+  // measurement/findings tasks edit nothing by design: they keep the wall-time budget, not the no-edit rule
+  if (isMeasurementTask(s)) return null;
   if (since < p.stallCalls) return convergenceReason(s, nowMs, p, pause);
   const what = s.readOnly ? "no successful tool call" : s.deliverable === "findings" ? "no write or report output" : "no edit or commit";
   return `${what} for ${since} turns`;

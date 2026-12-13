@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { escalationMessage, rerunFromEnv, defaultSpawn, endContinuedOrigins, escalationReason, escalationHeldNote, providerPinned, escalateOverdue, rerouteWorker, taskText, fullTaskText, ID_FILE_ENV, RERUN_ID_FILE_ENV, RERUN_OF_ENV, RERUN_OF_FILE_ENV, URGENT_QUEUED_MIN, type ReroutePolicy, type SpawnSpec } from "./reroute.js";
+import { createProgressWatch } from "./run/read-loop.js";
 import { appendHandoff } from "./handoff.js";
 import { loadStatus, nowStamp, saveStatus, type WorkerStatus } from "./status.js";
 import { getProfile, lastProfileWriteLogError, profilesPath, setProfileLedger, updateProfile, nextClockTime } from "./session-profile-store.js";
@@ -778,7 +779,8 @@ describe("escalationReason counts turns since progress, never minutes", () => {
   });
   it("stallCalls turns since the last progress: escalated, worded by deliverable", () => {
     expect(escalationReason(run({ turns: 70, turnsAtProgress: 10 }), NOW, pol(0))).toBe("no edit or commit for 60 turns");
-    expect(escalationReason(run({ turns: 70, turnsAtProgress: 10, deliverable: "findings" }), NOW, pol(0))).toBe("no write or report output for 60 turns");
+    expect(escalationReason(run({ turns: 70, turnsAtProgress: 10, deliverable: "findings" }), NOW, pol(0))).toBeNull();
+    expect(escalationReason(run({ turns: 70, turnsAtProgress: 10, label: "mlx-serve qwen4 series" }), NOW, pol(0))).toBeNull();
     expect(escalationReason(run({ turns: 70, turnsAtProgress: 10, readOnly: true }), NOW, pol(0))).toBe("no successful tool call for 60 turns");
   });
   it("progress resets the count", () => {
@@ -1557,5 +1559,29 @@ describe("--no-escalate blocks automatic continuations", () => {
     const a = { logDir: "/nonexistent", config: { tiers: [{}] }, parsed: { headless: true }, opts: { noEscalate: true } };
     const st = { state: "failed", timedOut: true, noEscalate: true };
     expect(await tryEscalate(a as never, "w1", st as never, null, undefined, [], "max-minutes")).toBeNull();
+  });
+});
+
+describe("progress watch: tree change is progress, one nudge per read loop", () => {
+  const mk = () => {
+    let n = 0;
+    const msgs: string[] = [];
+    const w = createProgressWatch({ probe: () => ({ sig: `s${n}`, dirty: true }), inject: (t) => msgs.push(t) });
+    return { w, msgs, edit: () => { n += 1; } };
+  };
+  const read = { name: "Read", input: { file_path: "src/a.ts" } };
+  it("a Bash call that changes the tree is progress and resets the counter", () => {
+    const { w, msgs, edit } = mk();
+    for (let i = 0; i < 19; i++) w.onCall(read, false);
+    edit();
+    expect(w.onCall({ name: "Bash", input: { command: "python3 fix.py" } }, false)).toBe(true);
+    for (let i = 0; i < 19; i++) w.onCall(read, false);
+    expect(msgs).toHaveLength(0);
+  });
+  it("20 reads without change trigger exactly one nudge naming the file", () => {
+    const { w, msgs } = mk();
+    for (let i = 0; i < 45; i++) w.onCall(read, false);
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toContain("src/a.ts 20 times");
   });
 });

@@ -91,6 +91,8 @@ import {
   runSucceeded,
   initContextWindow,
 } from "./stream.js";
+import { createProgressWatch } from "./read-loop.js";
+import { probeTreeDefault } from "../reroute.js";
 import { NO_REPORT_NUDGE_TEXT, buildReportFixNudge } from "./report-nudge.js";
 import { backgroundArgv } from "../priority.js";
 import { spawnOwned, preEventFailure, announcePane } from "./pane-handles.js";
@@ -546,6 +548,8 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
   // setup ends when the worker process holds its first turn; the first answer is timed from there
   const timing: { readyAt: number; firstAt: number | null } = { readyAt: Date.now(), firstAt: null };
   const toolUses = toolFold.uses;
+  // progress = the worker tree changed (a Bash-made edit counts); one nudge after 20 calls without a change
+  const progressWatch = worktree?.dir && !readOnly ? createProgressWatch({ probe: () => probeTreeDefault(worktree.dir), inject: injectHarnessHint }) : null;
   // A result ends the run only once this run answered a turn (see event-fold.ts): a resumed worker's replayed
   // num_turns-0 result answers none, and must not arm the stdin close or the leftover grace mid-turn.
   const resultFold = createResultFold({
@@ -626,7 +630,8 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
           if (use && !failed && use.name === "Bash" && isConvergenceCommand(bashCommand(use.input))) status.convergedAt = nowStamp();
           // a check that executed (even red) is work in progress, not a stall: the convergence clock reads it
           if (use && use.name === "Bash" && isConvergenceCommand(bashCommand(use.input))) status.checkRunAt = nowStamp();
-          if (use && !failed && (progressed || readOnly || brainstorm)) {
+          const treeChanged = use && progressWatch ? progressWatch.onCall({ name: use.name, input: use.input }, progressed && !failed) : false;
+          if (use && !failed && (progressed || treeChanged || readOnly || brainstorm)) {
             status.progressAt = nowStamp();
             status.turnsAtProgress = status.turns;
             const sched = readSchedFile(logDir);
