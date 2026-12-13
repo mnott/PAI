@@ -252,3 +252,15 @@ describe("provider entry validation", () => {
     expect(ok.ok).toBe(true);
   });
 });
+
+describe("config get workers.* keys outside the typed shape", () => {
+  it("returns scalar, array, object and nested array from config.yaml", async () => {
+    const { getConfigValueOp } = await import("./main-config-ops.js");
+    writeFileSync(cfg(), "workers:\n  toolOutputSpillChars: 4000\n  envUnset: [A_DSN, \"*_DSN\"]\n  sandbox:\n    allowUnixSockets: [/var/run/docker.sock]\n");
+    expect(getConfigValueOp("workers.toolOutputSpillChars").value).toBe(4000);
+    expect(getConfigValueOp("workers.envUnset").value).toEqual(["A_DSN", "*_DSN"]);
+    expect(getConfigValueOp("workers.sandbox").value).toEqual({ allowUnixSockets: ["/var/run/docker.sock"] });
+    expect(getConfigValueOp("workers.sandbox.allowUnixSockets").value).toEqual(["/var/run/docker.sock"]);
+    expect(getConfigValueOp("workers.nopeNotAKey").found).toBe(false);
+  });
+});
