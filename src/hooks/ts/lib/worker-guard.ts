@@ -408,6 +408,9 @@ const isInsideAny = (p: string, roots: string[]): boolean =>
 function outsideWorktreeReason(p: string, c: WorkerGuardContext, env: Record<string, string | undefined>): string | null {
   const real = realish(p);
   if (isInsideAny(real, allowedWriteRoots(c, env))) return null;
+  // a worktree-less run's launch dir is the operator's choice: a symlinked leaf in it (eval/lib.sh -> ../eval/lib.sh) is
+  // the operator's own layout, so the leaf is judged where it sits, not where it points. Directory symlinks still resolve.
+  if (c.launchCwd && isInsideAny(join(realish(dirname(p)), basename(p)), [realish(c.launchCwd)])) return null;
   return `worker: file writes outside your worktree are blocked (${p}); work in ${c.worktreeRoot ?? c.cwd}, or report what another repo needs so L0 can hand it over`;
 }
 
