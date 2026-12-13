@@ -734,6 +734,18 @@ describe("worker guard Edit/Write stays inside the worktree and scratch dirs", (
     const d = decideWorkerGuard({ tool_name: "Write", tool_input: { file_path: join(scratchId, "y.txt"), content: "1\n" } } as never, { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir", TMPDIR: scratchId }, () => ({ ...gctx(), scratchDirs: undefined }));
     expect(d.decision).not.toBe("deny");
   });
+  // worktree-less run (2026-12-13: two L2s with cwd = scratch root wrote into another repo's main checkout)
+  const nwt = (cwd: string) => (): WorkerGuardContext => ({ cwd, home: "/home/u", worktreeRoot: null, inWorktree: false, mainCheckout: null, testScript: () => null, scratchDirs: [scratchId] });
+  const nwtCall = (cwd: string, tool_name: string, tool_input: unknown) =>
+    decideWorkerGuard({ tool_name, tool_input } as never, { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir" }, nwt(cwd));
+  it("no-worktree worker: Write/Edit/Bash into another repo denied, own scratch and own cwd allowed", () => {
+    const cwd = join(base, "plain-cwd");
+    expect(nwtCall(cwd, "Write", { file_path: join(other, "x.py"), content: "1" }).decision).toBe("deny");
+    expect(nwtCall(cwd, "Edit", { file_path: join(other, "cli.ts"), old_string: "a", new_string: "b" }).decision).toBe("deny");
+    expect(nwtCall(cwd, "Bash", { command: `echo 1 > ${join(other, "x.py")}` }).decision).toBe("deny");
+    expect(nwtCall(cwd, "Write", { file_path: join(scratchId, "x.txt"), content: "1" }).decision).not.toBe("deny");
+    expect(nwtCall(cwd, "Write", { file_path: join(cwd, "x.txt"), content: "1" }).decision).not.toBe("deny");
+  });
   it("denies a Write to another pai-scratch worker's dir", () => {
     expect(call("Write", { file_path: join(scratchRoot, "w2", "x.txt"), content: "1\n" }).decision).toBe("deny");
   });
