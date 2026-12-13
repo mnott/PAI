@@ -24,6 +24,8 @@ export function applyScratchEnv(env: Record<string, string | undefined>, id: str
   env.TMPDIR = dir;
   // The Claude Code sandbox resets TMPDIR to <CLAUDE_CODE_TMPDIR or /tmp>/claude-<uid>, shared by all workers; rooting it in the scratch dir makes it per-run.
   env.CLAUDE_CODE_TMPDIR = dir;
+  // the Bash hook re-exports TMPDIR from this (withScratchTmpdir): the sandbox resets it to a shared /tmp/claude-<uid>
+  env.PAI_WORKER_SCRATCH = dir;
   if (cwd) linkScratchModules(dir, cwd);
   return dir;
 }
@@ -67,4 +69,14 @@ export function removeScratch(id: string): void {
 /** Prompt line stating the scratch dir literally: Write/Edit do not expand $TMPDIR and would create a folder named "$TMPDIR". */
 export function scratchPromptLine(dir: string, sandboxTmp: string = sandboxTmpdir(dir)): string {
   return `Scratch dir: ${dir} — use this absolute path in Write/Edit; the Write tool does not expand $TMPDIR (Bash does; sandboxed Bash has $TMPDIR=${sandboxTmp}, also private to this run).`;
+}
+
+/**
+ * Claude Code's sandboxed Bash sets TMPDIR to /tmp/claude-<uid> whatever CLAUDE_CODE_TMPDIR says (that variable
+ * only roots Claude's own session dirs), so every worker shares one $TMPDIR. The Bash hook prefixes each command
+ * with this export so $TMPDIR is the run's own scratch dir.
+ */
+export function withScratchTmpdir(command: string, scratch: string | undefined): string {
+  if (!scratch || !scratch.startsWith("/")) return command;
+  return `export TMPDIR='${scratch.replace(/'/g, `'\\''`)}'; ${command}`;
 }
