@@ -69,8 +69,8 @@ describe("launch applies the project session config", () => {
 
   it("no config: line unchanged", async () => {
     const out = await dry(await project("plain"));
-    expect(out).not.toContain("--dangerously");
-    expect(out).not.toContain("flags:");
+    expect(out).not.toContain("--dangerously-skip");
+    expect(out).toContain("--dangerously-load-development-channels server:aibroker");
     expect(out).not.toContain("env:");
   });
 
@@ -452,5 +452,16 @@ describe("background session host detection", () => {
     expect(findBackgroundHost(s, "b206a7a3-ffff-0000-0000-000000000000")?.id).toBe("b206a7a3");
     expect(findBackgroundHost(s, "11111111-aaaa")).toBeNull();
     expect(parseAgentsJson("garbage")).toEqual([]);
+  });
+});
+
+describe("channel flag", () => {
+  it("interactive args end with the variadic channel flag after the prompt; headless gets none", async () => {
+    const { withChannelArgs } = await import("./launch.js");
+    const a = withChannelArgs(["--name", "n", "prompt", "--verbose"]);
+    expect(a.slice(-2)).toEqual(["--dangerously-load-development-channels", "server:aibroker"]);
+    expect(a.indexOf("prompt")).toBeLessThan(a.indexOf("--dangerously-load-development-channels"));
+    expect(withChannelArgs(["-p", "x"])).toEqual(["-p", "x"]);
+    expect(withChannelArgs(a)).toEqual(a);
   });
 });

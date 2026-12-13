@@ -18,7 +18,7 @@ import { SESSION_NAME_ENV, getProfile } from "../../workers/session-profile-stor
 import { SESSION_WORKER_PROVIDER_ENV } from "../../workers/session-provider.js";
 import { routeVerdictLine } from "../../workers/run-env.js";
 import { printExitDir } from "./exit-dir.js";
-import { sessionLaunchExtras } from "./launch.js";
+import { sessionLaunchExtras, withChannelArgs } from "./launch.js";
 import { effectiveSessionConfigForDir } from "../impl/project/session-config.js";
 
 export interface Harness {
@@ -55,7 +55,7 @@ export async function buildHarness(
   Object.assign(plan.env, extras.env);
   return {
     cmd: resolveClaudeBin(plan.env),
-    argv: [...plan.argv, ...extras.args],
+    argv: withChannelArgs([...plan.argv, ...extras.args]),
     env: plan.env,
     cwd: opts.cwd,
     provider: plan.providerName,
