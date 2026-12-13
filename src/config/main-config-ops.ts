@@ -353,9 +353,20 @@ function schemaRoot(): Record<string, unknown> {
  *  workers subset — the "effective" view `pai config list --all` / `get`
  *  resolve against. */
 function effectiveConfigRoot(): Record<string, unknown> {
+  // workersMainConfigShape is a whitelist; keys the user wrote under
+  // `workers:` in config.yaml that it omits (sandbox, envUnset,
+  // toolOutputSpillChars, …) are overlaid verbatim so `get` sees them.
+  const rawWorkers = readMainConfigRaw(paiConfigFilePath()).workers;
+  const extra: Record<string, unknown> = {};
+  if (rawWorkers && typeof rawWorkers === "object" && !Array.isArray(rawWorkers)) {
+    const shape = workersMainConfigShape();
+    for (const [k, v] of Object.entries(rawWorkers as Record<string, unknown>)) {
+      if (!(k in shape) && !["providers", "classes", "mcp_sets", "mcpSets", "active"].includes(k)) extra[k] = v;
+    }
+  }
   return {
     ...(loadConfig() as unknown as Record<string, unknown>),
-    workers: workersMainConfigShape(),
+    workers: { ...workersMainConfigShape(), ...extra },
   };
 }
 
