@@ -9,8 +9,6 @@
  *      or --class orchestrate|plan (L1); the worker mode (workers.yaml) picks the models.
  *  (d) outside a worker: no --model / --provider on `pai worker run|resume` unless the operator
  *      named that model or provider in their latest prompt (the guard reads it from the transcript).
- *  (e) outside a worker: no `pai worker run` while the operator's latest prompt is a question or design
- *      point without an explicit go (a narrow failure-report + "## Evidence" spec exemption).
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -289,57 +287,7 @@ const SEARCH_RES = [
   new RegExp(`${CP}mdfind[ \\t][^;&|)]*-onlyin${RT}`, "m"),
 ];
 
-export const DISCUSSION_REASON = "operator is still discussing (last prompt is a question/design point): post a one-paragraph design summary and wait for an explicit go (ok / go / yes / do it) in a later message before starting a worker.";
-
-const DISCUSSION_RE = /\?\s*$|(?<![\p{L}\p{N}_])(?:why|should we|should I|what if|how about|would it|could we|I don't get|makes no sense|I'm wondering|do you think|warum|sollten wir|was wäre wenn)(?![\p{L}\p{N}_])/iu;
-const GO_RE = /(?<![\p{L}\p{N}_])(?:go|ok|okay|yes|do it|just do it|proceed|start|mach|los|ja|build it|I want|I'd like|I would like|should be|should not be|shouldn't be|must|of course|sure|fine|agreed|einverstanden|bitte)(?![\p{L}\p{N}_])/iu;
-const FAILURE_RE = /(?<![\p{L}\p{N}_])(?:broken|fails|error|crash|doesn't work|does not work|not working|geht nicht|kaputt)(?![\p{L}\p{N}_])/iu;
-
-/** True when the operator's latest prompt is a question/design point with no explicit go. */
-export function operatorIsDiscussing(prompt: string | undefined, recent: string[] = []): boolean {
-  if (!prompt) return false;
-  const t = prompt.trim();
-  if (!DISCUSSION_RE.test(t)) return false;
-  // a go persists: none of the recent real prompts (this one included) may contain one
-  return ![t, ...recent].some((p) => GO_RE.test(p));
-}
-
-const GO_WINDOW_PROMPTS = 5;
-const GO_WINDOW_MS = 60 * 60 * 1000;
-
-/** The operator's last real prompts (newest first, at most 5) from the last 60 minutes of a transcript tail; entries without a timestamp count as recent. */
-export function recentOperatorPromptsFromJsonl(jsonl: string, now: number = Date.now()): string[] {
-  const out: string[] = [];
-  const lines = jsonl.split("\n");
-  for (let i = lines.length - 1; i >= 0 && out.length < GO_WINDOW_PROMPTS; i--) {
-    let e: any;
-    try { e = JSON.parse(lines[i]); } catch { continue; }
-    if (!e || e.type !== "user" || e.isMeta) continue;
-    const text = operatorTextOf(e.message?.content);
-    if (text === undefined) continue;
-    const ts = typeof e.timestamp === "string" ? Date.parse(e.timestamp) : NaN;
-    if (!Number.isNaN(ts) && now - ts > GO_WINDOW_MS) break;
-    out.push(text);
-  }
-  return out;
-}
-
-/** Recent real operator prompts from a hook transcript file (same tail read); any error -> []. */
-export function recentOperatorPrompts(transcriptPath: string | undefined): string[] {
-  const tail = readTail(transcriptPath);
-  return tail === undefined ? [] : recentOperatorPromptsFromJsonl(tail);
-}
-
-/** Spec text of a run: the command itself plus the file a `$(cat <file>)` prompt reads. */
-function runSpecText(sc: string): string {
-  let out = sc;
-  for (const m of sc.matchAll(/\bcat\s+["']?([^\s"')]+)/g)) {
-    try { out += "\n" + readFileSync(m[1]!, "utf8"); } catch { /* not a readable file */ }
-  }
-  return out;
-}
-
-export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, operatorPrompt?: string, recentPrompts: string[] = []): DelegationDecision {
+export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, operatorPrompt?: string): DelegationDecision {
   const sc = dropHeredocBodies(command);
   const sq = blankQuotes(sc);
   if (SEARCH_RES.some((r) => r.test(sq))) return { decision: "deny", reason: SEARCH_ROOT_REASON };
@@ -364,10 +312,6 @@ export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, op
     // --approved-by <gatekeeper> passes; nothing else (never the class) touches the window here
     const lo = localOnlyRefusal(sc, env);
     if (lo) return { decision: "deny", reason: lo };
-  }
-  if (run && operatorIsDiscussing(operatorPrompt, recentPrompts)) {
-    const failureReport = FAILURE_RE.test(operatorPrompt!) && /^\s*## Evidence/m.test(runSpecText(sc));
-    if (!failureReport) return { decision: "deny", reason: DISCUSSION_REASON };
   }
   if (run && !/--class[ \t=]+(?:orchestrate|plan|implement|simple)(?:\s|$)/m.test(sc)) {
     return { decision: "deny", reason: L0_ROUTE_REASON };
