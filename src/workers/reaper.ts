@@ -10,7 +10,7 @@
  * two samples at least 30 s apart. SIGTERM, SIGKILL after 5 s (killProcessTree).
  * A headless Chrome left behind (ppid 1, older than the grace, user-data-dir or cwd under /tmp or the
  * workers tree) is reaped without the CPU test: it holds a keychain-prompting profile open. The kill
- * writes WORKER-ORPHAN-KILLED to the ledger. A deliberately detached job (`nohup sh -c 'CMD; echo $? > rc' &`) hangs off
+ * writes WORKER-ORPHAN-KILLED to the ledger. A deliberately detached job (`(CMD; echo $? > rc) > log 2>&1 &`) hangs off
  * a live `sh` until it is done, so it is not a ppid 1 candidate while it runs.
  */
 

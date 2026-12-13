@@ -918,3 +918,21 @@ describe("worker guard: the shell's sandbox temp dir /tmp/claude-<uid> is scratc
     expect(bash(`cat > /tmp/claude-${uid + 9998}/s.txt`)).toBe("deny");
   });
 });
+
+describe("worker guard detached subshell recipe", () => {
+  const ctx = (): WorkerGuardContext => ({
+    cwd: "/repo/.workers/worktrees/abc",
+    home: "/home/u",
+    worktreeRoot: "/repo/.workers/worktrees/abc",
+    inWorktree: true,
+    mainCheckout: "/repo",
+    testScript: () => null,
+  });
+  const decide = (command: string) =>
+    decideWorkerGuard({ tool_name: "Bash", tool_input: { command } } as never, { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir" }, ctx).decision;
+  it("allows a long sleep inside `( CMD; echo $? > rc ) > log 2>&1 &` but still denies a foreground one", () => {
+    expect(decide("(sleep 200; echo $? > $TMPDIR/job.rc) > $TMPDIR/job.log 2>&1 & echo $! > $TMPDIR/job.pid")).toBe("allow");
+    expect(decide("sleep 200")).toBe("deny");
+    expect(decide("(sleep 200) && echo done")).toBe("deny");
+  });
+});

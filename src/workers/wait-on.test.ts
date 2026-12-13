@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join as joinPath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { waitOn, realDeps, processTreeAsync, treeBusy, statusQueue, WAIT_RECIPE, WAIT_VERBS, type WaitOnDeps } from "./wait-on.js";
 import { runWait, waitWorkers } from "./wait.js";
 import { eventsPath } from "./paths.js";
@@ -395,5 +395,19 @@ describe.skipIf(!PS_OK)("process probes do not block the event loop", () => {
     } finally {
       clearInterval(iv);
     }
+  });
+});
+
+describe("WAIT_RECIPE runs without a controlling tty", () => {
+  it("the nohup-free subshell form records the job's exit code", async () => {
+    expect(WAIT_RECIPE).not.toContain("nohup");
+    const dir = mkdtempSync(join(tmpdir(), "recipe-"));
+    // the recipe form with CMD = `sleep 2; exit 7` (wrapped in sh -c so the exit does not end the group before the rc echo)
+    const recipe = `(sh -c 'sleep 2; exit 7'; echo $? > "$TMPDIR/job.rc") > "$TMPDIR/job.log" 2>&1 & echo $! > "$TMPDIR/job.pid"`;
+    spawn("sh", ["-c", recipe], { detached: true, stdio: "ignore", env: { ...process.env, TMPDIR: dir } }).unref();
+    const rc = join(dir, "job.rc");
+    for (let i = 0; i < 100 && !existsSync(rc); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(readFileSync(rc, "utf8").trim()).toBe("7");
+    expect(readFileSync(join(dir, "job.log"), "utf8")).not.toContain("nohup");
   });
 });

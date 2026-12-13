@@ -1,7 +1,7 @@
 /**
  * wait-on.ts — bounded wait for a detached job, the worker alternative to a
  * long blocking foreground call (which starves operator messages and
- * supervision). Recipe: `nohup sh -c 'CMD; echo $? > $TMPDIR/job.rc' > $TMPDIR/job.log 2>&1 & echo $! > $TMPDIR/job.pid`,
+ * supervision). Recipe: `(CMD; echo $? > $TMPDIR/job.rc) > $TMPDIR/job.log 2>&1 & echo $! > $TMPDIR/job.pid`,
  * then `pai worker wait-on $(cat $TMPDIR/job.pid) --log $TMPDIR/job.log --rc $TMPDIR/job.rc` until exit 0.
  *
  * Exit codes: 0 pid gone and its rc was 0 (with --rc / FILE.rc the job's own code is read; without one, a gone
@@ -457,7 +457,7 @@ export async function waitOn(o: WaitOnOpts, d: WaitOnDeps = realDeps): Promise<n
 
 /** The documented long-job recipe, quoted by the worker contract and every deny message. */
 export const WAIT_RECIPE =
-  "`nohup sh -c 'CMD; echo $? > $TMPDIR/job.rc' > $TMPDIR/job.log 2>&1 & echo $! > $TMPDIR/job.pid`, then repeat " +
+  "`(CMD; echo $? > $TMPDIR/job.rc) > $TMPDIR/job.log 2>&1 & echo $! > $TMPDIR/job.pid`, then repeat " +
   "`pai worker wait-on $(cat $TMPDIR/job.pid) --log $TMPDIR/job.log --rc $TMPDIR/job.rc` (each call returns within 2 min; do other work between calls): " +
   "exit 0 = done ok, 3 = still running (call again), exit 4 = ended, status unknown (not a failure); with --rc the job's own code";
 
