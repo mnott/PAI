@@ -18,7 +18,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { homedir } from "node:os";
 import { basename, dirname, join, parse as parsePath, resolve, sep } from "node:path";
 import { parse } from "yaml";
-import { defaultPaiHomeDir, legacyPaiHomeDir } from "../../../../config/pai-home.js";
+import { paiHomeDir } from "../../../../config/pai-home.js";
 import { parseLifecycle, type Lifecycle } from "../antipattern-lifecycle.js";
 import { BUILTIN_RULES } from "./builtin.generated.js";
 import type { LoadedRule, Rule, RuleSequence, RuleSequenceStep, RuleSeverity } from "./types.js";
@@ -117,11 +117,7 @@ function homeRulesDir(): string {
 }
 
 function homePaiDir(): string {
-  return process.env.PAI_HOME
-    ? process.env.PAI_HOME
-    : !existsSync(join(defaultPaiHomeDir(), "config.yaml")) && existsSync(join(legacyPaiHomeDir(), "config.yaml"))
-      ? legacyPaiHomeDir()
-      : defaultPaiHomeDir();
+  return paiHomeDir();
 }
 
 function realOrResolved(p: string): string {

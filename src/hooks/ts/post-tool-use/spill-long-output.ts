@@ -11,7 +11,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { paiHomeDir } from "../../../config/pai-home.js";
 import { join } from "node:path";
 import { isWorkerSession } from "../lib/worker-session.js";
 import { toolResultText } from "../lib/worker-result-hint.js";
@@ -34,7 +34,7 @@ function main(): void {
   }
   if (j.tool_name !== "Bash") return;
   const text = toolResultText(j.tool_response);
-  const base = process.env.PAI_WORKER_LOG_DIR || join(process.env.PAI_HOME || join(homedir(), ".pai"), "logs", "workers");
+  const base = process.env.PAI_WORKER_LOG_DIR || join(paiHomeDir(), "logs", "workers");
   const dir = join(base, process.env.PAI_WORKER_ID || j.session_id || "unknown");
   const preview = spillIfLong(text, dir, j.tool_use_id || String(Date.now()), spillThreshold());
   if (preview === null) return;
