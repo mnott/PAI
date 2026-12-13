@@ -24,7 +24,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -83,6 +83,27 @@ export interface SandboxOpts {
   gitDir?: string | null;
 }
 
+/** Build-tool cache dirs under the REALPATH of <cwd>/node_modules (a symlinked node_modules is checked by its target); created so the sandbox has a concrete path. Never the whole node_modules. */
+export function nodeModulesCacheDirs(cwd: string): string[] {
+  let real: string;
+  try {
+    real = realpathSync(join(cwd, "node_modules"));
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const d of [".vite-temp", ".vite", ".vitest", ".cache"]) {
+    const p = join(real, d);
+    try {
+      mkdirSync(p, { recursive: true });
+    } catch {
+      /* unwritable: still list it */
+    }
+    out.push(p);
+  }
+  return out;
+}
+
 /** The write allowlist: worktree, log dir, tmp, PAI home state, caches, config extras. */
 export function sandboxAllowWrite(o: SandboxOpts): string[] {
   const home = o.home ?? homedir();
@@ -91,6 +112,7 @@ export function sandboxAllowWrite(o: SandboxOpts): string[] {
   if (o.cwd) out.push(o.cwd);
   // locks + state: the `pai` CLI a worker legitimately runs writes these (test-slot locks, queue/state files, pane-exec sockets)
   out.push(o.logDir, paiHomePath("logs"), paiHomePath("locks"), paiHomePath("state"), tmp, "/tmp", "/private/tmp", "/private/var/folders");
+  if (o.cwd) out.push(...nodeModulesCacheDirs(o.cwd));
   const git = o.gitDir !== undefined ? o.gitDir : o.cwd ? gitCommonDir(o.cwd) : null;
   if (git) out.push(git);
   for (const c of SANDBOX_HOME_CACHES) out.push(join(home, c));
