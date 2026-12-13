@@ -180,12 +180,13 @@ export function parseCommand(raw: string): Segment[] {
       else if (ch === "(") {
         // `$(…` opens a command substitution; a bare `( … )` is a subshell. `(` inside a word (`xargs(`, a function name) stays part of the word.
         // `$(…` opens a substitution even mid-word (`x $(cat …)`); a bare `(` only opens a subshell at the head of a word.
-        const opened = tok === "$" || (depth === 0 && !has);
+        const dollar = tok.endsWith("$");
+        const opened = dollar || (depth === 0 && !has);
         if (opened) {
-          if (tok === "$") {
-            // `$(…` consumed as one unit: drop the `$` that was collected before it
-            tok = "";
-            has = false;
+          if (dollar) {
+            // `$(…` consumed as one unit: drop the `$` collected before it; a glued prefix (`rc=$(…`) stays a word
+            tok = tok.slice(0, -1);
+            if (!tok) has = false;
           }
           depth++;
           continue;
@@ -411,7 +412,7 @@ function outsideWorktreeReason(p: string, c: WorkerGuardContext, env: Record<str
 }
 
 /** A Bash redirect target every command legitimately writes to regardless of the fence: /dev/null (and its symlink), /dev/stdout, /dev/fd/N. */
-const DEV_WRITE = /^\/dev\/(null|zero|stdout|stderr|fd\/\d+)$/;
+const DEV_WRITE = /^\/dev\/(null|zero|stdout|stderr|tty|fd\/\d+)$/;
 
 const isTodo = (p: string): boolean => p === "Notes/TODO.md" || p.endsWith("/Notes/TODO.md");
 

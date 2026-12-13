@@ -342,6 +342,15 @@ describe("worker guard substitution / subshell delimiters", () => {
     expect(denied(`pai worker wait-on $(cat "$TMPDIR"/bmi5quysq.pid 2>/dev/null) --log $TMPDIR/job.log --rc $TMPDIR/job.rc --max 110 2>&1 | tail -5`)).toBe(false);
   });
 
+  it("allows $( … ) glued to a word (`rc=$(cat f 2>/dev/null)`) and plain /dev targets", () => {
+    expect(denied(`echo rc=$(cat "$TMPDIR/docs.rc" 2>/dev/null); tail -5 "$TMPDIR/docs.log"`)).toBe(false);
+    expect(denied("echo $(cat x 2>/dev/null)")).toBe(false);
+    expect(denied("cat x 2>/dev/null")).toBe(false);
+    expect(denied("cat x > /dev/stderr; cat y > /dev/tty; cat z > /dev/fd/2")).toBe(false);
+    expect(denied("echo rc=$(echo a > /etc/x)")).toBe(true);
+    expect(denied("(cmd > /etc/x)")).toBe(true);
+  });
+
   it("allows the same forms with backticks and a subshell", () => {
     expect(denied("x `cat f 2>/dev/null` y")).toBe(false);
     expect(denied("(sleep 1 >/dev/null)")).toBe(false);
