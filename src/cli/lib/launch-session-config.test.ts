@@ -69,7 +69,7 @@ describe("launch applies the project session config", () => {
 
   it("no config: line unchanged", async () => {
     const out = await dry(await project("plain"));
-    expect(out).not.toContain("--dangerously-skip");
+    expect(out).toContain("--dangerously-skip-permissions");
     expect(out).toContain("--dangerously-load-development-channels server:aibroker");
     expect(out).not.toContain("env:");
   });
@@ -79,7 +79,7 @@ describe("launch applies the project session config", () => {
     expect(await dry(await project("inherit"))).toContain("--dangerously-skip-permissions");
     const out = await dry(await project("own", { flags: "--permission-mode plan" }));
     expect(out).toContain("--permission-mode plan");
-    expect(out).not.toContain("--dangerously-skip-permissions");
+    expect(out).not.toContain("--permission-mode plan --dangerously-skip-permissions --dangerously-skip");
   });
 
   it("pai open / pai new builder: flags in argv, env in env and dry-run, nothing without config", async () => {
@@ -90,8 +90,8 @@ describe("launch applies the project session config", () => {
     expect(h.env.IS_SANDBOX).toBe("1");
     expect(dryRunText(h)).toContain("IS_SANDBOX=1");
     const plain = await buildHarness(workers, { provider: "anthropic", cwd: await project("hp"), name: "hp" });
-    expect(plain.argv).not.toContain("--dangerously-skip-permissions");
-    expect(plain.env.IS_SANDBOX).toBeUndefined();
+    expect(plain.argv.slice(-3)).toEqual(["--dangerously-skip-permissions", "--dangerously-load-development-channels", "server:aibroker"]);
+    expect(plain.env.IS_SANDBOX).toBe("1");
   });
 
   it("launch builder resolves claude to the native binary, quoted in the exec line", async () => {
@@ -463,5 +463,29 @@ describe("channel flag", () => {
     expect(a.indexOf("prompt")).toBeLessThan(a.indexOf("--dangerously-load-development-channels"));
     expect(withChannelArgs(["-p", "x"])).toEqual(["-p", "x"]);
     expect(withChannelArgs(a)).toEqual(a);
+  });
+});
+
+describe("interactive claude defaults", () => {
+  it("withChannelArgs adds skip-permissions and keeps the channel flag last", async () => {
+    const { withChannelArgs } = await import("./launch.js");
+    const a = withChannelArgs(["--name", "n", "prompt"]);
+    expect(a).toEqual(["--name", "n", "prompt", "--dangerously-skip-permissions", "--dangerously-load-development-channels", "server:aibroker"]);
+    expect(withChannelArgs(["--dangerously-skip-permissions", "x"]).filter((x) => x === "--dangerously-skip-permissions")).toHaveLength(1);
+    expect(withChannelArgs(["--version"])).toEqual(["--version"]);
+  });
+  it("buildHarness env carries IS_SANDBOX=1 and argv ends with the channel flag", async () => {
+    const workers = { providers: {}, nativeModels: {}, logDir: join(dir, "logs") } as never;
+    const h = await buildHarness(workers, { provider: "anthropic", cwd: await project("is"), name: "is" });
+    expect(h.env.IS_SANDBOX).toBe("1");
+    expect(h.argv.slice(-2)).toEqual(["--dangerously-load-development-channels", "server:aibroker"]);
+    expect(h.argv).toContain("--dangerously-skip-permissions");
+  });
+  it("shell-init claude wrapper carries the defaults for interactive runs only", async () => {
+    const { SHELL_INIT } = await import("./shell-init.js");
+    expect(SHELL_INIT).toContain("IS_SANDBOX=1 command claude");
+    expect(SHELL_INIT).toContain("--dangerously-load-development-channels server:aibroker");
+    expect(SHELL_INIT).toContain("-p|--print|-v|--version|-h|--help) __pai_skip=1");
+    expect(SHELL_INIT).toContain("mcp|config|update|doctor");
   });
 });

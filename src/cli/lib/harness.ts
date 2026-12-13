@@ -19,6 +19,7 @@ import { SESSION_WORKER_PROVIDER_ENV } from "../../workers/session-provider.js";
 import { routeVerdictLine } from "../../workers/run-env.js";
 import { printExitDir } from "./exit-dir.js";
 import { sessionLaunchExtras, withChannelArgs } from "./launch.js";
+import { INTERACTIVE_ENV } from "./claude-defaults.js";
 import { effectiveSessionConfigForDir } from "../impl/project/session-config.js";
 
 export interface Harness {
@@ -52,7 +53,7 @@ export async function buildHarness(
   // the project's session config (project over global defaults) adds its claude flags and env;
   // the launch plan always carries the provider's --model, so a configured model never overrides it
   const extras = sessionLaunchExtras(await effectiveSessionConfigForDir(opts.cwd), plan.argv, !plan.argv.includes("--model"));
-  Object.assign(plan.env, extras.env);
+  Object.assign(plan.env, INTERACTIVE_ENV, extras.env);
   return {
     cmd: resolveClaudeBin(plan.env),
     argv: withChannelArgs([...plan.argv, ...extras.args]),
