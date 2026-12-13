@@ -62,6 +62,20 @@ export function defaultPaiHomeDir(): string {
   return join(homedir(), ".pai");
 }
 
+/** $HOME itself (or a filesystem root) is never a PAI home: PAI would scatter logs/, queue/, state/ ... straight into it. */
+export function isUnsafePaiHome(p: string): boolean {
+  const norm = (x: string) => x.replace(/\/+$/, "") || "/";
+  const n = norm(p);
+  return n === "/" || n === norm(homedir()) || (!!process.env.HOME && n === norm(process.env.HOME));
+}
+
+let warnedUnsafe = false;
+function warnUnsafeOnce(p: string): void {
+  if (warnedUnsafe) return;
+  warnedUnsafe = true;
+  process.stderr.write(`[pai] PAI_HOME=${p} is the home directory itself; using ~/.pai instead\n`);
+}
+
 /**
  * THE one PAI_HOME resolver. PAI_HOME env overrides; else ~/.pai; except that
  * until `pai home migrate` has run (~/.pai has no config.yaml but the legacy
@@ -69,7 +83,12 @@ export function defaultPaiHomeDir(): string {
  * Shell mirrors (statusline, hooks) must apply the same rule.
  */
 export function paiHomeDir(): string {
-  if (process.env.PAI_HOME) return process.env.PAI_HOME;
+  const envHome = process.env.PAI_HOME;
+  if (envHome) {
+    if (!isUnsafePaiHome(envHome)) return envHome;
+    warnUnsafeOnce(envHome);
+    return defaultPaiHomeDir();
+  }
   const key = homedir();
   const now = Date.now();
   if (homeMemo && homeMemo.key === key && now - homeMemo.at >= 0 && now - homeMemo.at < PATH_MEMO_MS) return homeMemo.value;

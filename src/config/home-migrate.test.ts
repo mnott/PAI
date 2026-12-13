@@ -58,6 +58,29 @@ describe("paiHomeDir resolution", () => {
     process.env.PAI_HOME = "/somewhere/else";
     expect(paiHomeDir()).toBe("/somewhere/else");
   });
+  it("a config file outside ~/.pai does not move the home", () => {
+    const h = fakeHome();
+    process.env.HOME = h;
+    delete process.env.PAI_HOME;
+    const saved = process.env.PAI_CONFIG_FILE;
+    process.env.PAI_CONFIG_FILE = join(h, ".cache", "pai", "run", "config.yaml");
+    try {
+      expect(paiHomeDir()).toBe(join(h, ".pai"));
+    } finally {
+      if (saved === undefined) delete process.env.PAI_CONFIG_FILE;
+      else process.env.PAI_CONFIG_FILE = saved;
+    }
+  });
+  it("refuses $HOME (and /) as PAI_HOME: falls back to ~/.pai", () => {
+    const h = fakeHome();
+    process.env.HOME = h;
+    process.env.PAI_HOME = h;
+    expect(paiHomeDir()).toBe(join(h, ".pai"));
+    process.env.PAI_HOME = h + "/";
+    expect(paiHomeDir()).toBe(join(h, ".pai"));
+    process.env.PAI_HOME = "/";
+    expect(paiHomeDir()).toBe(join(h, ".pai"));
+  });
 });
 
 describe("rewritePaiPaths", () => {

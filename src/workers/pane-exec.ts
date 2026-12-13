@@ -25,7 +25,7 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import { paiHomePath } from "../config/pai-home.js";
+import { paiHomePath, isUnsafePaiHome } from "../config/pai-home.js";
 import { withLoginIdentity } from "./run-env.js";
 import { queueLineWriter, queuedFilePath, readQueued, removeQueued, writeQueued, type QueuedFile } from "./capacity.js";
 import { startPaneBar, type PaneBar, type PaneBarDeps, type StatusLineSpec } from "./pane-bar.js";
@@ -42,7 +42,7 @@ export const recordPath = (id: string): string => join(paneExecDir(), `${id}.jso
 export const queuedPath = (id: string): string => queuedFilePath(paneExecDir(), id);
 /** The socket path for a run id in an arbitrary env (tests); production callers use sockPath(id), which reads process.env. */
 export function sockPathIn(env: NodeJS.ProcessEnv, id: string): string {
-  const home = env.PAI_HOME || join(env.HOME || homedir(), ".pai");
+  const home = env.PAI_HOME && !isUnsafePaiHome(env.PAI_HOME) ? env.PAI_HOME : join(env.HOME || homedir(), ".pai");
   const p = join(home, "state", "pane-exec", `${id}.sock`);
   if (p.length < 100) return p;
   // hashed into the SYSTEM temp dir: tmpdir() honours TMPDIR, and a worker's TMPDIR is its long per-run
