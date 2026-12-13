@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,6 +40,13 @@ describe("buildRunPlan — --code-graph on|off", () => {
 
   it("anything else is an error, not a silent default", () => {
     expect(() => buildRunPlan(ctx({ "code-graph": "maybe" }))).toThrow(/--code-graph: must be "on" or "off"/);
+  });
+});
+
+describe("buildRunPlan — --cwd is stored absolute", () => {
+  it("--cwd . becomes the absolute realpath of the launch dir", () => {
+    const p = buildRunPlan(ctx({ cwd: "." }));
+    expect(p.kind === "run" && p.run.cwd).toBe(realpathSync(process.cwd()));
   });
 });
 
