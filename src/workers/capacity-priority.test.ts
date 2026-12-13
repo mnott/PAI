@@ -17,7 +17,7 @@ import { admitResumedWaiters, applyPriority, resumeWorker } from "./preempt.js";
 import { holdsSlot, loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { schedulerView } from "./scheduler.js";
 import { sessionCapApplies, sessionHolds } from "./run/gate.js";
-import { memoryReleaser } from "./memory-release.js";
+import { memoryReleaser, restartRuntimeAtPort } from "./memory-release.js";
 
 let dir: string;
 beforeEach(() => {
@@ -1037,6 +1037,44 @@ describe("utilization gate (targetUtilization, slackSlots)", () => {
       expect(await rel("load 58/43")).toBe(false);
       expect(restarts).toBe(2);
     });
+  describe("restart guard (a port-matched stop must not kill a foreign server)", () => {
+    const cmds = { "gyro-m": { start: 'cd "$HOME/strata-020" && exec ./serve --config cfg.yaml --port 8035', stop: "kill x", ready: "http://127.0.0.1:8035/health" } };
+    const run = (o: { listener?: string; existing: string[] }) => {
+      const ops: string[] = [];
+      const logs: string[] = [];
+      return restartRuntimeAtPort(8035, {
+        commands: cmds,
+        guard: { home: "/h", exists: (p) => o.existing.includes(p), listenerCommand: () => o.listener },
+        op: async (r, op) => { ops.push(`${op} ${r}`); return true; },
+        log: (l) => logs.push(l),
+      }).then((ok) => ({ ok, ops, logs }));
+    };
+    it("listener is not the runtime: no stop, one log line naming both", async () => {
+      const r = await run({ listener: "python bench_server.py --port 8035", existing: ["/h/strata-020"] });
+      expect(r.ops).toEqual([]);
+      expect(r.ok).toBe(false);
+      expect(r.logs).toHaveLength(1);
+      expect(r.logs[0]).toMatch(/bench_server\.py.*gyro-m/);
+    });
+    it("start target missing: no stop", async () => {
+      const r = await run({ listener: "./serve --config cfg.yaml", existing: [] });
+      expect(r.ops).toEqual([]);
+      expect(r.logs[0]).toMatch(/cd target \/h\/strata-020 does not exist/);
+    });
+    it("matching listener: stop then start", async () => {
+      const r = await run({ listener: "/h/strata-020/serve --config /h/strata-020/cfg.yaml --port 8035", existing: ["/h/strata-020"] });
+      expect(r.ops).toEqual(["stop gyro-m", "start gyro-m"]);
+      expect(r.ok).toBe(true);
+    });
+    it("a benchmark run never restarts", async () => {
+      let restarts = 0;
+      const logs: string[] = [];
+      const rel = memoryReleaser("m4", { idle: () => true, benchmark: true, restart: async () => { restarts++; return true; }, log: (l) => logs.push(l), now: () => 1, stateDir: mkdtempSync(join(dir, "st-")) });
+      expect(await rel("memory 106/102 GB")).toBe(false);
+      expect(restarts).toBe(0);
+      expect(logs[0]).toMatch(/benchmark/);
+    });
+  });
   });
   it("two releasers in separate processes (same state dir) restart the model once", async () => {
     const stateDir = mkdtempSync(join(dir, "st-"));

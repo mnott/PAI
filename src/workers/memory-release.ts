@@ -8,6 +8,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { paiHomePath } from "../config/pai-home.js";
+import { runtimeAtPort, runtimeRestartRefusal, type RestartGuardDeps, type RuntimeCommands } from "./model-runtimes.js";
 
 export const IDLE_RESTART_MS = 60_000;
 export const RESTART_COOLDOWN_MS = 15 * 60_000;
@@ -18,6 +19,8 @@ export interface MemoryReleaserDeps {
   /** Stop, wait for exit, start the model's runtime; resolves true when it came back. */
   restart: () => Promise<boolean>;
   log: (line: string) => void;
+  /** A benchmark run never restarts a model: it would invalidate the measurement. */
+  benchmark?: boolean;
   now?: () => number;
   idleMs?: number;
   cooldownMs?: number;
@@ -69,12 +72,40 @@ export function claimRestart(dir: string, model: string, nowMs: number, cooldown
   return false;
 }
 
+/**
+ * The restart the gate runs: map the port to its runtime, refuse (one log line, nothing stopped) when the runtime's start
+ * line cannot work or the listener on the port is not that runtime's, else stop then start.
+ */
+export async function restartRuntimeAtPort(
+  port: number,
+  d: {
+    commands: Record<string, RuntimeCommands>;
+    guard: RestartGuardDeps;
+    op: (runtime: string, op: "stop" | "start") => Promise<boolean>;
+    log: (line: string) => void;
+  }
+): Promise<boolean> {
+  const runtime = runtimeAtPort(d.commands, port);
+  if (!runtime) return false;
+  const refusal = runtimeRestartRefusal(runtime, d.commands[runtime]!, port, d.guard);
+  if (refusal) {
+    d.log(`memory gate: not restarting ${runtime}: ${refusal}`);
+    return false;
+  }
+  if (!(await d.op(runtime, "stop"))) return false;
+  return d.op(runtime, "start");
+}
+
 /** Returns a function the gate calls with the memory reason ("memory 106/102 GB") on each poll while it blocks; true when it restarted the model. */
 export function memoryReleaser(model: string, d: MemoryReleaserDeps): (reason: string) => Promise<boolean> {
   const now = d.now ?? Date.now;
   return async (reason) => {
     const gb = /memory (\d+)\//.exec(reason)?.[1];
     if (!gb) return false;
+    if (d.benchmark) {
+      d.log(`memory gate: no restart of ${model} for a benchmark run (a restart would invalidate the measurement)`);
+      return false;
+    }
     if (!d.idle()) return false;
     if (!claimRestart(d.stateDir ?? paiHomePath("state"), model, now(), d.cooldownMs ?? RESTART_COOLDOWN_MS)) return false;
     d.log(`memory gate: restarted ${model} to release its idle cache (${gb} GB)`);
