@@ -15,8 +15,9 @@ import { isCi } from "../../utils/ci.js";
 import { currentWorkerId } from "../../workers/worker-id.js";
 import { resumePlan } from "../../workers/resume-args.js";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, realpathSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
 import { applyUrgency, listUrgency, readUrgency } from "../../workers/urgency.js";
 import { QUEUE_PRIORITIES, escalationCloud, getProviderOrNative, isModelCapability, readWorkersCached, readWorkersSection, WorkersConfigError, type ModelCapability, type QueuePriority, type WorkerProvider, type WorkersConfig } from "../../workers/config.js";
 import { eventsPath, workerFilePath, ledgerPath, workersLogDir } from "../../workers/paths.js";
@@ -159,6 +160,40 @@ export type RunPlan =
   | { kind: "chain"; chain: Parameters<typeof runChain>[0] }
   | { kind: "run"; run: RunOptions };
 
+const realOr = (p: string): string => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
+/** True when `dir` is the shared worker scratch root or inside it. */
+export function inScratchRoot(dir: string): boolean {
+  const root = realOr(join(tmpdir(), "pai-scratch"));
+  const d = realOr(dir);
+  return d === root || d.startsWith(root + sep);
+}
+
+function insideGitWorkTree(dir: string): boolean {
+  try {
+    return execFileSync("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim() === "true";
+  } catch {
+    return false;
+  }
+}
+
+/** Refuse a start whose cwd is the scratch area, or (implement/orchestrate, no --no-worktree) not a git work tree. */
+export function assertRunCwd(cwd: string, className: string | undefined, noWorktree: boolean): void {
+  if (inScratchRoot(cwd)) {
+    const who = process.env.PAI_WORKER_WORKTREE ? "$PAI_WORKER_WORKTREE" : "your own working directory";
+    throw new CliError(`cwd is the worker scratch area, not a repo: pass --cwd <repo or worktree> (your worktree is ${who} / the repo you were given)`, undefined, 2);
+  }
+  if (!noWorktree && (className === "implement" || className === "orchestrate") && !insideGitWorkTree(cwd)) {
+    throw new CliError(`cwd is not inside a git work tree: ${cwd}; pass --cwd <repo or worktree>, or --no-worktree on purpose`, undefined, 2);
+  }
+}
+
 export function buildRunPlan(ctx: RunContext): RunPlan {
   const o = ctx.opts;
   const className = str(o.class) ?? str(o.role);
@@ -171,6 +206,7 @@ export function buildRunPlan(ctx: RunContext): RunPlan {
     if (!existsSync(cwd)) throw new Error(`--cwd: directory does not exist: ${cwd}`);
     if (!statSync(cwd).isDirectory()) throw new Error(`--cwd: not a directory: ${cwd}`);
   }
+  assertRunCwd(cwd ?? process.cwd(), className, o["no-worktree"] === true);
   if (o["no-pane"] === true) process.stderr.write("[pai worker] --no-pane is ignored: every start needs a visible pane\n");
   let claudeArgs = ctx.rest;
   let specPath: string | undefined;
