@@ -24,6 +24,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -66,6 +67,8 @@ function gitCommonDir(cwd: string): string | null {
 export interface SandboxCfg {
   enabled: boolean;
   allowWrite: string[];
+  /** extra unix sockets (e.g. the Docker socket); symlinks also add their target */
+  allowUnixSockets?: string[];
   network?: "open" | "restricted";
   excludedCommands?: string[];
 }
@@ -92,6 +95,22 @@ export function sandboxAllowWrite(o: SandboxOpts): string[] {
   if (git) out.push(git);
   for (const c of SANDBOX_HOME_CACHES) out.push(join(home, c));
   for (const e of o.extra ?? []) out.push(e.startsWith("~/") ? join(home, e.slice(2)) : isAbsolute(e) ? e : resolve(home, e));
+  return [...new Set(out)];
+}
+
+/** Config socket extras: `~` expanded; a symlink adds its resolved target too (docker.sock -> ~/.docker/run/docker.sock). */
+export function sandboxExtraSockets(extra: readonly string[], homeDir?: string): string[] {
+  const home = homeDir ?? homedir();
+  const out: string[] = [];
+  for (const e of extra) {
+    const p = e === "~" ? home : e.startsWith("~/") ? join(home, e.slice(2)) : isAbsolute(e) ? e : resolve(home, e);
+    out.push(p);
+    try {
+      out.push(realpathSync(p));
+    } catch {
+      /* missing: keep the literal path only */
+    }
+  }
   return [...new Set(out)];
 }
 
@@ -158,6 +177,7 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
         "/private/tmp",
         paiSocketPath(),
         aibrokerSocketPath(),
+        ...sandboxExtraSockets(cfg.allowUnixSockets ?? [], o.home),
       ],
       allowLocalBinding: true,
     },
