@@ -2124,6 +2124,30 @@ export function readWorkersCached(path: string = paiConfigFilePath()): WorkersCo
  * only the entries that changed are touched) and stripped from the JSON
  * `workers` section; everything else still writes to JSON as before.
  */
+/**
+ * Fail-loud check after a workers.yaml write: re-read the file and confirm that
+ * every provider the caller removed is gone from it and every provider the
+ * caller added is in it. A write that silently did nothing must never be
+ * reported as success.
+ */
+export function verifyProvidersLanded(yamlPath: string, workers: WorkersConfig, baseline: WorkersYamlData | undefined): void {
+  if (!baseline) return;
+  const onDisk = userWorkersYamlRaw(yamlPath).providers;
+  const names = new Set(
+    onDisk && typeof onDisk === "object" && !Array.isArray(onDisk) ? Object.keys(onDisk as object) : []
+  );
+  for (const name of Object.keys(baseline.providers)) {
+    if (!(name in workers.providers) && names.has(name)) {
+      throw new WorkersConfigError(`provider "${name}" is still in ${yamlPath} after the write — the removal did not land`);
+    }
+  }
+  for (const name of Object.keys(workers.providers)) {
+    if (!(name in baseline.providers) && !names.has(name)) {
+      throw new WorkersConfigError(`provider "${name}" is not in ${yamlPath} after the write — the change did not land`);
+    }
+  }
+}
+
 export function writeWorkersSection(
   raw: Record<string, unknown>,
   workers: WorkersConfig,
@@ -2132,7 +2156,9 @@ export function writeWorkersSection(
   const yamlPath = workersYamlPath();
   const usingYaml = existsSync(yamlPath);
   if (usingYaml) {
-    writeWorkersYaml(yamlPath, workersYamlDataOf(workers), yamlBaselines.get(workers));
+    const baseline = yamlBaselines.get(workers);
+    writeWorkersYaml(yamlPath, workersYamlDataOf(workers), baseline);
+    verifyProvidersLanded(yamlPath, workers, baseline);
   }
   const jsonWorkers = usingYaml
     ? {
