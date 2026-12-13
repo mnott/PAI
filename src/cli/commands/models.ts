@@ -93,7 +93,8 @@ export const modelsCommand: CommandDef = {
       const { defaultDeps, runtimeStartStop, runtimeSwitch } = await import("../../router/cockpit-actions.js");
       const r = op === "switch" ? await runtimeSwitch(runtime, defaultDeps()) : await runtimeStartStop(runtime, op, defaultDeps(), { model: typeof ctx.opts.model === "string" ? ctx.opts.model : undefined, caller: "pai models", allowStopped: true });
       process.stdout.write(r.message + "\n");
-      if (!r.ok) process.exitCode = 1;
+      // 2 = nothing configured to run; 1 = the command failed or the runtime never became ready
+      if (!r.ok) process.exitCode = /^no (start|stop) command configured/.test(r.message) ? 2 : 1;
       return;
     }
     const inv = ctx.opts.fresh ? await computeInventory(readInventoryInput()) : await currentInventory();

@@ -23,6 +23,7 @@ import { isLoopbackProvider } from "./run-env.js";
 import { isLocalCandidate, providerHostPort } from "./local-provider.js";
 import { readLocalConfig } from "./local-tiers.js";
 import { workersYamlPath } from "./workers-config.js";
+import { readRuntimeCommands } from "./model-runtimes.js";
 
 export const MODEL_INVENTORY_REFRESH_MS = 30_000;
 export const MODEL_INVENTORY_MAX_AGE_MS = 90_000;
@@ -578,8 +579,15 @@ export function modelLabel(labels: Record<string, unknown>, runtime: string, mod
   return typeof v === "string" ? v : "";
 }
 
+/** A stopped runtime can be started when it has a configured start command or is a catalogue tier. */
+function defaultStartable(): (r: InventoryRuntime) => boolean {
+  let cmds: Record<string, { start?: string }> = {};
+  try { cmds = readRuntimeCommands(); } catch { /* unreadable config: treat all as startable below */ return () => true; }
+  return (r) => !!r.tier || !!cmds[r.name]?.start;
+}
+
 /** One row per model (a runtime with no models gets one row); loaded models come first, then installed-only ones, stopped runtimes last. */
-export function inventoryRows(inv: ModelInventory, labels: Record<string, unknown> = readModelLabels()): string[][] {
+export function inventoryRows(inv: ModelInventory, labels: Record<string, unknown> = readModelLabels(), startable: (r: InventoryRuntime) => boolean = defaultStartable()): string[][] {
   const rows: string[][] = [];
   const rank = (r: InventoryRuntime): number => (r.status === "stopped" ? 2 : r.models.some((m) => m.loaded) ? 0 : 1);
   const ordered = [...inv.runtimes].sort((a, b) => rank(a) - rank(b));
@@ -587,7 +595,7 @@ export function inventoryRows(inv: ModelInventory, labels: Record<string, unknow
     const port = r.port != null ? String(r.port) : "-";
     if (r.status === "stopped") {
       // stopped runtimes collapse to one row
-      rows.push([r.name, r.status, r.models.map((m) => m.model).join(", ") || "-", modelLabel(labels, r.name) || "-", [...new Set(r.models.map((m) => m.kind))].join(", ") || "-", "-", r.users.join(", ") || "-", port]);
+      rows.push([r.name, startable(r) ? r.status : "stopped (not startable)", r.models.map((m) => m.model).join(", ") || "-", modelLabel(labels, r.name) || "-", [...new Set(r.models.map((m) => m.kind))].join(", ") || "-", "-", r.users.join(", ") || "-", port]);
       continue;
     }
     const status = r.status === "idle" ? "available (loads on first request)" : r.status;

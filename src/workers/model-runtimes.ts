@@ -120,6 +120,8 @@ export interface RuntimeOpDeps {
   spawnDetached: (cmd: string, logPath: string) => { exit: Promise<{ code: number | null }> };
   /** a ready URL answered 2xx */
   getUrl: (url: string) => Promise<boolean>;
+  /** a real 1-token chat request against the runtime behind a `/v1/models` ready URL (a server may answer /v1/models while the model still loads: 503 on chat); absent = the URL alone decides */
+  chatProbe?: (modelsUrl: string) => Promise<boolean>;
   /** a ready command: resolves its exit code */
   runCmd: (cmd: string, timeoutMs?: number) => Promise<number | null>;
   now: () => number;
@@ -195,6 +197,38 @@ const killGroup = (pid: number | undefined): void => {
   try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
 };
 
+/** Is `url` an OpenAI-style model list (…/v1/models)? Only those can be upgraded to a chat probe. */
+export const isModelsUrl = (url: string): boolean => /\/v1\/models\/?(\?.*)?$/.test(url.trim());
+
+/** Real readiness: /v1/models answers AND a 1-token chat/completions (else messages) request against the first listed model id succeeds. */
+export async function liveChatProbe(modelsUrl: string): Promise<boolean> {
+  const sig = () => AbortSignal.timeout(RUNTIME_PROBE_TIMEOUT_MS);
+  try {
+    const r = await fetch(modelsUrl, { signal: sig() });
+    if (!r.ok) return false;
+    const j = (await r.json()) as { data?: Array<{ id?: unknown }> };
+    const id = j.data?.find((m) => typeof m.id === "string")?.id;
+    if (typeof id !== "string") return false;
+    const base = modelsUrl.trim().replace(/\/models\/?(\?.*)?$/, "");
+    const post = (path: string, body: unknown) =>
+      fetch(base + path, { method: "POST", headers: { "content-type": "application/json", "x-api-key": "local", authorization: "Bearer local", "anthropic-version": "2023-06-01" }, body: JSON.stringify(body), signal: sig() });
+    const msgs = [{ role: "user", content: "hi" }];
+    const c = await post("/chat/completions", { model: id, messages: msgs, max_tokens: 1, stream: false });
+    if (c.ok) return true;
+    if (c.status !== 404 && c.status !== 405) return false;
+    return (await post("/messages", { model: id, messages: msgs, max_tokens: 1 })).ok;
+  } catch {
+    return false;
+  }
+}
+
+/** One readiness check of a ready URL/command; a models URL additionally needs a working 1-token chat. */
+export async function readyOnce(ready: string, deps: RuntimeOpDeps): Promise<boolean> {
+  if (!readyIsUrl(ready)) return (await deps.runCmd(ready)) === 0;
+  if (!(await deps.getUrl(ready))) return false;
+  return deps.chatProbe && isModelsUrl(ready) ? deps.chatProbe(ready) : true;
+}
+
 /** The production deps: one shell run through a detached child, output appended to the runtime's log. */
 export const liveRuntimeOpDeps: RuntimeOpDeps = {
   runShell(cmd, logPath, timeoutMs = RUNTIME_STOP_TIMEOUT_MS) {
@@ -244,6 +278,7 @@ export const liveRuntimeOpDeps: RuntimeOpDeps = {
       return false;
     }
   },
+  chatProbe: liveChatProbe,
   runCmd(cmd, timeoutMs = RUNTIME_PROBE_TIMEOUT_MS) {
     return new Promise((resolve) => {
       const child = spawn(cmd, { shell: true, env: userToolEnv(), detached: true, stdio: "ignore" });
@@ -302,8 +337,7 @@ export async function waitReady(
   const deadline = deps.now() + timeoutMs;
   for (;;) {
     if (abort()) return false;
-    const ok = readyIsUrl(ready) ? await deps.getUrl(ready) : (await deps.runCmd(ready)) === 0;
-    if (ok) return true;
+    if (await readyOnce(ready, deps)) return true;
     if (deps.now() >= deadline) return false;
     await deps.sleep(pollMs);
   }
@@ -340,7 +374,7 @@ export async function runRuntimeOp(
   const sport = runtimePort(cmd);
   if (sport && deps.listeners) {
     const held = await deps.listeners(sport);
-    const answering = held.length > 0 && cmd.ready ? (readyIsUrl(cmd.ready) ? await deps.getUrl(cmd.ready) : (await deps.runCmd(cmd.ready)) === 0) : false;
+    const answering = held.length > 0 && cmd.ready ? await readyOnce(cmd.ready, deps) : false;
     if (held.length && !answering) await waitDrained(sport, held, deps, false, opts.drainTimeoutMs);
   }
   // start: the command is usually a server that never exits, so it is spawned, not awaited;
@@ -357,9 +391,10 @@ export async function runRuntimeOp(
       ? `${runtime} start exited (127): command not found — use an absolute path or fix PATH; see ${logPath}`
       : `${runtime} start exited (${exitCode ?? "signal"}); see ${logPath}`;
   if (cmd.ready) {
+    const t0 = deps.now();
     const up = await waitReady(cmd.ready, deps, opts.readyTimeoutMs, undefined, died);
     if (died()) return { ok: false, message: diedMsg() };
-    return up ? { ok: true, message: `${runtime} up (${cmd.ready})` } : { ok: false, message: `${runtime} not ready after ${Math.round((opts.readyTimeoutMs ?? RUNTIME_READY_TIMEOUT_MS) / 1000)} s; see ${logPath}` };
+    return up ? { ok: true, message: `${runtime} up (${cmd.ready}) — ready in ${((deps.now() - t0) / 1000).toFixed(1)} s` } : { ok: false, message: `${runtime} not ready after ${Math.round((opts.readyTimeoutMs ?? RUNTIME_READY_TIMEOUT_MS) / 1000)} s; see ${logPath}` };
   }
   return { ok: true, message: `${runtime} started — ${logPath}` };
 }

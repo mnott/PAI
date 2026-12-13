@@ -42,7 +42,7 @@ import type { JobRunProgress } from "../memory/job-progress.js";
 import { memoryRunLog, runningMemoryJob } from "./cockpit-memory.js";
 import { cockpitLayout } from "./cockpit-layout.js";
 import { connect as netConnect } from "node:net";
-import { RUNTIME_READY_TIMEOUT_MS, liveRuntimeOpDeps, readRuntimeCommands, readyIsUrl, runRuntimeOp, runtimeLogFile, exclusivePeers, exclusiveRefusalText, readSwitchParked, writeSwitchParked, markRuntimeStopped, clearRuntimeStopped, isRuntimeStopped, type RuntimeCommands, type RuntimeOpDeps } from "../workers/model-runtimes.js";
+import { RUNTIME_READY_TIMEOUT_MS, liveRuntimeOpDeps, readRuntimeCommands, readyIsUrl, readyOnce, runRuntimeOp, runtimeLogFile, exclusivePeers, exclusiveRefusalText, readSwitchParked, writeSwitchParked, markRuntimeStopped, clearRuntimeStopped, isRuntimeStopped, type RuntimeCommands, type RuntimeOpDeps } from "../workers/model-runtimes.js";
 
 export const COCKPIT_ACTION_EVENT = "COCKPIT-ACTION";
 export const RUNTIME_START_EVENT = "RUNTIME-START";
@@ -264,7 +264,7 @@ export async function runtimeOpRefusal(
   if (running) return op === "start" ? `${runtime} is already starting (job ${running.id})` : `${runtime} is already stopping (job ${running.id})`;
   const c = commands[runtime];
   if (op === "start" && c?.ready && kind !== "docker-model-runner") {
-    const up = readyIsUrl(c.ready) ? await ops.getUrl(c.ready) : (await ops.runCmd(c.ready)) === 0;
+    const up = await readyOnce(c.ready, ops);
     if (up) return `${runtime} is already running (${c.ready})`;
   }
   return null;
@@ -419,7 +419,7 @@ async function runtimeIsUp(runtime: string, commands: Record<string, RuntimeComm
   const ready = commands[runtime]?.ready;
   if (!ready) return false;
   const ops = deps.runtimeOps ?? liveRuntimeOpDeps;
-  return readyIsUrl(ready) ? ops.getUrl(ready) : (await ops.runCmd(ready)) === 0;
+  return readyOnce(ready, ops);
 }
 
 /** Requests running or waiting on a provider's engines (keys `<provider>` / `<provider>#<n>`). */
