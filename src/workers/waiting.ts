@@ -140,8 +140,10 @@ export function waitOnResultLine(text: string): string | null {
   return still ? `still running after ${still[1]} (pid ${still[2]}), waiting again` : null;
 }
 
-/** `started in the background: <cmd>` for a Bash call that detaches a job (`nohup … &`); null otherwise. */
+/** `started in the background: <cmd>` for a Bash call that detaches a job (`nohup … &` or `( CMD; echo $? > rc ) … &`); null otherwise. */
 export function detachedLine(command: string): string | null {
   const m = /\bnohup\s+([\s\S]*?)(?:\s+>\s*\S+(?:\s+2>&1)?)?\s*(?<![>&])&(?![&\d])/.exec(command);
-  return m ? `started in the background: ${shortCmd(m[1])}` : null;
+  if (m) return `started in the background: ${shortCmd(m[1])}`;
+  const g = /^\s*\(\s*([^;()]+?)\s*;\s*echo \$\?\s*>[^)]*\)[^&]*(?<![>&])&(?![&\d])/.exec(command);
+  return g ? `started in the background: ${shortCmd(g[1])}` : null;
 }

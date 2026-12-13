@@ -894,7 +894,7 @@ export function busyLoopReason(command: string): string | null {
   // `while :; do :; done` anywhere a background follows it: `sh -c '…' &`, `setsid sh -c '…' &` and the
   // function-body form all hide the loop behind quotes or a `&` that closes an OUTER command, where the
   // text regex above cannot pair loop with background. A quoted payload is a spinner only when every
-  // `… &` inside it ends in a busy loop (the documented nohup job recipe stays allowed).
+  // `… &` inside it ends in a busy loop (the documented detached job recipe stays allowed).
   if (/\S\s*&/.test(text)) {
     for (const m of text.matchAll(BUSY_LOOP_ANY_RE)) {
       if (busyLoopBody(m[2] ?? m[3] ?? "")) return BUSY_LOOP_REASON;
@@ -940,13 +940,16 @@ function longestTimeoutSecs(segs: Segment[]): number {
   return longest;
 }
 
-/** Deny a foreground command that would block longer than 2 min; `nohup …` segments are the detached launch and exempt. Heredoc bodies never count: their text is data, not commands. */
+/** The nohup-free detached launch `( CMD; echo $? > rc ) > log 2>&1 &`: a parenthesised group followed by redirects and a lone `&`. */
+const DETACHED_GROUP_RE = /\((?:[^()]|\$\([^()]*\))*\)(?:\s*\d*>>?\s*&?\S+)*\s*&(?!&)/g;
+
+/** Deny a foreground command that would block longer than 2 min; `nohup …` segments and backgrounded `( … ) &` groups are the detached launch and exempt. Heredoc bodies never count: their text is data, not commands. */
 function longWaitReason(command: string, segs: Segment[]): string | null {
   const fg = segs.filter((s) => s.words[0] !== "nohup");
   const t = longestTimeoutSecs(fg);
   if (t > MAX_FOREGROUND_SECS) return `timeout ${t}s blocked: ${WAIT_REASON_TAIL}`;
   // Quoted text and nohup launches are not foreground sleeps; loops count at least one sleep floor (one parser: totalSleepSecs).
-  const bare = blankHeredocBodies(command).replace(/'[^']*'|"[^"]*"/g, "''").replace(/\bnohup\b[^;&|\n]*/g, "");
+  const bare = blankHeredocBodies(command).replace(/'[^']*'|"[^"]*"/g, "''").replace(/\bnohup\b[^;&|\n]*/g, "").replace(DETACHED_GROUP_RE, "");
   const s = totalSleepSecs(bare);
   if (s > MAX_FOREGROUND_SECS) return `sleep ${s}s blocked: ${WAIT_REASON_TAIL}`;
   return null;
