@@ -992,6 +992,16 @@ describe("utilization gate (targetUtilization, slackSlots)", () => {
     expect(await gateFor("h1", [], { util: () => hot, tier: "high" })).toBe("waiting");
     expect(await gateFor("f1", [], { util: () => hot, priority: "front" })).toBe("admitted");
   });
+  it("a benchmark label skips the memory gate (admitted), a normal label still waits", async () => {
+    const { skipsUtilizationGate } = await import("../daemon/battery-guard.js");
+    const over = async () => ({ ...calm, usedGb: 0.8 * 128 + 1 });
+    const g = (label: string) => Promise.race([
+      capacityGate({ logDir: mkdtempSync(join(dir, "u-")), self: { id: "b1", provider: "fakeA" }, cap: 3, config: {}, isAlive: () => true, load: () => [], now: () => QNOW, sleep: () => new Promise((x) => setTimeout(x, 5)), ...(skipsUtilizationGate(label) ? {} : { utilization: over }) }).then(() => "admitted"),
+      new Promise((x) => setTimeout(() => x("waiting"), 150)),
+    ]);
+    expect(await g("real session-move-selectors c6-real-rep1 bench")).toBe("admitted");
+    expect(await g("fix the thing")).toBe("waiting");
+  });
   it("memory above 0.8 x the budget holds the job", async () => {
     expect(await gateFor("n1", [], { util: () => ({ ...calm, usedGb: 0.8 * 128 + 1 }) })).toBe("waiting");
   });

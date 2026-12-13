@@ -253,6 +253,11 @@ export function isSmokeLabel(label: string | undefined | null): boolean {
   return label === SMOKE_LABEL;
 }
 
+/** Smoke and benchmark runs skip the utilization/memory gate: the server under test owns the memory (prefix cache) and a restart would invalidate the measurement. */
+export function skipsUtilizationGate(label: string | undefined | null): boolean {
+  return isSmokeLabel(label) || isBenchmarkLabel(label);
+}
+
 /** Percent per minute lost over the last `windowReadings` readings; null when too short or not falling. */
 export function drainRatePctPerMin(readings: BatteryReading[], windowReadings: number): number | null {
   const win = readings.filter((x) => x.pct !== null).slice(-windowReadings);
