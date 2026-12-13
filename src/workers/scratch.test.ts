@@ -2,7 +2,7 @@ import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyScratchEnv, applySlotTmpEnv, removeScratch, sandboxTmpdir, scratchPromptLine, slotTmpRoot } from "./scratch.js";
+import { applyScratchEnv, applySlotTmpEnv, removeScratch, sandboxTmpdir, scratchPromptLine, slotTmpRoot, withScratchTmpdir } from "./scratch.js";
 
 describe("applyScratchEnv", () => {
   it("roots the Claude Code sandbox tmpdir in each run's own scratch dir", () => {
@@ -44,5 +44,23 @@ describe("pool slot tmp env", () => {
       rmSync(slotTmpRoot(na), { recursive: true, force: true });
       rmSync(slotTmpRoot(nb), { recursive: true, force: true });
     }
+  });
+});
+
+describe("withScratchTmpdir", () => {
+  it("applyScratchEnv exports the scratch path and the hook prefix makes $TMPDIR per-run despite the sandbox reset", () => {
+    const e: Record<string, string | undefined> = {};
+    const id = `t-${process.pid}-c`;
+    try {
+      const d = applyScratchEnv(e, id);
+      expect(e.PAI_WORKER_SCRATCH).toBe(d);
+      expect(withScratchTmpdir("echo $TMPDIR", e.PAI_WORKER_SCRATCH)).toBe(`export TMPDIR='${d}'; echo $TMPDIR`);
+    } finally {
+      removeScratch(id);
+    }
+  });
+  it("leaves the command alone without a scratch, and quotes a quote", () => {
+    expect(withScratchTmpdir("ls", undefined)).toBe("ls");
+    expect(withScratchTmpdir("ls", "/a'b")).toBe(`export TMPDIR='/a'\\''b'; ls`);
   });
 });

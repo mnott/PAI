@@ -41,6 +41,7 @@ import { recordToolError } from "../../../workers/tool-errors.js";
 import { requestLoopStop } from "../../../workers/loop-stop.js";
 import { isTestCommand, wrapTestCommand } from "../../../workers/hang-probe.js";
 import { capBashCommand } from "../../../workers/priority.js";
+import { withScratchTmpdir } from "../../../workers/scratch.js";
 import { type WorkerGuardContext, type WorkerGuardInput } from "../lib/worker-guard.js";
 
 function git(cwd: string, args: string[]): string | null {
@@ -305,11 +306,13 @@ async function main(): Promise<void> {
   const capped = (input: Record<string, unknown>): Record<string, unknown> => {
     const c = (input as { command?: unknown }).command;
     if (input_is_bash && isWorkerSession() && typeof c === "string") {
+      let cmd = c;
       try {
-        return { ...input, command: capBashCommand(c, readWorkersSection().workers.priority) };
+        cmd = capBashCommand(c, readWorkersSection().workers.priority);
       } catch {
-        return input;
+        /* uncapped */
       }
+      return { ...input, command: withScratchTmpdir(cmd, process.env.PAI_WORKER_SCRATCH) };
     }
     return input;
   };
