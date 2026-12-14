@@ -114,6 +114,8 @@ export interface TriggerInput {
   salvaged?: boolean;
   reportValid?: boolean;
   checksFailed?: boolean;
+  /** The run's exit code: 0 with a valid report is a usable end, and the context-fraction trigger does not fire on it. */
+  exitCode?: number | null;
   /** The run ended on an unparsed tool-call block: an instrument fault, not a model failure. */
   instrumentFault?: boolean;
 }
@@ -133,7 +135,11 @@ export function detectTrigger(i: TriggerInput): Trigger | null {
   const frac = cfg.contextFraction;
   const on = (k: TriggerKind) => cfg.triggers.includes(k);
   const pct = contextPercentOf(i.contextTokens, i.contextWindow);
-  if (on("context") && i.contextTokens && i.contextWindow && i.contextTokens > frac * i.contextWindow) {
+  // high context alone does not escalate a run that ended usefully (exit 0 with a valid AG2 report):
+  // the result stands, re-running it one tier up would only duplicate it (2026-12-14: two rc=0 runs
+  // at context 81%/89% were escalated and redone). "prompt too long" still escalates regardless.
+  const usableEnd = i.exitCode === 0 && i.reportValid === true;
+  if (on("context") && i.contextTokens && i.contextWindow && i.contextTokens > frac * i.contextWindow && !usableEnd) {
     return { kind: "context", reason: `context ${pct}%` };
   }
   if (on("context") && i.resultText && TOO_LONG.test(i.resultText)) return { kind: "context", reason: "prompt too long" };
