@@ -73,7 +73,7 @@ export interface WorkerStatus {
   provider: string;
   model: string;
   /** "asking": the run ended by asking its parent a question (src/workers/ask.ts) — terminal, never reconciled to lost; `pai worker answer <id>` resumes it. */
-  state: "queued" | "running" | "done" | "failed" | "review" | "killed" | "lost" | "deepfrozen" | "asking";
+  state: "queued" | "running" | "done" | "failed" | "review" | "killed" | "lost" | "deepfrozen" | "asking" | "discarded";
   started: string;
   updated: string;
   turns: number;

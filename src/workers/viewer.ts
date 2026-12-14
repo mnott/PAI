@@ -156,7 +156,7 @@ export function psOutput(
   const c = makeColor(color);
   const term = env.ITERM_SESSION_ID ?? "";
   reconcileStatuses(logDir, new Date(), 0);
-  const statuses = loadStatuses(logDir).filter((s) => !topic || s.topic === topic);
+  const statuses = loadStatuses(logDir).filter((s) => s.state !== "discarded" && (!topic || s.topic === topic));
   const scoped = showAll || !term ? statuses : statuses.filter((s) => workerInScope(s, term));
   const scopeLabel =
     showAll || !term
