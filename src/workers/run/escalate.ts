@@ -99,6 +99,7 @@ export async function tryEscalate(
     loopStopped: st.loopStopped,
     timedOut: st.timedOut,
     reportValid: st.reportValid,
+    exitCode: st.rc,
     failureWhy: failureWhy ?? undefined,
     keptForReview,
   });

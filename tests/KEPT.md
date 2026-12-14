@@ -146,3 +146,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/scratch.test.ts | a | parallel workers shared sandbox TMPDIR; per-run CLAUDE_CODE_TMPDIR |
 | src/cli/lib/aibroker-root.test.ts | a | mcpServers.aibroker could point at a different AIBroker checkout than the launchd daemon runs; plist-root derivation and mismatch check |
 | src/workers/providers-write.test.ts | b | 2026-12-13 'pai worker providers remove' printed removed but workers.yaml stayed unchanged (38 providers); proves mutations land in workers.yaml and a no-op write fails loud |
+| src/workers/escalation.test.ts | a | context-fraction trigger re-ran finished runs: two rc=0 runs with valid reports at context 81%/89% were escalated and redone (2026-12-14); pins that a usable end (exit 0 + valid report) is not escalated by the context trigger while prompt-too-long and unfinished runs still escalate |
