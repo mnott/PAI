@@ -1200,6 +1200,7 @@ export const workerLocalCommand: CommandDef = {
     "  stop MODEL|ID [--count N | --all]   stop instances (highest number first); refused while requests are in flight unless --yes\n" +
     "  status                    what is up\n" +
     "  off                       stop every local server\n" +
+    "  use PROVIDER              make PROVIDER the preferred local one: sets local: in workers.yaml and swaps it into the tier models in place (guarded, verified)\n" +
     "  MODEL                     deprecated alias of `start MODEL` (kept one release). It no longer stops the other models first.\n" +
     "Models are listed under local_tiers: in workers.yaml. This does not change where workers are routed (see `pai worker policy`).",
   args: [
@@ -1213,7 +1214,7 @@ export const workerLocalCommand: CommandDef = {
     { name: "force", type: "boolean", summary: "start: skip the memory check" },
     { name: "yes", type: "boolean", summary: "stop: even with requests in flight" },
   ],
-  examples: ["pai worker local", "pai worker local status", "pai worker local start big --count 2", "pai worker local stop big#2", "pai worker local off"],
+  examples: ["pai worker local", "pai worker local status", "pai worker local start big --count 2", "pai worker local stop big#2", "pai worker local off", "pai worker local use qwen4-mlx"],
   seeAlso: ["pai worker policy", "pai worker config path"],
   async run(ctx) {
     try {
@@ -1223,6 +1224,17 @@ export const workerLocalCommand: CommandDef = {
         const line = await sessionWorkersLine();
         if (line) out(line);
         return void out(localStatusLine(await currentLocalStatus()));
+      }
+      if (target === "use") {
+        if (!name) throw new LocalTierError("pai worker local use needs a provider name");
+        const { useLocalProvider } = await import("../../workers/workers-config.js");
+        if (ctx.dryRun) return void out(`would set local: ${name} in ${workersYamlPath()} and replace the previous local provider in the tier models`);
+        const { guardedEdit } = await import("../../config/config-guard.js");
+        const { liveProofDeps, liveReload } = await import("../../config/config-guard-live.js");
+        const g = await guardedEdit(() => useLocalProvider(name!), liveProofDeps(), liveReload, { files: ["workers.yaml"] });
+        if (g.reverted) throw new LocalTierError(`reverted: ${g.reason ?? "the change did not prove working"}`);
+        const r = g.value;
+        return void out(ok(`local: ${r.provider}${r.previous && r.previous !== r.provider ? ` (was ${r.previous}); tiers updated: ${r.tiers.join(", ") || "none"}` : ""}`));
       }
       const cfg = readLocalConfig(workersYamlPath());
       if (target === "status") return void (await printLocalStatus(cfg));

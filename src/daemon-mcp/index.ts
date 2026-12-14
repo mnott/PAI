@@ -126,7 +126,7 @@ import { deadlineLabel } from "../workers/deadline.js";
 import { endLabel } from "../workers/endreason.js";
 import { sayToWorker } from "../workers/operator.js";
 import { handoffFromInside, readInbox } from "../workers/handoff.js";
-import { workerModel } from "./tools/worker-model.js";
+import { workerModel, workerLocalUse } from "./tools/worker-model.js";
 import { realSessionProfileDeps, sessionProfileGet, sessionProfileSet } from "./tools/session-profile.js";
 import { configList, configGet, configSet, configUnset } from "./tools/config.js";
 import { workerCapability } from "./tools/worker-capability.js";
@@ -1477,6 +1477,13 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
       model: z.string().optional().describe("The new model id (required for set)."),
     },
     async (args) => workerModel(args)
+  );
+
+  server.tool(
+    "worker_local_use",
+    "Make a local provider the preferred one: sets local: in workers.yaml and swaps it into every tier models list that named the previous local provider. Refused for an unknown or non-local (not 127.0.0.1) provider; verified after the write.",
+    { provider: z.string().describe("Provider name, e.g. qwen4-mlx") },
+    async (args) => workerLocalUse(args)
   );
 
   const profileTarget = z.object({ provider: z.string(), model: z.string().optional().describe("default | fast | a model id") });

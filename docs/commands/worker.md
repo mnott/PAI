@@ -2065,6 +2065,7 @@ Without TARGET: one line with the running local model (the daemon's answer, `--l
   stop MODEL|ID [--count N | --all]   stop instances (highest number first); refused while requests are in flight unless --yes
   status                    what is up
   off                       stop every local server
+  use PROVIDER              make PROVIDER the preferred local one: sets local: in workers.yaml and swaps it into the tier models in place (guarded, verified)
   MODEL                     deprecated alias of `start MODEL` (kept one release). It no longer stops the other models first.
 Models are listed under local_tiers: in workers.yaml. This does not change where workers are routed (see `pai worker policy`).
 
@@ -2087,6 +2088,7 @@ pai worker local status
 pai worker local start big --count 2
 pai worker local stop big#2
 pai worker local off
+pai worker local use qwen4-mlx
 ```
 
 See also: `pai worker policy`, `pai worker config path`

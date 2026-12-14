@@ -1153,3 +1153,64 @@ export function inlineWorkersYamlKeys(opts: { dryRun?: boolean } = {}): InlineKe
   }
   return { yamlPath, inlined, dryRun: !!opts.dryRun };
 }
+
+// ---------------------------------------------------------------------------
+// Preferred local provider (`pai worker local use`)
+// ---------------------------------------------------------------------------
+
+export interface UseLocalResult {
+  previous: string | null;
+  provider: string;
+  /** Tier ids whose models list had the previous local provider replaced. */
+  tiers: string[];
+}
+
+/**
+ * Make `provider` the preferred local one: set the root `local:` key and, in every tier whose models list names the
+ * previous local provider, replace that entry in place. Edits the user's document (comments kept), writes through
+ * writeWorkersYamlText (validated, atomic) and re-reads the file to confirm; throws when the provider is unknown or
+ * not on loopback, or when the write did not land.
+ */
+export function useLocalProvider(provider: string, yamlPath: string = workersYamlPath()): UseLocalResult {
+  const eff = parseWorkersYamlDocument(effectiveWorkersYamlDoc(yamlPath), yamlPath);
+  const p = eff.providers[provider];
+  if (!p) {
+    throw new WorkersConfigError(`no provider named "${provider}" (configured: ${Object.keys(eff.providers).join(", ") || "none"})`);
+  }
+  if (!isLocalProvider(p.baseUrl)) {
+    throw new WorkersConfigError(`provider "${provider}" is not local (${p.baseUrl || "no url"} is not a 127.0.0.1 address)`);
+  }
+  const effRaw = effectiveWorkersYamlRaw(yamlPath);
+  const previous = effRaw.local === undefined || effRaw.local === null ? null : String(effRaw.local);
+  const doc = existsSync(yamlPath) ? parseDocument(readFileSync(yamlPath, "utf8")) : new Document({});
+  doc.set("local", provider);
+  const changed: string[] = [];
+  const tiers = doc.get("tiers", true);
+  if (previous && previous !== provider && isSeq(tiers)) {
+    for (const t of tiers.items) {
+      if (!isMap(t)) continue;
+      const models = t.get("models", true);
+      if (!isSeq(models)) continue;
+      let hit = false;
+      for (const m of models.items) {
+        if (isScalar(m) && m.value === previous) {
+          m.value = provider;
+          hit = true;
+        }
+      }
+      if (hit) changed.push(String(t.get("id") ?? t.get("name") ?? changed.length));
+    }
+  }
+  writeWorkersYamlText(yamlPath, String(doc));
+  const after = userWorkersYamlRaw(yamlPath);
+  if (String(after.local) !== provider) {
+    throw new WorkersConfigError(`local: is not "${provider}" in ${yamlPath} after the write — the change did not land`);
+  }
+  if (previous && previous !== provider) {
+    const left = (Array.isArray(after.tiers) ? after.tiers : []).filter(
+      (t) => t && typeof t === "object" && Array.isArray((t as { models?: unknown }).models) && ((t as { models: unknown[] }).models).includes(previous)
+    );
+    if (left.length) throw new WorkersConfigError(`tier models still name "${previous}" in ${yamlPath} after the write`);
+  }
+  return { previous, provider, tiers: changed };
+}
