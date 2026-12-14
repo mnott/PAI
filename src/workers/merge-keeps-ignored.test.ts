@@ -288,3 +288,30 @@ describe("gitPaths: special file names", () => {
     expect(git(repo, ["diff", "--cached", "--name-only", "-z"]).split("\0").filter(Boolean).sort()).toEqual([...names].sort());
   });
 });
+
+describe("discardWorker", () => {
+  it("closes an in-place worker (no branch): state discarded, ledger line, branch workers unchanged", async () => {
+    const { discardWorker } = await import("./worktree.js");
+    const { repo, logDir } = setup("dw-branch");
+    saveStatus(logDir, {
+      id: "dw-inplace", pid: 99999, label: "x", cwd: repo, term: "", provider: "p", model: "m", state: "review",
+      started: "2026-11-17 00:00:00", updated: "2026-11-17 00:00:00", turns: 1, tools: 0, last: "", rc: 143, secs: 1,
+    } as WorkerStatus);
+    expect(discardWorker(logDir, "dw-inplace")).toContain("closed");
+    expect(loadStatus(logDir, "dw-inplace")?.state).toBe("discarded");
+
+    // a worker with a branch still goes through the worktree path
+    expect(discardWorker(logDir, "dw-branch")).toContain("branch worker/dw-branch deleted");
+    expect(loadStatus(logDir, "dw-branch")?.branch).toBeNull();
+    expect(loadStatus(logDir, "dw-branch")?.state).toBe("done");
+  });
+  it("refuses a running in-place worker", async () => {
+    const { discardWorker } = await import("./worktree.js");
+    const { repo, logDir } = setup("dw-x");
+    saveStatus(logDir, {
+      id: "dw-run", pid: 99999, label: "x", cwd: repo, term: "", provider: "p", model: "m", state: "running",
+      started: "2026-11-17 00:00:00", updated: "2026-11-17 00:00:00", turns: 1, tools: 0, last: "", rc: null, secs: 1,
+    } as WorkerStatus);
+    expect(() => discardWorker(logDir, "dw-run")).toThrow(/kill it first/);
+  });
+});

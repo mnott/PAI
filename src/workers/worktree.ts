@@ -3458,6 +3458,13 @@ export function discardWorker(logDir: string, id: string): string {
     const msg = discardBranchOnly(logDir, id);
     if (msg) return msg;
   }
+  // an in-place worker (no branch to salvage) is closed by its status alone
+  if (cur && !cur.resumedBy && !cur.branch && !cur.worktreeDir) {
+    if (cur.state === "running" || cur.state === "queued") throw new Error(`worker ${id} is ${cur.state}; kill it first`);
+    saveStatus(logDir, { ...cur, state: "discarded" });
+    appendLedger(ledgerPath(logDir), "WORKER-DISCARD", { id, was: cur.state, why: "no-branch" });
+    return `discarded worker ${id}: it ran in place (was ${cur.state}), closed`;
+  }
   const st = mustHaveBranch(logDir, id);
   removeScratch(id);
   if (isSlotWorktree(st.worktreeDir!)) {
