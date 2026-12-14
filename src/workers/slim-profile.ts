@@ -38,7 +38,7 @@ import { claudeHomeDir } from "../config/pai-home.js";
 import { isLoopbackUrl } from "../utils/loopback.js";
 import { localCompactWindow } from "./run-env.js";
 import { writePrivateFile } from "./settings-file.js";
-import { sandboxSettings, sandboxShimDir, sandboxShimEnv } from "./sandbox.js";
+import { sandboxSettings, sandboxShimDir, sandboxShimEnv, sandboxXcodeEnv } from "./sandbox.js";
 import { claudeJsonPath } from "../config/claude-json.js";
 import { readMcpServers, runMcpConfigPath, writeScrubbedMcpConfig } from "./mcp.js";
 
@@ -170,10 +170,10 @@ function sandboxFor(logDir: string, cwd: string | undefined, env: NodeJS.Process
   return sandboxSettings(readWorkersSection().workers.sandbox, { cwd, logDir, className }, env);
 }
 
-/** PATH with the shims first plus RSYNC_RSH when the run is sandboxed with network open; else undefined. */
-export function sandboxShimPath(logDir: string, cwd: string | undefined, env: NodeJS.ProcessEnv, className?: string): { PATH: string; RSYNC_RSH: string } | undefined {
+/** PATH with the shims first plus RSYNC_RSH when the run is sandboxed with network open; else undefined. Also PAI_SWIFTPM_SANDBOX=1 (the swift shim passes through for xcodebuild's toolchain). */
+export function sandboxShimPath(logDir: string, cwd: string | undefined, env: NodeJS.ProcessEnv, className?: string): { PATH: string; RSYNC_RSH: string } & Record<string, string> | undefined {
   const dir = sandboxShimDir(readWorkersSection().workers.sandbox, { cwd, logDir, className }, env);
-  return dir ? sandboxShimEnv(dir, env.PATH) : undefined;
+  return dir ? { ...sandboxShimEnv(dir, env.PATH), ...sandboxXcodeEnv(env) } : undefined;
 }
 
 function noteHookCommand(logDir: string): string | undefined {

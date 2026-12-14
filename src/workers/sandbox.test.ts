@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { paiHomePath } from "../config/pai-home.js";
 import { aibrokerSocketPath, paiSocketPath } from "../runtime-paths.js";
-import { sandboxAllowWrite, sandboxSettings, sandboxShimDir, sandboxShimEnv } from "./sandbox.js";
+import { sandboxAllowWrite, sandboxSettings, sandboxShimDir, sandboxShimEnv, sandboxXcodeEnv } from "./sandbox.js";
 import { slimProfileArgs } from "./slim-profile.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { rerunFromEnv, RERUN_OF_ENV } from "./reroute.js";
@@ -162,6 +162,27 @@ describe("worker sandbox", () => {
     const shimDir = join(process.cwd(), "scripts/sandbox-shims");
     const out = execFileSync(join(shimDir, "scp"), ["f", "h:/p"], { env: { PATH: "/usr/bin:/bin", PAI_SCP_SHIM_REAL: fake }, encoding: "utf8" });
     expect(out).toBe(`[-S][${shimDir}/ssh][f][h:/p]`);
+  });
+
+  it("swift shim adds --disable-sandbox to SwiftPM subcommands; PAI_SWIFTPM_SANDBOX passes through (xcodebuild toolchain)", () => {
+    const d = tmp();
+    const fake = join(d, "fake-swift");
+    writeFileSync(fake, '#!/bin/sh\nfor a in "$@"; do printf "[%s]" "$a"; done\n');
+    chmodSync(fake, 0o755);
+    const shim = join(process.cwd(), "scripts/sandbox-shims/swift");
+    const run = (env: Record<string, string>, ...args: string[]) =>
+      execFileSync(shim, args, { env: { PATH: "/usr/bin:/bin", PAI_SWIFT_SHIM_REAL: fake, ...env }, encoding: "utf8" });
+    expect(run({}, "package", "resolve")).toBe("[package][--disable-sandbox][resolve]");
+    expect(run({}, "build", "-c", "debug")).toBe("[build][--disable-sandbox][-c][debug]");
+    expect(run({}, "test", "FooTests")).toBe("[test][--disable-sandbox][FooTests]");
+    expect(run({}, "--version")).toBe("[--version]");
+    // xcodebuild-driven tools cannot take the flag (Xcode 26 honors no manifest-sandbox key): pass through
+    expect(run({ PAI_SWIFTPM_SANDBOX: "1" }, "package", "resolve")).toBe("[package][resolve]");
+  });
+
+  it("PAI_SWIFTPM_SANDBOX defaults to 1 for a sandboxed run and keeps an explicit value", () => {
+    expect(sandboxXcodeEnv({})).toEqual({ PAI_SWIFTPM_SANDBOX: "1" });
+    expect(sandboxXcodeEnv({ PAI_SWIFTPM_SANDBOX: "0" })).toEqual({ PAI_SWIFTPM_SANDBOX: "0" });
   });
 
   it("curl shim execs the override curl with all args", () => {

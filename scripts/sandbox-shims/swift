@@ -1,0 +1,21 @@
+#!/bin/sh
+# swift shim for sandboxed workers: SwiftPM wraps manifest evaluation in its own
+# sandbox-exec, and Seatbelt forbids a nested profile inside the worker sandbox
+# ("sandbox-exec: sandbox_apply: Operation not permitted", 2026-12-14, PDFNote
+# build). The worker's own Seatbelt sandbox still confines the whole process
+# tree, so the inner sandbox only ever restricted further: pass
+# --disable-sandbox to the SwiftPM subcommands that would apply it.
+# Xcode's xcodebuild package resolution has no such switch (no env, no honored
+# defaults key in Xcode 26); it needs PAI_SWIFTPM_SANDBOX=1, which turns the
+# shim into a pass-through for `xcodebuild`-driven tools.
+REAL="${PAI_SWIFT_SHIM_REAL:-/usr/bin/swift}"
+case "$1" in
+  package|build|run|test)
+    if [ -n "${PAI_SWIFTPM_SANDBOX:-}" ]; then
+      exec "$REAL" "$@"
+    fi
+    shift
+    exec "$REAL" "$1" --disable-sandbox "$@"
+    ;;
+esac
+exec "$REAL" "$@"
