@@ -514,11 +514,16 @@ export async function startDetachedWorker(
  * It returns once the new process announced its worker id; it throws when that process dies or never announces —
  * rerouteWorker then leaves the old run alone (a failed restart must not drop the job).
  */
+/** An in-place original (no worktree, no branch) continues in place: `--no-worktree`, so the run guard accepts its non-git cwd. */
+export function inPlaceArgs(st: { cwd?: string | null; worktreeDir?: string | null; branch?: string | null }): string[] {
+  return st.cwd && !st.worktreeDir && !st.branch ? ["--no-worktree"] : [];
+}
+
 export function defaultSpawn(logDir: string, start: typeof spawnSession = spawnSession, o: { attempts?: number; retryMs?: number; announceMs?: number } = {}): (s: SpawnSpec) => Promise<RerouteResult["queuedAtTarget"] | void> {
   return async (s) => {
     const st = loadStatus(logDir, s.id);
     if (!st) throw new Error(`no worker named "${s.id}" to restart`);
-    const args = ["worker", "run", "--provider", s.provider, ...(st.outputFormat && st.outputFormat !== "text" ? ["--output-format", st.outputFormat] : []), ...(s.model ? ["--model", s.model] : []), "--label", `${st.label} (rerouted)`, "--spec", s.specFile, ...(st.className ? ["--class", st.className] : []), ...(st.topic ? ["--topic", st.topic] : []), ...(st.cwd ? ["--cwd", st.cwd] : []), ...(st.now ? ["--now"] : [])]; // the continuation keeps the origin's urgency: --now passes a freeze (gate: a.priority front)
+    const args = ["worker", "run", "--provider", s.provider, ...(st.outputFormat && st.outputFormat !== "text" ? ["--output-format", st.outputFormat] : []), ...(s.model ? ["--model", s.model] : []), "--label", `${st.label} (rerouted)`, "--spec", s.specFile, ...(st.className ? ["--class", st.className] : []), ...(st.topic ? ["--topic", st.topic] : []), ...(st.cwd ? ["--cwd", st.cwd] : []), ...inPlaceArgs(st), ...(st.now ? ["--now"] : [])]; // the continuation keeps the origin's urgency: --now passes a freeze (gate: a.priority front)
     mkdirSync(join(logDir, "runs"), { recursive: true });
     const idFile = join(logDir, "runs", `rerun-${s.id}.id`);
     try {
