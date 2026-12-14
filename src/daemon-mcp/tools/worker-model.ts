@@ -14,6 +14,7 @@ import {
   resolveProviderName,
   setProviderModel,
 } from "../../workers/providers.js";
+import { useLocalProvider } from "../../workers/workers-config.js";
 import { error, text, type WorkerToolResult } from "./tool-result.js";
 
 export type { WorkerToolResult };
@@ -58,6 +59,16 @@ export function workerModel(args: WorkerModelArgs, configPath?: string): WorkerT
     const fresh = setProviderModel(name, capability, args.model, configPath);
     const p = getProviderOrNative(fresh, name);
     return text(`${name} ${capability} model: ${p?.models[capability] ?? "?"}`);
+  } catch (e) {
+    return error(e);
+  }
+}
+
+/** worker_local_use: `pai worker local use` for MCP callers. */
+export function workerLocalUse(args: { provider: string }, yamlPath?: string): WorkerToolResult {
+  try {
+    const r = useLocalProvider(args.provider, yamlPath);
+    return text(`local: ${r.provider}${r.previous && r.previous !== r.provider ? ` (was ${r.previous}); tiers updated: ${r.tiers.join(", ") || "none"}` : ""}`);
   } catch (e) {
     return error(e);
   }
