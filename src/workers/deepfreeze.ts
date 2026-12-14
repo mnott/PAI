@@ -22,7 +22,7 @@ import { queueDir } from "./capacity.js";
 import { readFreeze, realFreezeDeps, thawAll } from "./freeze.js";
 import { appendLedger as ledgerLine } from "./ledger.js";
 import { ledgerPath } from "./paths.js";
-import { HOST_TERM_ENV } from "./reroute.js";
+import { HOST_TERM_ENV, inPlaceArgs } from "./reroute.js";
 import { isChatPane, isLive, loadStatus, loadStatuses, ownsPid, saveStatus, type WorkerStatus } from "./status.js";
 
 export interface DeepWorker {
@@ -522,6 +522,7 @@ async function startOne(dir: string, w: DeepWorker, text: string, detached: type
         w.label,
         ...(w.className ? ["--class", w.className] : []),
         ...(w.cwd ? ["--cwd", w.cwd] : []),
+        ...inPlaceArgs(w),
         // the task goes in as -p; when a worktree still stands, prepend the notice naming it
         // (a `run` restart builds no worktree prompt of its own)
         ...(w.worktreeDir && existsSync(w.worktreeDir)
