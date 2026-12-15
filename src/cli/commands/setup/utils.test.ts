@@ -2,11 +2,13 @@
 
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+// readFileSync: used by the power-optin rule-parity test below.
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deepMergeUserWins, setupOptions } from "./utils.js";
 import { DICTATION_MODELS, dictationCurlCommand, dictationModelDirs, installedModelPath, readDictationModelId, writeDictationModelId } from "./dictation-models.js";
 import { stepDictation } from "./steps/20-dictation.js";
+import { powerSudoersInstallScript, powerSudoersText, parsePowerOptinFlags, powerSudoersRemoveScript } from "./power-optin.js";
 
 const USER = {
   storageBackend: "sqlite",
@@ -134,5 +136,55 @@ describe("dictation model step", () => {
       setupOptions.yes = false;
       setupOptions.dictationModel = undefined;
     }
+  });
+});
+
+describe("power opt-in sudoers rule", () => {
+  it("rule text lists exactly the pmset commands, no wildcards", () => {
+    const text = powerSudoersText("someone");
+    expect(text).toBe(
+      [0, 1, 2].map((m) => `someone ALL=(root) NOPASSWD: /usr/bin/pmset -a powermode ${m}`).join("\n") +
+      "\n" + [0, 1].map((d) => `someone ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep ${d}`).join("\n") + "\n",
+    );
+    expect(text).not.toContain("*");
+  });
+  it("install script validates and moves the temp file 0440 root:wheel", () => {
+    const script = powerSudoersInstallScript("someone");
+    expect(script).toContain("/usr/sbin/visudo -cf /tmp/pai-powermode.sudoers");
+    expect(script).toContain("/usr/sbin/chown root:wheel");
+    expect(script).toContain("/bin/chmod 0440");
+    expect(script).toContain("/bin/mv /tmp/pai-powermode.sudoers /etc/sudoers.d/pai-powermode");
+    expect(script).not.toContain("*");
+    expect(powerSudoersRemoveScript).toBe("/bin/rm -f /etc/sudoers.d/pai-powermode");
+  });
+  it("the rule matches the menubar app's Swift sudoersText (one source of commands)", () => {
+    const swift = readFileSync(new URL("../../../../apps/menubar/Sources/PAIMenuBarCore/Power.swift", import.meta.url), "utf8");
+    // Swift: let cmds = (0...2).map { "/usr/bin/pmset -a powermode \($0)" } + (0...1).map { "/usr/bin/pmset -a disablesleep \($0)" }
+    const m = /let cmds = \(0\.\.\.2\)\.map \{ "([^"]+)" \} \+ \(0\.\.\.1\)\.map \{ "([^"]+)" \}/.exec(swift);
+    expect(m, "Power.swift sudoersText command templates changed; update powerSudoersText to match").toBeTruthy();
+    const expand = (tpl: string, n: number): string => {
+      expect(tpl.endsWith("\\($0)")).toBe(true);
+      return tpl.slice(0, -"\\($0)".length) + String(n);
+    };
+    const swiftCmds = [0, 1, 2].map((i) => expand(m![1]!, i)).concat([0, 1].map((i) => expand(m![2]!, i)));
+    const tsCmds = powerSudoersText("u").trim().split("\n").map((l) => l.replace(/^u ALL=\(root\) NOPASSWD: /, ""));
+    expect(tsCmds).toEqual(swiftCmds);
+    expect(swiftCmds.join(" ")).not.toContain("*");
+  });
+  it("flag handling: --power-optin / --no-power-optin", () => {
+    expect(parsePowerOptinFlags({})).toBeUndefined();
+    expect(parsePowerOptinFlags({ "power-optin": true })).toBe(true);
+    expect(parsePowerOptinFlags({ "no-power-optin": true })).toBe(false);
+    expect(() => parsePowerOptinFlags({ "power-optin": true, "no-power-optin": true })).toThrow(/contradict/);
+  });
+  it("step skips on non-macOS and --yes keeps No without touching sudo", async () => {
+    const { stepPower } = await import("./steps/21-power.js");
+    expect(await stepPower({} as never, "linux")).toBeNull();
+    setupOptions.yes = true;
+    setupOptions.powerOptin = undefined;
+    // Installed check reads the real /etc path (absent on this machine); --yes must not install or prompt.
+    expect(await stepPower({} as never, "darwin")).toBe(false);
+    setupOptions.yes = false;
+    setupOptions.powerOptin = undefined;
   });
 });

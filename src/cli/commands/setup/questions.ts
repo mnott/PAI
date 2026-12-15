@@ -117,6 +117,11 @@ export function setupQuestions(): SetupQuestion[] {
     flag: "--dictation-model", default: DEFAULT_DICTATION_MODEL, allowed: DICTATION_MODELS.map((m) => m.id), ...cur(readDictationModelId()),
     note: "Setup never downloads: when the model is missing it prints the curl command. Skipped on non-macOS.",
   });
+  q.push({
+    id: "power-optin", step: "Power", question: "Allow PAI to change power settings without a password? (power mode, keep working with lid closed)", type: "bool",
+    flag: "--power-optin / --no-power-optin", default: false, ...cur(undefined),
+    note: "macOS only. Yes installs /etc/sudoers.d/pai-powermode through sudo (one admin prompt); No leaves every power change asking for the password. --yes keeps No.",
+  });
   // Wizard order: the name precedes settings; router and AIBroker sit between the daemon and MCP.
   for (const comp of COMPONENTS) {
     if (comp.key === "settings") daName();

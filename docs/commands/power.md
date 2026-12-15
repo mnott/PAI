@@ -83,7 +83,7 @@ Keep working with the lid closed (pmset disablesleep): on, off or status
 pai power lid-awake [STATE]
 ```
 
-Reads or switches the macOS SleepDisabled setting. `on`/`off` run `sudo -n pmset -a disablesleep 1|0` and print the state afterwards; `status` (default) only reads it. Needs the passwordless sudo rule the PAI menubar app installs the first time its 'Keep working with lid closed' switch is used.
+Reads or switches the macOS SleepDisabled setting. `on`/`off` run `sudo -n pmset -a disablesleep 1|0` and print the state afterwards; `status` (default) only reads it. Needs the passwordless sudo rule: install it with `pai setup --power-optin` or the menubar app's 'Change power settings without password' toggle.
 
 | Argument | Required | Description |
 |---|---|---|

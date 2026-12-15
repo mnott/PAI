@@ -85,6 +85,11 @@ public func sudoersInstallScript(user: String) -> String {
 
 public let sudoersRemoveScript = "/bin/rm -f \(sudoersPath)"
 
+/// True when the opt-in rule is installed (the toggle's state; re-read on popover open and after toggling).
+public func powerOptInInstalled(at path: String = sudoersPath) -> Bool {
+    FileManager.default.fileExists(atPath: path)
+}
+
 public struct BatteryInfo: Equatable {
     public var percent: Double
     public var state: String          // "charging", "discharging", "charged", "ac"

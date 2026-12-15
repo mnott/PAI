@@ -27,6 +27,7 @@ import {
   stepTaskBus,
   stepWorkers,
   stepDictation,
+  stepPower,
   stepInitialIndex,
   stepSummary,
 } from "./steps/index.js";
@@ -127,6 +128,9 @@ export async function runSetup(): Promise<void> {
 
     // Step 11d: Dictation model (macOS only; writes ~/.pai/dictation.json, never downloads)
     await step("stepDictation", () => stepDictation(rl));
+
+    // Step 11e: Passwordless power settings (macOS only; installs the sudoers rule through sudo)
+    await step("stepPower", () => stepPower(rl));
 
     // Write config after gathering all choices
     const allUpdates = { ...storageConfig, ...embeddingConfig, ...taskConfig, ...workersConfig, ...routerConfig };

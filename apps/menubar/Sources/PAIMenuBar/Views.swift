@@ -155,6 +155,7 @@ struct SystemCard: View {
                     BatteryChart(history: batteryHistory, caption: batteryDetail ?? "")
                     PowerModeBar(powerMode: powerMode, message: $message)
                     LidAwakeToggle(lidAwake: lidAwake, onBattery: battery.onBattery, message: $message)
+                    PowerOptInToggle(message: $message)
                 }
                 MetricRow(label: "SoC", value: String(format: "%.1f°C", c.socTemp ?? 0), tint: Palette.soc, spark: s.compactMap(\.socTemp))
                 MetricRow(label: "Power", value: String(format: "%.0f W", c.systemW ?? c.totalW ?? 0), tint: Palette.power, spark: s.compactMap(\.systemW))
@@ -494,6 +495,35 @@ struct LidAwakeToggle: View {
             }
         }
         .task { await Store.shared.refreshLidAwake() }
+    }
+}
+
+/// Opt-in for passwordless power changes: installs/removes /etc/sudoers.d/pai-powermode
+/// through one admin prompt. State is re-read whenever the popover (re)opens.
+struct PowerOptInToggle: View {
+    @Binding var message: String?
+    @State private var optIn = false
+    @State private var busy = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle("Change power settings without password", isOn: Binding(
+                get: { optIn },
+                set: { on in
+                    guard !busy else { return }
+                    busy = true
+                    Task {
+                        let err = PowerPrompt.setOptIn(on)
+                        optIn = powerOptInInstalled()   // re-read the real state after toggling
+                        busy = false
+                        message = err
+                    }
+                }))
+                .toggleStyle(.switch).controlSize(.small).font(.caption2)
+                .disabled(busy)
+            Text("Off: each change asks for your admin password.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .task { optIn = powerOptInInstalled() }   // re-read on popover open
     }
 }
 
