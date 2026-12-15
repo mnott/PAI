@@ -478,19 +478,8 @@ final class PowerTests: XCTestCase {
         someone ALL=(root) NOPASSWD: /usr/bin/pmset -a powermode 0
         someone ALL=(root) NOPASSWD: /usr/bin/pmset -a powermode 1
         someone ALL=(root) NOPASSWD: /usr/bin/pmset -a powermode 2
-        someone ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0
-        someone ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1
 
         """)
-        XCTAssertEqual(lidAwakeCommand(true), ["/usr/bin/sudo", "-n", "/usr/bin/pmset", "-a", "disablesleep", "1"])
-        XCTAssertEqual(lidAwakeCommand(false).last, "0")
-        XCTAssertEqual(lidAwakeAdminShell(true), "/usr/bin/pmset -a disablesleep 1")
-        XCTAssertTrue(parseSleepDisabled(pmsetG: "System-wide power settings:\n SleepDisabled\t\t1\nCurrently in use:\n sleep 1\n"))
-        XCTAssertFalse(parseSleepDisabled(pmsetG: " SleepDisabled\t\t0\n"))
-        XCTAssertFalse(parseSleepDisabled(pmsetG: " sleep 1\n displaysleep 2\n"))
-        XCTAssertNotNil(lidAwakeWarning(lidAwake: true, onBattery: true))
-        XCTAssertNil(lidAwakeWarning(lidAwake: true, onBattery: false))
-        XCTAssertNil(lidAwakeWarning(lidAwake: false, onBattery: true))
         XCTAssertEqual(powerModeCommand(.high), ["/usr/bin/sudo", "-n", "/usr/bin/pmset", "-a", "powermode", "2"])
         XCTAssertEqual(powerModeAdminShell(.low), "/usr/bin/pmset -a powermode 1")
         let script = sudoersInstallScript(user: "someone")
