@@ -1,0 +1,12 @@
+#!/bin/sh
+# xcodebuild shim for sandboxed workers: Xcode's SwiftPM package resolution wraps
+# manifest evaluation in its own sandbox-exec, and Seatbelt forbids a nested
+# profile inside the worker sandbox ("sandbox-exec: sandbox_apply: Operation not
+# permitted", 2026-12-15). Xcode 26 ships the user defaults
+# IDEPackageSupportDisableManifestSandbox / IDEPackageSupportDisablePluginExecutionSandbox,
+# and xcodebuild takes user defaults on its command line as -<Key>=<value>: prepend
+# both so resolution runs without the inner sandbox. The worker's own Seatbelt
+# sandbox still confines the whole process tree, so the inner sandbox only ever
+# restricted further.
+REAL="${PAI_XCODEBUILD_SHIM_REAL:-/usr/bin/xcodebuild}"
+exec "$REAL" -IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES "$@"
