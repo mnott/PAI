@@ -29,6 +29,7 @@ import { readWorkersSection } from '../../../workers/config.js';
 import { expandHome } from '../../../daemon/config.js';
 import { workersLogDir } from '../../../workers/paths.js';
 import { worktreesDir } from '../../../workers/worktree.js';
+import { isSupervisedSession } from '../lib/supervised-session.js';
 
 // ============================================================================
 // ATTACK RULES
@@ -237,9 +238,18 @@ function decideInner(input: HookInput): Decision {
 
     // A confirm rule must be confirmable: emit "ask" so Claude Code shows its
     // native approval prompt. A worker has no operator at the prompt, so it
-    // keeps the deny.
+    // keeps the deny. So does a supervised (AIBroker-managed) session: nobody
+    // is at the keyboard during a supervised night run, and an open approval
+    // dialog blocks the session until it times out (2026-12-15: PDFNote sat
+    // ~33 min on one, and the manager could not arm the goal while it stood).
     if (process.env.PAI_WORKER === '1') {
       deny(`This is a dangerous operation (${command.slice(0, 50)}...). This can cause data loss. If you're sure, explicitly confirm this command.`);
+    }
+    if (isSupervisedSession(process.env)) {
+      deny(
+        `PAI guard: ${command.slice(0, 200)}: this session runs unattended, so nobody can approve it. ` +
+        `Use a non-destructive route, or name the exact command in chat for the operator and continue with other work.`,
+      );
     }
     return { status: 0, stdout: renderDecision({
       decision: 'ask',
