@@ -33,7 +33,7 @@ const until = async (f: () => boolean, ms = 800): Promise<void> => {
   }
 };
 
-async function rig(engine: (req: http.IncomingMessage, res: http.ServerResponse, n: number) => void, extra: Record<string, unknown> = {}) {
+async function rig(engine: (req: http.IncomingMessage, res: http.ServerResponse, n: number) => void, extra: Record<string, unknown> = {}, provider: Record<string, unknown> = {}) {
   const logs: string[] = [];
   let n = 0;
   const upstreamClosed: number[] = [];
@@ -44,7 +44,7 @@ async function rig(engine: (req: http.IncomingMessage, res: http.ServerResponse,
     engine(req, res, id);
   });
   const upPort = await listen(up);
-  const prov = parseWorkersConfig({ providers: { gyro: { baseUrl: `http://127.0.0.1:${upPort}`, models: { default: "gyro-m" } } } }).providers;
+  const prov = parseWorkersConfig({ providers: { gyro: { baseUrl: `http://127.0.0.1:${upPort}`, models: { default: "gyro-m" }, ...provider } } }).providers;
   const released: Array<{ reason: string; worker: string }> = [];
   const r = createRouter(() => prov, "http://127.0.0.1:1", (l: string) => logs.push(l), undefined, undefined, { instances: () => [], onSlotReleased: (i) => released.push(i), ...extra });
   const port = await listen(r);
@@ -79,6 +79,9 @@ async function rig(engine: (req: http.IncomingMessage, res: http.ServerResponse,
 
 const inflight = () => Object.values(sharedScheduler().snapshot().engines).map((e) => e.inflight?.worker ?? null);
 const queued = () => Object.values(sharedScheduler().snapshot().engines).reduce((a, e) => a + Object.values(e.queued).reduce((x, y) => x + y, 0), 0);
+// requests holding a slot of one engine right now (the snapshot's flights), and that engine's slot count
+const flightsOf = (engine: string) => sharedScheduler().snapshot().engines[engine]?.flights?.length ?? 0;
+const slotsOf = (engine: string) => sharedScheduler().snapshot().engines[engine]?.slots ?? 0;
 
 describe("engine slot release", () => {
   it("client aborts mid-stream: slot freed, upstream aborted, next request served", async () => {
@@ -651,6 +654,43 @@ describe("multi-instance engines: slots per instance, requests run on whichever 
     expect(second).toBe(false);
     a.release();
     await until(() => second);
+  });
+});
+
+describe("single-instance engine: the provider's maxConcurrent, not the scheduler default of 1", () => {
+  // the upstream holds every request open (never ends) so the slot stays held; the router's
+  // scheduler is what decides how many run at once. A single-instance provider (no `instances`)
+  // must still apply maxConcurrent — the bug serialized it to 1.
+  it("maxConcurrent 4: the engine takes 4 slots and 4 requests run at once, the 5th waits", async () => {
+    const t = await rig((_q, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("data: {}\n\n"); // then hangs, holding the slot
+    }, {}, { maxConcurrent: 4 });
+    const reqs = Array.from({ length: 5 }, (_, i) => t.post(`w${i}`));
+    await until(() => reqs.slice(0, 4).every((r) => r.out.status === 200));
+    await until(() => flightsOf("gyro") === 4);
+    expect(slotsOf("gyro")).toBe(4);
+    await until(() => queued() === 1); // the 5th waits while 4 hold the slots
+    expect(flightsOf("gyro")).toBe(4);
+    for (const r of reqs) r.q.destroy();
+    await until(() => flightsOf("gyro") === 0);
+  });
+
+  it("no maxConcurrent: the single-instance engine stays at 1 slot, a second request waits", async () => {
+    const t = await rig((_q, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("data: {}\n\n"); // then hangs, holding the slot
+    });
+    const a = t.post("wA");
+    await until(() => a.out.status === 200);
+    await until(() => flightsOf("gyro") === 1);
+    expect(slotsOf("gyro")).toBe(1); // the default: one request at a time, as before
+    const b = t.post("wB");
+    await until(() => queued() === 1);
+    expect(flightsOf("gyro")).toBe(1);
+    a.q.destroy();
+    b.q.destroy();
+    await until(() => flightsOf("gyro") === 0);
   });
 });
 
