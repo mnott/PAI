@@ -192,6 +192,21 @@ export function assertRunCwd(cwd: string, className: string | undefined, noWorkt
   if (!noWorktree && (className === "implement" || className === "orchestrate") && !insideGitWorkTree(cwd)) {
     throw new CliError(`cwd is not inside a git work tree: ${cwd}; pass --cwd <repo or worktree>, or --no-worktree on purpose`, undefined, 2);
   }
+  if (noWorktree && (className === "implement" || className === "orchestrate") && onMainCheckout(cwd)) {
+    throw new CliError(`cwd is the main checkout on its default branch: ${cwd}; a worker there would commit on main. Drop --no-worktree so it gets its own worktree`, undefined, 2);
+  }
+}
+
+/** True when `dir` is in a repo's primary checkout (not a linked worktree) with main/master checked out. */
+export function onMainCheckout(dir: string): boolean {
+  try {
+    const g = (a: string[]): string => execFileSync("git", ["-C", dir, ...a], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    const linked = resolve(dir, g(["rev-parse", "--git-dir"])) !== resolve(dir, g(["rev-parse", "--git-common-dir"]));
+    const branch = g(["rev-parse", "--abbrev-ref", "HEAD"]);
+    return !linked && (branch === "main" || branch === "master");
+  } catch {
+    return false;
+  }
 }
 
 export function buildRunPlan(ctx: RunContext): RunPlan {
