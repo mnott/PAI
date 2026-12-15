@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { paiHomePath } from "../config/pai-home.js";
 import { aibrokerSocketPath, paiSocketPath } from "../runtime-paths.js";
-import { SANDBOX_GPU_MACH_LOOKUP, sandboxAllowWrite, sandboxGpuMachLookup, sandboxSettings, sandboxShimDir, sandboxShimEnv, sandboxXcodeEnv } from "./sandbox.js";
+import { benchGo, sandboxAllowWrite, sandboxSettings, sandboxShimDir, sandboxShimEnv, sandboxXcodeEnv } from "./sandbox.js";
 import { slimProfileArgs } from "./slim-profile.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { rerunFromEnv, RERUN_OF_ENV } from "./reroute.js";
@@ -213,35 +213,36 @@ describe("worker sandbox", () => {
   });
 
   // 2026-12-15: a sandboxed bench worker could not load a Metal model (Strata "cannot pin 272 MiB
-  // ... nor place it in VRAM" with 67 GiB free; MTLCreateSystemDefaultDevice -> nil in the sandbox,
-  // works unsandboxed at L0). The GPU mach services ride only with the operator's bench go.
-  it("bench go (PAI_BENCH_GO=1) adds the GPU mach-lookup allowlist; no go -> absent", () => {
+  // ... nor place it in VRAM" with 67 GiB free; MTLCreateSystemDefaultDevice -> nil even with the GPU
+  // mach services allowed — device creation needs IOKit user clients the sandbox settings cannot
+  // express; unsandboxed at L0 the engine loads). The operator's bench go now turns the sandbox off.
+  it("bench go (PAI_BENCH_GO=1) turns the sandbox off; no go -> sandbox as today", () => {
     const o = { cwd: "/wt", logDir: "/l", gitDir: null };
     const cfg = { enabled: true, allowWrite: [] };
-    const go = sandboxSettings(cfg, o, { PAI_BENCH_GO: "1" }) as Record<string, any>;
-    expect(go.network.allowMachLookup).toEqual(SANDBOX_GPU_MACH_LOOKUP);
-    expect(go.network.allowMachLookup).toContain("com.apple.iogpu*");
+    expect(sandboxSettings(cfg, o, { PAI_BENCH_GO: "1" })).toBeUndefined();
+    // --sandbox forcing it on does not override the bench go: the go wins, the run stays unsandboxed
+    expect(sandboxSettings(cfg, o, { PAI_BENCH_GO: "1", PAI_WORKER_SANDBOX: "1" })).toBeUndefined();
     const noGo = sandboxSettings(cfg, o, {}) as Record<string, any>;
+    expect(noGo.enabled).toBe(true);
     expect(noGo.network.allowMachLookup).toBeUndefined();
-    // any other value is not the go: the sandbox still builds, without the GPU rules
+    // any other value is not the go: the sandbox still builds
     const zero = sandboxSettings(cfg, o, { PAI_BENCH_GO: "0" }) as Record<string, any>;
     expect(zero.enabled).toBe(true);
-    expect(zero.network.allowMachLookup).toBeUndefined();
-    // the gate itself: only "1" unlocks, anything else stays undefined
-    expect(sandboxGpuMachLookup({ PAI_BENCH_GO: "1" })).toEqual(SANDBOX_GPU_MACH_LOOKUP);
-    expect(sandboxGpuMachLookup({ PAI_BENCH_GO: "true" })).toBeUndefined();
-    expect(sandboxGpuMachLookup({})).toBeUndefined();
+    // the gate itself: only "1" is the go
+    expect(benchGo({ PAI_BENCH_GO: "1" })).toBe(true);
+    expect(benchGo({ PAI_BENCH_GO: "true" })).toBe(false);
+    expect(benchGo({})).toBe(false);
   });
 
-  it("bench go travels through the slim profile into the --settings sandbox block", () => {
+  it("bench go travels through the slim profile: no sandbox block in the --settings file", () => {
     const logDir = tmp();
     const wt = tmp();
+    // no sandbox block and no user settings file -> no settings file at all
     const args = slimProfileArgs(logDir, "w-go", [], { PAI_BENCH_GO: "1" }, join(logDir, "missing.json"), undefined, undefined, wt);
-    const written = JSON.parse(readFileSync(args[1]!, "utf8"));
-    expect(written.sandbox.network.allowMachLookup).toEqual(SANDBOX_GPU_MACH_LOOKUP);
+    expect(args).toEqual([]);
     const args2 = slimProfileArgs(logDir, "w-nogo", [], {}, join(logDir, "missing.json"), undefined, undefined, wt);
     const written2 = JSON.parse(readFileSync(args2[1]!, "utf8"));
-    expect(written2.sandbox.network.allowMachLookup).toBeUndefined();
+    expect(written2.sandbox.enabled).toBe(true);
   });
 
   it("orchestrate/plan (L1) gets no sandbox; implement does; an L2 born of an L1 stays sandboxed", () => {

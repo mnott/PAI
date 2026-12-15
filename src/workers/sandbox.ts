@@ -141,32 +141,13 @@ export function isOrchestratorClass(className?: string): boolean {
   return className === "orchestrate" || className === "plan";
 }
 
-/**
- * GPU (Metal) mach services a bench-go run needs inside the sandbox.
- *
- * A sandboxed worker could not load a Metal model (2026-12-15: Strata 0.2.32 in
- * worker 20261215-211739-68208 died "native embedding: cannot pin 272 MiB ...
- * nor place it in VRAM" while the engine guard saw 67 GiB free; the identical
- * command worked unsandboxed at L0; a Metal probe in the sandbox returns
- * MTLCreateSystemDefaultDevice -> nil). The Seatbelt profile denies mach-lookup
- * by default and the Metal/IOSurface stack needs the IOGPU/AGX/IOSurface and
- * window-server services. Trailing "*" makes Claude Code emit
- * (allow mach-lookup (global-name-prefix ...)) instead of a single global-name.
- * Only runs with the operator's bench go (PAI_BENCH_GO=1, see run-env.ts
- * applyBenchGo) get these; normal workers stay as they are.
- */
-export const SANDBOX_GPU_MACH_LOOKUP = [
-  "com.apple.iogpu*",
-  "com.apple.agx*",
-  "com.apple.metal*",
-  "com.apple.CGS*",
-  "com.apple.windowserver*",
-];
-
-/** The GPU mach-lookup allowlist for this run, or undefined without the bench go. */
-export function sandboxGpuMachLookup(env: NodeJS.ProcessEnv = process.env): string[] | undefined {
-  return env.PAI_BENCH_GO === "1" ? SANDBOX_GPU_MACH_LOOKUP : undefined;
+/** True only for the operator's benchmark go (PAI_BENCH_GO=1, set only by the operator's start command). */
+export function benchGo(env: NodeJS.ProcessEnv): boolean {
+  return env.PAI_BENCH_GO === "1";
 }
+
+/** The stderr note printed once per process when the bench go turns the sandbox off. */
+let benchGoNoteShown = false;
 
 export function sandboxNetworkOpen(cfg: SandboxCfg, env: NodeJS.ProcessEnv): boolean {
   const network = env.PAI_WORKER_SANDBOX_NETWORK === "open" || env.PAI_WORKER_SANDBOX_NETWORK === "restricted" ? env.PAI_WORKER_SANDBOX_NETWORK : cfg.network ?? "open";
@@ -205,6 +186,18 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
   // per-run overrides win over the global switch: --sandbox forces it on (PAI_WORKER_SANDBOX=1),
   // PAI_WORKER_NO_SANDBOX=1 forces it off, whatever workers.sandbox.enabled says.
   if (env.PAI_WORKER_NO_SANDBOX === "1") return undefined;
+  // The operator's bench go (PAI_BENCH_GO=1, only from their start command) authorizes model servers and
+  // benchmarks, which need the GPU: device creation needs IOKit user clients (iokit-open), which the
+  // Claude Code sandbox settings do not express — a mach-lookup allowlist is not enough (2026-12-15:
+  // MTLCreateSystemDefaultDevice -> nil even with the IOGPU/AGX/Metal prefixes allowed; unsandboxed the
+  // Strata engine loads and serves). Bench-go runs get no OS sandbox; the PAI guard hooks stay active.
+  if (benchGo(env)) {
+    if (!benchGoNoteShown) {
+      benchGoNoteShown = true;
+      process.stderr.write("pai: sandbox off: operator bench go\n");
+    }
+    return undefined;
+  }
   if (!cfg.enabled && env.PAI_WORKER_SANDBOX !== "1") return undefined;
   // an L1 spawns workers and needs ps/panes/sockets; a Seatbelt profile is inherited by every child.
   // The class comes from the run's own argv (--class) or its own PAI_WORKER_CLASS, never inherited:
@@ -218,9 +211,6 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
   const open = sandboxNetworkOpen(cfg, env);
   // Claude Code ignores excludedCommands in headless runs (no prompt can approve them); config entries pass through unchanged.
   const excludedCommands = open ? cfg.excludedCommands : undefined;
-  // bench-go only: the Metal/IOSurface mach services (sandboxGpuMachLookup). A trailing "*"
-  // emits (allow mach-lookup (global-name-prefix ...)); without the go the key is absent.
-  const gpuMach = sandboxGpuMachLookup(env);
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -244,7 +234,6 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
         ...sandboxExtraSockets(cfg.allowUnixSockets ?? [], o.home),
       ],
       allowLocalBinding: true,
-      ...(gpuMach ? { allowMachLookup: gpuMach } : {}),
     },
     filesystem: { allowWrite: sandboxAllowWrite({ ...o, extra: cfg.allowWrite }) },
   };
