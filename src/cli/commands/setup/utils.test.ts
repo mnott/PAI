@@ -1,14 +1,25 @@
 /** setup must never overwrite user config values; skipped steps must write nothing. */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 // readFileSync: used by the power-optin rule-parity test below.
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { deepMergeUserWins, setupOptions } from "./utils.js";
 import { DICTATION_MODELS, dictationCurlCommand, dictationModelDirs, installedModelPath, readDictationModelId, writeDictationModelId } from "./dictation-models.js";
 import { stepDictation } from "./steps/20-dictation.js";
 import { powerSudoersInstallScript, powerSudoersText, parsePowerOptinFlags, powerSudoersRemoveScript } from "./power-optin.js";
+
+// sudo never runs in tests: install/remove/installed are stubs; the rule-text functions stay real.
+vi.mock("./power-optin.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./power-optin.js")>();
+  return {
+    ...actual,
+    powerOptInInstalled: vi.fn(() => false),
+    installPowerOptIn: vi.fn(() => null),
+    removePowerOptIn: vi.fn(() => null),
+  };
+});
 
 const USER = {
   storageBackend: "sqlite",
@@ -186,5 +197,84 @@ describe("power opt-in sudoers rule", () => {
     expect(await stepPower({} as never, "darwin")).toBe(false);
     setupOptions.yes = false;
     setupOptions.powerOptin = undefined;
+  });
+});
+
+describe("power opt-in step (interactive opt-in, stubbed sudo)", () => {
+  // promptYesNo goes through prompt(rl, …) which calls rl.question; stub the interface.
+  const stubRl = (answer: string) => ({ question: (_q: string, cb: (a: string) => void) => cb(answer) }) as never;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupOptions.yes = false;
+    setupOptions.powerOptin = undefined;
+  });
+
+  it("currentUser comes from the OS account, PAI_USER overrides it", async () => {
+    const { currentUser } = await import("./steps/21-power.js");
+    expect(currentUser()).toBe(userInfo().username);
+    process.env.PAI_USER = "someone";
+    try {
+      expect(currentUser()).toBe("someone");
+    } finally {
+      delete process.env.PAI_USER;
+    }
+  });
+
+  it("undefined + interactive asks and installs on Yes", async () => {
+    const { stepPower } = await import("./steps/21-power.js");
+    const { powerOptInInstalled, installPowerOptIn } = await import("./power-optin.js");
+    vi.mocked(powerOptInInstalled).mockReturnValue(false);
+    vi.mocked(installPowerOptIn).mockReturnValue(null);
+    setupOptions.yes = false;
+    setupOptions.powerOptin = undefined;
+    const question = vi.fn((_q: string, cb: (a: string) => void) => cb("y"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(await stepPower({ question } as never, "darwin")).toBe(true);
+      expect(question).toHaveBeenCalledTimes(1);
+      expect(String(question.mock.calls[0]?.[0])).toContain("Allow PAI to change power settings without a password?");
+      expect(installPowerOptIn).toHaveBeenCalledWith(userInfo().username);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("--yes asks nothing and installs nothing", async () => {
+    const { stepPower } = await import("./steps/21-power.js");
+    const { powerOptInInstalled, installPowerOptIn } = await import("./power-optin.js");
+    vi.mocked(powerOptInInstalled).mockReturnValue(false);
+    setupOptions.yes = true;
+    setupOptions.powerOptin = undefined;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const question = vi.fn();
+    const rl = { question } as never;
+    try {
+      expect(await stepPower(rl, "darwin")).toBe(false);
+      expect(question).not.toHaveBeenCalled();
+      expect(installPowerOptIn).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+      setupOptions.yes = false;
+    }
+  });
+
+  it("installed + interactive No removes without a second prompt", async () => {
+    const { stepPower } = await import("./steps/21-power.js");
+    const { powerOptInInstalled, removePowerOptIn } = await import("./power-optin.js");
+    vi.mocked(powerOptInInstalled).mockReturnValue(true);
+    vi.mocked(removePowerOptIn).mockReturnValue(null);
+    setupOptions.yes = false;
+    setupOptions.powerOptin = undefined;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      // One question only: the opt-in itself; No is the removal decision.
+      expect(await stepPower(stubRl("n"), "darwin")).toBe(false);
+      expect(removePowerOptIn).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls.map((a) => a[0]).join("\n")).toContain("Removed /etc/sudoers.d/pai-powermode");
+    } finally {
+      log.mockRestore();
+      vi.mocked(powerOptInInstalled).mockReturnValue(false);
+    }
   });
 });
