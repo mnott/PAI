@@ -92,10 +92,11 @@ export function splitSegments(cmd: string): string[] {
   return segs.map((s) => s.trim()).filter(Boolean);
 }
 
-export function words(seg: string): string[] {
+/** Split a segment into words. With `keepQuotes`, the quote characters are retained (so a caller can still tell a single-quoted `'$x'` from an expanding `"$x"`). */
+export function words(seg: string, keepQuotes = false): string[] {
   const out: string[] = [];
   const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
-  for (let m = re.exec(seg); m; m = re.exec(seg)) out.push(m[1] ?? m[2] ?? m[3]);
+  for (let m = re.exec(seg); m; m = re.exec(seg)) out.push(keepQuotes ? m[0] : (m[1] ?? m[2] ?? m[3]));
   return out;
 }
 
