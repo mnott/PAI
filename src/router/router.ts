@@ -1136,7 +1136,8 @@ export function routerHandler(
         if (target.kind !== "provider" || isCount || !isLocal(up.url)) return forwardRaw(release0, preempt);
         let gone0: boolean = res.destroyed;
         onClose(() => (gone0 = true));
-        void acquireEngine(up.url.origin).then((done) => {
+        // the upstream-call cap follows the provider's declared concurrency: a single-instance engine with maxConcurrent 4 serves 4 at once, not 1 (the scheduler already granted the slots)
+        void acquireEngine(up.url.origin, target.provider.maxConcurrent ?? 1).then((done) => {
           onClose(done);
           if (gone0) return done();
           forwardRaw((u, opts) => {
@@ -1508,7 +1509,7 @@ export function routerHandler(
       let cloudTries = 0;
       const send = (): void => {
       attemptStart = Date.now();
-      ureq = mod.request(up.url, { method: "POST", headers: up.headers, ...(localEngine ? { agent: engineAgent(up.url.origin) } : {}) }, (ures0) => {
+      ureq = mod.request(up.url, { method: "POST", headers: up.headers, ...(localEngine ? { agent: engineAgent(up.url.origin, target.provider.maxConcurrent ?? 1) } : {}) }, (ures0) => {
         touchHold();
         ures0.on("data", touchHold);
         if (resets) log(`${new Date().toISOString()} ${target.model} ${prov} upstream reset, retried ${resets}x, ok`);
@@ -1649,6 +1650,9 @@ export function routerHandler(
             releaseHeld(); // the scheduler counts this request from here on
             for (const k of alts) sched.setSlots(k, target.provider.maxConcurrent ?? 1);
             sharedParker().noteEngine(engine, up.url.origin);
+          } else {
+            // single instance: the engine still takes the provider's declared concurrency (maxConcurrent), not the scheduler default of 1. A provider without maxConcurrent keeps 1, so a self-serializing engine stays correct.
+            sched.setSlots(engine, target.provider.maxConcurrent ?? 1);
           }
           const stickKey = alts.length ? sess : "";
           const worker = headerValue(req.headers["x-pai-worker"], 80) || `conn:${sessionId?.slice(0, 8) ?? req.socket.remotePort ?? "?"}`;
