@@ -780,6 +780,15 @@ describe("worker guard Edit/Write stays inside the worktree and scratch dirs", (
   });
   const call = (tool_name: string, tool_input: unknown) =>
     decideWorkerGuard({ tool_name, tool_input } as never, { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir" }, gctx);
+  it("a bench-go run may write under ~/.cache/pai/strata-bench; without the go it stays fenced", () => {
+    const f = { file_path: "/home/u/.cache/pai/strata-bench/run1/out.json", content: "x" };
+    const withGo = decideWorkerGuard({ tool_name: "Write", tool_input: f } as never, { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir", PAI_BENCH_GO: "1" }, gctx);
+    expect(withGo.decision).not.toBe("deny");
+    expect(call("Write", f).decision).toBe("deny");
+    const elsewhere = { file_path: "/home/u/.cache/pai/other/x", content: "x" };
+    const goElse = decideWorkerGuard({ tool_name: "Write", tool_input: elsewhere } as never, { PAI_WORKER: "1", PAI_WORKER_LOOP_DIR: "/nonexistent-loop-dir", PAI_BENCH_GO: "1" }, gctx);
+    expect(goElse.decision).toBe("deny");
+  });
   it("allows an Edit inside the worktree", () => {
     expect(call("Edit", { file_path: join(wt, "src", "a.ts"), old_string: "a", new_string: "b" }).decision).not.toBe("deny");
   });

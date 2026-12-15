@@ -11,6 +11,7 @@ import type { BashRun, WorkerReport } from "../report.js";
 import { appendSystemPromptArgs, stripPromptValues } from "../args.js";
 import {
   addSchedulingHeaders,
+  applyBenchGo,
   buildRunEnv,
   claudeCommand,
   claudeSettingsExtra,
@@ -255,6 +256,8 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
   if (addendum && !a.quiet) process.stderr.write(`contract addendum: ${addendum.path} sha ${addendum.sha}\n`);
   // sub-workers detect themselves (and their parent) through this variable
   env.PAI_WORKER_ID = wid;
+  // the operator's bench go flows down from a run that had it (own env, or the status of the run this one continues)
+  applyBenchGo(env, process.env.PAI_BENCH_GO === "1");
   // the worker's cwd is a worktree outside the registered project root: the guard hook reads the tenant from here
   const originTenant = tenantForProject(cwd);
   if (originTenant === "local") delete env.PAI_WORKER_TENANT;

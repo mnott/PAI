@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nativeAnthropicProvider } from "./config.js";
-import { applyEnvUnset, buildRunEnv, runSizeEnv, selectWorkerShell, selectWorkerShellUncached, resetWorkerShellCache } from "./run-env.js";
+import { applyBenchGo, applyEnvUnset, buildRunEnv, runSizeEnv, selectWorkerShell, selectWorkerShellUncached, resetWorkerShellCache } from "./run-env.js";
 
 /** A fake shell that prints a chosen `--version` line. */
 function fakeShell(dir: string, name: string, versionLine: string): string {
@@ -148,5 +148,16 @@ describe("workers.envUnset", () => {
     const env: Record<string, string> = { A_DSN: "1", DSN_A: "2", EXACT: "3" };
     applyEnvUnset(env, ["*_DSN", "EXACT"]);
     expect(env).toEqual({ DSN_A: "2" });
+  });
+});
+
+describe("applyBenchGo: the operator's go flows only down", () => {
+  it("a run with the go passes it to its children; a run without never mints it", () => {
+    const withGo: NodeJS.ProcessEnv = {};
+    applyBenchGo(withGo, true);
+    expect(withGo.PAI_BENCH_GO).toBe("1");
+    const without: NodeJS.ProcessEnv = { PAI_BENCH_GO: "1" };
+    applyBenchGo(without, false);
+    expect(without.PAI_BENCH_GO).toBeUndefined();
   });
 });

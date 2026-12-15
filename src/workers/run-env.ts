@@ -222,6 +222,15 @@ export function nativeLaunchEnv(): NodeJS.ProcessEnv {
   return withBunOnPath(withLoginIdentity(env), env.HOME ?? homedir());
 }
 
+/**
+ * The operator's benchmark go flows only DOWN: a run that had PAI_BENCH_GO=1 at its own start (or whose status
+ * recorded benchGo, for a daemon-started reroute) passes it to the workers it spawns; any other run never has it.
+ */
+export function applyBenchGo(env: NodeJS.ProcessEnv, hadGo: boolean): void {
+  if (hadGo) env.PAI_BENCH_GO = "1";
+  else delete env.PAI_BENCH_GO;
+}
+
 /** For the spill-long-output hook: where long Bash output is saved, and from what size (workers.toolOutputSpillChars). */
 function spillEnv(env: NodeJS.ProcessEnv): void {
   try {
