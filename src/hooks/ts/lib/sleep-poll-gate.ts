@@ -13,6 +13,7 @@
 
 import { totalSleepSecs } from "../../../workers/status.js";
 import { WAIT_RECIPE, WAIT_VERBS } from "../../../workers/wait-on.js";
+import { splitSegments, words } from "./build-gate.js";
 
 export interface SleepPollGateInput {
   tool_name?: string;
@@ -153,32 +154,8 @@ export function stripQuotedText(command: string): string {
 }
 
 const RM_VAR_REASON =
-  "PAI guard: rm with a variable path triggers Claude Code's confirmation dialog, which nobody answers in unattended sessions: " +
+  "rm with a variable path triggers Claude Code's confirmation dialog, which nobody answers in unattended sessions: " +
   "write the literal path (e.g. rm -f /abs/dir/*.png)";
-
-/** Split a command into shell words per segment (`; & | newline`), keeping quotes raw and honouring them. */
-function shellSegments(command: string): string[][] {
-  const segs: string[][] = [];
-  let words: string[] = [];
-  let cur = "";
-  let q: string | null = null;
-  const endWord = () => { if (cur) words.push(cur); cur = ""; };
-  const endSeg = () => { endWord(); if (words.length) segs.push(words); words = []; };
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (q) {
-      cur += c;
-      if (c === "\\" && q === '"' && i + 1 < command.length) cur += command[++i];
-      else if (c === q) q = null;
-    } else if (c === "'" || c === '"') { q = c; cur += c; }
-    else if (c === "\\" && i + 1 < command.length) { cur += c + command[++i]; }
-    else if (/\s/.test(c) && c !== "\n") endWord();
-    else if (c === ";" || c === "&" || c === "|" || c === "\n" || c === "(" || c === ")") endSeg();
-    else cur += c;
-  }
-  endSeg();
-  return segs;
-}
 
 /** True when an expanding `$` appears outside single quotes and not escaped. */
 function hasVarExpansion(word: string): boolean {
@@ -194,13 +171,14 @@ function hasVarExpansion(word: string): boolean {
 
 /** An `rm` command (any chained segment) whose path argument expands a shell variable. */
 export function rmWithVariablePath(command: string): boolean {
-  const heredocFree = command.split("\n").filter((l) => !/^\s*$/.test(l)).join("\n");
-  for (const words of shellSegments(heredocFree)) {
+  for (const seg of splitSegments(command)) {
+    // keepQuotes so hasVarExpansion can still tell a single-quoted '$x' from an expanding "$x"
+    const ws = words(seg, true);
     let i = 0;
-    while (i < words.length && (/^\w+=/.test(words[i]) || ["sudo", "command", "exec", "time", "nice", "xargs"].includes(words[i]))) i++;
-    const w = words[i]?.replace(/^["']|["']$/g, "");
+    while (i < ws.length && (/^\w+=/.test(ws[i]) || ["sudo", "command", "exec", "time", "nice", "xargs"].includes(ws[i]))) i++;
+    const w = ws[i]?.replace(/^["']|["']$/g, "");
     if (w !== "rm" && !w?.endsWith("/rm")) continue;
-    if (words.slice(i + 1).some(hasVarExpansion)) return true;
+    if (ws.slice(i + 1).some(hasVarExpansion)) return true;
   }
   return false;
 }
