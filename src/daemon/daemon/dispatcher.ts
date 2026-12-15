@@ -21,7 +21,6 @@ import {
   toolMemoryKgSearch,
 } from "../../mcp/tools.js";
 import { routerRestartDirect } from "../../router/service-control.js";
-import { buildExecStart, buildExecKill, type BuildExecStartParams } from "../../builds/host-exec.js";
 import { cliEntry } from "../pass-priority.js";
 import { detectTopicShift } from "../../topics/detector.js";
 import { registryBackend, storageBackend, daemonConfig } from "./state.js";
@@ -203,13 +202,6 @@ export async function dispatchTool(
 
     case "router_restart":
       return await routerRestartDirect(cliEntry());
-
-    // Host-side build exec: a sandboxed worker cannot run xcodebuild's nested
-    // sandbox-exec, so it hands the queued build to the daemon (builds/host-exec.ts).
-    case "build_exec_start":
-      return buildExecStart(p as BuildExecStartParams);
-    case "build_exec_kill":
-      return buildExecKill(p as { id?: string });
 
     default:
       throw new Error(`Unknown method: ${method}`);

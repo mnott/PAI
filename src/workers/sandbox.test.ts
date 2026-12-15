@@ -187,6 +187,22 @@ describe("worker sandbox", () => {
     expect(sandboxXcodeEnv({ PAI_SWIFTPM_SANDBOX: "0" })).toEqual({ PAI_SWIFTPM_SANDBOX: "0" });
   });
 
+  it("xcodebuild shim prepends the manifest/plugin sandbox defaults and passes every arg through", () => {
+    const d = tmp();
+    const fake = join(d, "fake-xcodebuild");
+    writeFileSync(fake, '#!/bin/sh\nfor a in "$@"; do printf "[%s]" "$a"; done\n');
+    chmodSync(fake, 0o755);
+    // Xcode 26 honors IDEPackageSupportDisableManifestSandbox; xcodebuild takes user defaults
+    // as -<Key>=<value>, so resolution runs without its nested sandbox-exec (2026-12-15 probe:
+    // bare xcodebuild in the worker sandbox -> "sandbox_apply: Operation not permitted", exit 74;
+    // via the shim -> "resolved source packages", exit 0).
+    const out = execFileSync(join(process.cwd(), "scripts/sandbox-shims/xcodebuild"), ["-resolvePackageDependencies"], {
+      env: { PATH: "/usr/bin:/bin", PAI_XCODEBUILD_SHIM_REAL: fake },
+      encoding: "utf8",
+    });
+    expect(out).toBe("[-IDEPackageSupportDisableManifestSandbox=YES][-IDEPackageSupportDisablePluginExecutionSandbox=YES][-resolvePackageDependencies]");
+  });
+
   it("curl shim execs the override curl with all args", () => {
     const d = tmp();
     const fake = join(d, "fake-curl");

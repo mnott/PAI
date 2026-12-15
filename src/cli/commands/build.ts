@@ -4,7 +4,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { type SessionOfWorker, type BuildKind, renderBuildQueue, buildNext, buildsDir, listBuilds, releaseBuild } from "../../builds/queue.js";
+import { type SessionOfWorker, renderBuildQueue, buildNext, buildsDir, listBuilds, releaseBuild } from "../../builds/queue.js";
 import { slotsFor, poolSlots, maxWaitMinutes } from "../../builds/config.js";
 import { beginBuildWait, endBuildWait } from "../../workers/active-time.js";
 import { ledgerPath, workersLogDir } from "../../workers/paths.js";
@@ -13,8 +13,6 @@ import { loadStatus } from "../../workers/status.js";
 import { sessionGroup } from "../../workers/scope.js";
 import { appendLedger } from "../../workers/ledger.js";
 import { runBuild, watchTicket } from "../../builds/gate.js";
-import { sandboxedBuildCaller, hostBuildEnv, tailHostBuild } from "../../builds/host-exec.js";
-import { ipcCall } from "../lib/daemon-ipc.js";
 import { doctor, hookEventFindings } from "../../builds/doctor.js";
 import { isCi } from "../../utils/ci.js";
 import { checkNpmAuth, publishablePackage } from "../../builds/npm-auth.js";
@@ -50,70 +48,11 @@ function workerWaitSink(): ((waiting: boolean) => void) | undefined {
 
 const gate: CommandDef["run"] = (ctx) => gateImpl(ctx);
 
-/** Test seam: the gate decision with injected env/deps (src/builds/stall.test.ts drives the host-side branch through it). */
-export const gateImplForTest = (ctx: RunContext, deps: BuildGateDeps): Promise<number> => gateImpl(ctx, deps);
-
 /** Test seams for the pane decision of `build run|lock` (tests inject launch and read the env; production leaves them unset). */
 export interface BuildGateDeps {
   env?: NodeJS.ProcessEnv;
   /** Opens the pane and runs the build in it (default: runCommandInPane); a test records the call instead. */
   openPane?: (command: string[], label: string) => Promise<number>;
-  /** Daemon IPC for the host-side build path (default: ipcCall); a test records the call instead. */
-  ipc?: (method: string, params: Record<string, unknown>) => Promise<unknown>;
-  /** Streams the host-side log and returns the exit code (default: tailHostBuild); a test fakes it. */
-  tail?: (o: { logPath: string; exitPath: string }) => Promise<number>;
-}
-
-/**
- * Host-side branch for a sandboxed worker: the worker's Seatbelt sandbox forbids
- * the nested sandbox-exec SwiftPM/xcodebuild apply, so the queued build goes to
- * the PAI daemon (its socket is in the sandbox's allowUnixSockets), which spawns
- * `pai build lock` detached on the host with PAI_BUILD_HOSTSIDE=1. This process
- * tails the daemon's log and returns the exit code the daemon writes; SIGINT/
- * SIGTERM go across as build_exec_kill. A daemon without the method (an older
- * build) or an unreachable socket prints a clear line and falls back to the
- * in-process run, which the sandbox may still refuse.
- */
-async function hostSideGate(ctx: RunContext, env: NodeJS.ProcessEnv, kind: BuildKind, deps: BuildGateDeps): Promise<number> {
-  const ipc = deps.ipc ?? ipcCall;
-  const label = typeof ctx.opts.label === "string" ? ctx.opts.label : undefined;
-  const key = typeof ctx.opts.key === "string" ? ctx.opts.key : undefined;
-  let started: { id: string; logPath: string; exitPath: string };
-  try {
-    started = (await ipc("build_exec_start", {
-      argv: ctx.rest,
-      cwd: process.cwd(),
-      env: hostBuildEnv(env),
-      opts: { label, key, kind, full: ctx.opts.full === true },
-    })) as { id: string; logPath: string; exitPath: string };
-  } catch (e) {
-    const msg = (e as Error).message;
-    out(`pai build: host-side build unavailable (${msg}); running in-process — inside a sandbox this may fail with "sandbox-exec: sandbox_apply: Operation not permitted"`);
-    return runBuild({
-      dir: buildsDir(),
-      kind,
-      command: ctx.rest,
-      full: ctx.opts.full === true,
-      label,
-      key,
-      slots: slotsFor(kind),
-      maxWaitMs: maxWaitMinutes() * 60_000,
-      spawnWatcher,
-      handleSignals: true,
-      onWait: workerWaitSink(),
-    });
-  }
-  const kill = () => {
-    void ipc("build_exec_kill", { id: started.id }).catch(() => undefined);
-  };
-  process.on("SIGINT", kill);
-  process.on("SIGTERM", kill);
-  try {
-    return await (deps.tail ?? ((o: { logPath: string; exitPath: string }) => tailHostBuild(o)))({ logPath: started.logPath, exitPath: started.exitPath });
-  } finally {
-    process.removeListener("SIGINT", kill);
-    process.removeListener("SIGTERM", kill);
-  }
 }
 
 async function gateImpl(ctx: RunContext, deps: BuildGateDeps = {}): Promise<number> {
@@ -140,8 +79,6 @@ async function gateImpl(ctx: RunContext, deps: BuildGateDeps = {}): Promise<numb
   }
   const kind = ctx.opts.kind === undefined ? "build" : ctx.opts.kind;
   if (kind !== "build" && kind !== "test") throw new CliError(`unknown kind "${String(kind)}"`, "pai build run --kind build|test -- <command...>");
-  // a sandboxed worker cannot run the build in-process (nested sandbox-exec is forbidden); the daemon does it host-side
-  if (sandboxedBuildCaller(env)) return hostSideGate(ctx, env, kind, deps);
   return runBuild({
     dir: buildsDir(),
     kind,
