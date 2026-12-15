@@ -136,6 +136,7 @@ struct SystemCard: View {
     var batteryHistory: [SystemResponse.Sample] = []
     var batteryDetail: String? = nil
     var powerMode: PowerMode = .auto
+    var lidAwake = false
     var aneWatts: Double? = nil
     var aneHistory: [Double] = []
     var aneInflight = 0
@@ -153,6 +154,7 @@ struct SystemCard: View {
                     MetricRow(label: "Battery", value: "\(Int(battery.percent))%", tint: Palette.ok)
                     BatteryChart(history: batteryHistory, caption: batteryDetail ?? "")
                     PowerModeBar(powerMode: powerMode, message: $message)
+                    LidAwakeToggle(lidAwake: lidAwake, onBattery: battery.onBattery, message: $message)
                 }
                 MetricRow(label: "SoC", value: String(format: "%.1f°C", c.socTemp ?? 0), tint: Palette.soc, spark: s.compactMap(\.socTemp))
                 MetricRow(label: "Power", value: String(format: "%.0f W", c.systemW ?? c.totalW ?? 0), tint: Palette.power, spark: s.compactMap(\.systemW))
@@ -472,6 +474,29 @@ struct PowerModeBar: View {
     }
 }
 
+struct LidAwakeToggle: View {
+    var lidAwake: Bool
+    var onBattery: Bool
+    @Binding var message: String?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle("Keep working with lid closed", isOn: Binding(
+                get: { lidAwake },
+                set: { on in
+                    Task {
+                        let r = await Store.shared.setLidAwake(on, viaPrompt: PowerPrompt.setLidAwake)
+                        message = r.isEmpty ? nil : r
+                    }
+                }))
+                .toggleStyle(.switch).controlSize(.small).font(.caption2)
+            if let w = lidAwakeWarning(lidAwake: lidAwake, onBattery: onBattery) {
+                Text(w).font(.caption2).foregroundStyle(Color(Palette.bad))
+            }
+        }
+        .task { await Store.shared.refreshLidAwake() }
+    }
+}
+
 struct WorkModeBar: View {
     var mode: WorkMode?
     var rule: String?
@@ -593,7 +618,7 @@ struct PopoverContent: View {
             LimitsCard(limits: store.limits, queue: store.queue, data: store.data, speeds: store.lastSpeed,
                        workMode: store.workMode, workRule: store.workMode.map { workModeRule($0, used: store.weeklyPace()?.used, pace: store.weeklyPace()?.pace, classes: store.paceClasses()) }, message: $message)
             SystemCard(sys: store.system, history: store.history, battery: store.battery, batteryHistory: store.batteryHistory,
-                       batteryDetail: store.batteryDetail(), powerMode: store.powerMode,
+                       batteryDetail: store.batteryDetail(), powerMode: store.powerMode, lidAwake: store.lidAwake,
                        aneWatts: store.aneWatts, aneHistory: store.aneHistory, aneInflight: store.appleFMInflight(), message: $message)
             QueueCard(queue: store.queue, search: search, baseURL: base, expandedId: $expandedId, message: $message)
             if let message { Text(message).font(.caption2).foregroundStyle(.secondary).lineLimit(2) }
