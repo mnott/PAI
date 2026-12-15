@@ -14,8 +14,9 @@ case "$1" in
     if [ -n "${PAI_SWIFTPM_SANDBOX:-}" ]; then
       exec "$REAL" "$@"
     fi
+    sub=$1
     shift
-    exec "$REAL" "$1" --disable-sandbox "$@"
+    exec "$REAL" "$sub" --disable-sandbox "$@"
     ;;
 esac
 exec "$REAL" "$@"
