@@ -170,7 +170,7 @@ function sandboxFor(logDir: string, cwd: string | undefined, env: NodeJS.Process
   return sandboxSettings(readWorkersSection().workers.sandbox, { cwd, logDir, className }, env);
 }
 
-/** PATH with the shims first plus RSYNC_RSH when the run is sandboxed with network open; else undefined. Also PAI_SWIFTPM_SANDBOX=1 (the swift shim passes through for xcodebuild's toolchain). */
+/** PATH with the shims first plus RSYNC_RSH when the run is sandboxed with network open; else undefined. An operator-set PAI_SWIFTPM_SANDBOX passes through (the swift shim then passes through for xcodebuild's toolchain); unset stays unset. */
 export function sandboxShimPath(logDir: string, cwd: string | undefined, env: NodeJS.ProcessEnv, className?: string): { PATH: string; RSYNC_RSH: string } & Record<string, string> | undefined {
   const dir = sandboxShimDir(readWorkersSection().workers.sandbox, { cwd, logDir, className }, env);
   return dir ? { ...sandboxShimEnv(dir, env.PATH), ...sandboxXcodeEnv(env) } : undefined;
