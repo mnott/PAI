@@ -180,8 +180,10 @@ describe("worker sandbox", () => {
     expect(run({ PAI_SWIFTPM_SANDBOX: "1" }, "package", "resolve")).toBe("[package][resolve]");
   });
 
-  it("PAI_SWIFTPM_SANDBOX defaults to 1 for a sandboxed run and keeps an explicit value", () => {
-    expect(sandboxXcodeEnv({})).toEqual({ PAI_SWIFTPM_SANDBOX: "1" });
+  it("PAI_SWIFTPM_SANDBOX is pass-through only: unset stays unset, an explicit value travels", () => {
+    // a default of "1" (2026-12-14) disabled the swift shim for every run and broke
+    // `pai build lock -- xcodebuild ...` inside a sandboxed worker (nested sandbox-exec).
+    expect(sandboxXcodeEnv({})).toEqual({});
     expect(sandboxXcodeEnv({ PAI_SWIFTPM_SANDBOX: "0" })).toEqual({ PAI_SWIFTPM_SANDBOX: "0" });
   });
 
