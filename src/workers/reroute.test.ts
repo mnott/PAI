@@ -451,6 +451,25 @@ describe("rerouteWorker", () => {
     rmSync(plain, { recursive: true, force: true });
   });
 
+  it("defaultSpawn of a run with no worktree yet in a git cwd on main gets no --no-worktree; the run guard refuses a worker in place there", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "repo-"));
+    spawnSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
+    spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]);
+    saveStatus(dir, queued({ promptFile: join(dir, "spec.txt"), state: "running", cwd: repo, className: "implement", worktreeDir: null, branch: null }));
+    let argv: string[] = [];
+    const fakeStart = ((bin: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; outPath: string }) => {
+      argv = args;
+      writeFileSync(o.env[RERUN_ID_FILE_ENV]!, "w2");
+      return process.pid;
+    }) as typeof import("./reroute.js").spawnSession;
+    await defaultSpawn(dir, fakeStart, { retryMs: 10 })({ id: "w1", why: "x", provider: "fakeB", specFile: join(dir, "spec.txt") });
+    expect(argv).not.toContain("--no-worktree");
+    const { assertRunCwd } = await import("../cli/commands/worker.js");
+    expect(() => assertRunCwd(repo, "implement", argv.includes("--no-worktree"))).not.toThrow();
+    expect(() => assertRunCwd(repo, "implement", true)).toThrow(/main checkout/);
+    rmSync(repo, { recursive: true, force: true });
+  });
+
   it("defaultSpawn retries a failed first start once and records its stderr", async () => {
     saveStatus(dir, queued({ promptFile: join(dir, "spec.txt"), state: "running" }));
     let n = 0;

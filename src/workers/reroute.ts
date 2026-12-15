@@ -514,9 +514,19 @@ export async function startDetachedWorker(
  * It returns once the new process announced its worker id; it throws when that process dies or never announces —
  * rerouteWorker then leaves the old run alone (a failed restart must not drop the job).
  */
-/** An in-place original (no worktree, no branch) continues in place: `--no-worktree`, so the run guard accepts its non-git cwd. */
+/**
+ * An in-place original in a NON-git cwd (no worktree, no branch) continues in place: `--no-worktree`, so the run guard accepts it.
+ * In a git cwd, "no worktree yet" (rerouted before its worktree existed) is not "in place": the continuation makes its own worktree
+ * like a fresh run, never the repo's main checkout (2026-12-15: it committed on main).
+ */
 export function inPlaceArgs(st: { cwd?: string | null; worktreeDir?: string | null; branch?: string | null }): string[] {
-  return st.cwd && !st.worktreeDir && !st.branch ? ["--no-worktree"] : [];
+  if (!st.cwd || st.worktreeDir || st.branch) return [];
+  try {
+    git(st.cwd, ["rev-parse", "--is-inside-work-tree"]);
+    return [];
+  } catch {
+    return ["--no-worktree"];
+  }
 }
 
 export function defaultSpawn(logDir: string, start: typeof spawnSession = spawnSession, o: { attempts?: number; retryMs?: number; announceMs?: number } = {}): (s: SpawnSpec) => Promise<RerouteResult["queuedAtTarget"] | void> {
