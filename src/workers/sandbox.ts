@@ -162,18 +162,15 @@ export function sandboxShimEnv(dir: string, path: string | undefined): { PATH: s
 }
 
 /**
- * Env for the Xcode toolchain inside a sandboxed worker: PAI_SWIFTPM_SANDBOX=1
- * tells the swift shim to pass through instead of adding --disable-sandbox,
- * because `xcodebuild` (and the xcodebuild-driven swift-build/swift-test)
- * cannot be given that flag — Xcode 26 honors no env or defaults key that
- * disables its nested manifest sandbox (IDESwiftPackageCore has only
- * IDEPackageSupportDisablePluginExecutionSandbox, for plugins). With the shim
- * pass-through, `swift package --disable-sandbox` / `swift build --disable-sandbox`
- * keep working for plain SwiftPM, and xcodebuild's own resolution is the
- * operator's problem, not the worker sandbox's.
+ * PAI_SWIFTPM_SANDBOX pass-through for a sandboxed worker: an operator-set
+ * value reaches the run unchanged (the swift shim then passes through for
+ * xcodebuild's toolchain, which cannot take --disable-sandbox); unset stays
+ * unset, so plain swift subcommands keep getting --disable-sandbox. A default
+ * of "1" here (2026-12-14 commit) disabled the shim for every run and left
+ * `pai build lock -- xcodebuild ...` broken inside a sandboxed worker.
  */
-export function sandboxXcodeEnv(env: NodeJS.ProcessEnv): { PAI_SWIFTPM_SANDBOX: string } {
-  return { PAI_SWIFTPM_SANDBOX: env.PAI_SWIFTPM_SANDBOX ?? "1" };
+export function sandboxXcodeEnv(env: NodeJS.ProcessEnv): { PAI_SWIFTPM_SANDBOX?: string } {
+  return env.PAI_SWIFTPM_SANDBOX ? { PAI_SWIFTPM_SANDBOX: env.PAI_SWIFTPM_SANDBOX } : {};
 }
 
 /** The `sandbox` settings block, or undefined when the sandbox is off. */
