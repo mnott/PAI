@@ -74,6 +74,8 @@ export interface SetupOptions {
   daName?: string;
   router?: { enabled?: boolean; port?: number; bind?: string };
   dictationModel?: string;
+  /** `--power-optin` / `--no-power-optin` (macOS sudoers rule): true/false forced, absent = ask (default No). */
+  powerOptin?: boolean;
   noAibroker?: boolean;
   dryRun?: boolean;
   /** Voice languages for `aibroker setup` (comma list, English implied). */

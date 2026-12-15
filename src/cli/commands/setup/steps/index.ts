@@ -21,3 +21,4 @@ export { stepAibroker } from "./18-aibroker.js";
 export type { AibrokerStatus } from "./18-aibroker.js";
 export { stepRouter } from "./19-router.js";
 export { stepDictation } from "./20-dictation.js";
+export { stepPower } from "./21-power.js";

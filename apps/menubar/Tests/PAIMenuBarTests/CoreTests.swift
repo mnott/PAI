@@ -500,6 +500,16 @@ final class PowerTests: XCTestCase {
         XCTAssertTrue(script.contains(sudoersPath))
         XCTAssertEqual(sudoersRemoveScript, "/bin/rm -f /etc/sudoers.d/pai-powermode")
     }
+
+    func testPowerOptInInstalled() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pai-optin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertFalse(powerOptInInstalled(at: dir.appendingPathComponent("absent").path))
+        let present = dir.appendingPathComponent("pai-powermode")
+        try "someone ALL=(root) NOPASSWD: /usr/bin/pmset -a powermode 0\n".write(to: present, atomically: true, encoding: .utf8)
+        XCTAssertTrue(powerOptInInstalled(at: present.path))
+    }
 }
 
 final class CountingProtocol: URLProtocol {

@@ -28,6 +28,8 @@ Shortcut for `pai setup`.
 | `--router-port PORT` | number | — | Cockpit port (default: config router.port, 8790) |
 | `--router-bind SCOPE` | string | — | Who reaches the cockpit: loopback (default), tailscale or an IPv4 address |
 | `--dictation-model ID` | string | — | Dictation transcription model (macOS): large-v3-turbo-q5_0 (default), medium, small or base; rerun with it to change later. Never downloads: prints the curl command when missing |
+| `--power-optin` | flag | — | macOS: allow PAI to change power settings (power mode, lid closed) without an admin password each time; installs /etc/sudoers.d/pai-powermode through sudo |
+| `--no-power-optin` | flag | — | Do not install the passwordless power rule (default); removes an installed one after asking |
 | `--no-aibroker` | flag | — | Do not install AIBroker (the messaging layer) |
 | `--tts-langs LIST` | string | — | AIBroker voice languages: comma list of en,de,fr,pl (English always included); passed to `aibroker setup` |
 | `--tts-voice-en NAME` | string | — | Voice for en: one of bm_fable (default bm_fable); full Piper names accepted |

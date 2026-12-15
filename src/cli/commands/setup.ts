@@ -6,6 +6,7 @@ import { legacy } from "../lib/legacy.js";
 import { runSetup } from "./setup/index.js";
 import { validBind, validPort } from "./setup/steps/19-router.js";
 import { DICTATION_MODELS } from "./setup/dictation-models.js";
+import { parsePowerOptinFlags } from "./setup/power-optin.js";
 import { setupOptions } from "./setup/utils.js";
 import { COMPONENTS, componentFlag, renderQuestions, setupQuestions } from "./setup/questions.js";
 import { TTS_LANGS, TTS_VOICES, normalizeTtsVoice, type TtsLang } from "./setup/tts-voices.js";
@@ -38,6 +39,8 @@ export const setupCommand: CommandDef = {
     { name: "router-port", type: "number", value: "PORT", summary: "Cockpit port (default: config router.port, 8790)" },
     { name: "router-bind", type: "string", value: "SCOPE", summary: "Who reaches the cockpit: loopback (default), tailscale or an IPv4 address" },
     { name: "dictation-model", type: "string", value: "ID", summary: "Dictation transcription model (macOS): large-v3-turbo-q5_0 (default), medium, small or base; rerun with it to change later. Never downloads: prints the curl command when missing" },
+    { name: "power-optin", type: "boolean", summary: "macOS: allow PAI to change power settings (power mode, lid closed) without an admin password each time; installs /etc/sudoers.d/pai-powermode through sudo" },
+    { name: "no-power-optin", type: "boolean", summary: "Do not install the passwordless power rule (default); removes an installed one after asking" },
     { name: "no-aibroker", type: "boolean", default: false, summary: "Do not install AIBroker (the messaging layer)" },
     { name: "tts-langs", type: "string", value: "LIST", summary: "AIBroker voice languages: comma list of en,de,fr,pl (English always included); passed to `aibroker setup`" },
     ...TTS_LANGS.map((lang) => ({
@@ -95,6 +98,7 @@ export function applySetupFlags(opts: Record<string, unknown>): void {
     throw new Error(`--router-bind must be loopback, tailscale or an IPv4 address (not 0.0.0.0), got "${bind}"`);
   }
   if (opts.router === true && opts["no-router"] === true) throw new Error("--router and --no-router contradict each other");
+  const powerOptin = parsePowerOptinFlags(opts);
   const answers: Record<string, boolean> = {};
   for (const comp of COMPONENTS) {
     if (opts[componentFlag(comp.key, comp.default).slice(2)] === true) answers[comp.key] = !comp.default;
@@ -112,6 +116,7 @@ export function applySetupFlags(opts: Record<string, unknown>): void {
     bind: opts["router-bind"] as string | undefined,
   };
   setupOptions.dictationModel = opts["dictation-model"] as string | undefined;
+  setupOptions.powerOptin = powerOptin;
   setupOptions.answers = answers;
 
   const langsRaw = opts["tts-langs"] as string | undefined;
