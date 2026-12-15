@@ -141,6 +141,33 @@ export function isOrchestratorClass(className?: string): boolean {
   return className === "orchestrate" || className === "plan";
 }
 
+/**
+ * GPU (Metal) mach services a bench-go run needs inside the sandbox.
+ *
+ * A sandboxed worker could not load a Metal model (2026-12-15: Strata 0.2.32 in
+ * worker 20261215-211739-68208 died "native embedding: cannot pin 272 MiB ...
+ * nor place it in VRAM" while the engine guard saw 67 GiB free; the identical
+ * command worked unsandboxed at L0; a Metal probe in the sandbox returns
+ * MTLCreateSystemDefaultDevice -> nil). The Seatbelt profile denies mach-lookup
+ * by default and the Metal/IOSurface stack needs the IOGPU/AGX/IOSurface and
+ * window-server services. Trailing "*" makes Claude Code emit
+ * (allow mach-lookup (global-name-prefix ...)) instead of a single global-name.
+ * Only runs with the operator's bench go (PAI_BENCH_GO=1, see run-env.ts
+ * applyBenchGo) get these; normal workers stay as they are.
+ */
+export const SANDBOX_GPU_MACH_LOOKUP = [
+  "com.apple.iogpu*",
+  "com.apple.agx*",
+  "com.apple.metal*",
+  "com.apple.CGS*",
+  "com.apple.windowserver*",
+];
+
+/** The GPU mach-lookup allowlist for this run, or undefined without the bench go. */
+export function sandboxGpuMachLookup(env: NodeJS.ProcessEnv = process.env): string[] | undefined {
+  return env.PAI_BENCH_GO === "1" ? SANDBOX_GPU_MACH_LOOKUP : undefined;
+}
+
 export function sandboxNetworkOpen(cfg: SandboxCfg, env: NodeJS.ProcessEnv): boolean {
   const network = env.PAI_WORKER_SANDBOX_NETWORK === "open" || env.PAI_WORKER_SANDBOX_NETWORK === "restricted" ? env.PAI_WORKER_SANDBOX_NETWORK : cfg.network ?? "open";
   return network === "open";
@@ -191,6 +218,9 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
   const open = sandboxNetworkOpen(cfg, env);
   // Claude Code ignores excludedCommands in headless runs (no prompt can approve them); config entries pass through unchanged.
   const excludedCommands = open ? cfg.excludedCommands : undefined;
+  // bench-go only: the Metal/IOSurface mach services (sandboxGpuMachLookup). A trailing "*"
+  // emits (allow mach-lookup (global-name-prefix ...)); without the go the key is absent.
+  const gpuMach = sandboxGpuMachLookup(env);
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -214,6 +244,7 @@ export function sandboxSettings(cfg: SandboxCfg, o: Omit<SandboxOpts, "extra"> &
         ...sandboxExtraSockets(cfg.allowUnixSockets ?? [], o.home),
       ],
       allowLocalBinding: true,
+      ...(gpuMach ? { allowMachLookup: gpuMach } : {}),
     },
     filesystem: { allowWrite: sandboxAllowWrite({ ...o, extra: cfg.allowWrite }) },
   };

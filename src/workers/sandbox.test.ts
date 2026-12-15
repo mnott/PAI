@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { paiHomePath } from "../config/pai-home.js";
 import { aibrokerSocketPath, paiSocketPath } from "../runtime-paths.js";
-import { sandboxAllowWrite, sandboxSettings, sandboxShimDir, sandboxShimEnv, sandboxXcodeEnv } from "./sandbox.js";
+import { SANDBOX_GPU_MACH_LOOKUP, sandboxAllowWrite, sandboxGpuMachLookup, sandboxSettings, sandboxShimDir, sandboxShimEnv, sandboxXcodeEnv } from "./sandbox.js";
 import { slimProfileArgs } from "./slim-profile.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { rerunFromEnv, RERUN_OF_ENV } from "./reroute.js";
@@ -210,6 +210,38 @@ describe("worker sandbox", () => {
     chmodSync(fake, 0o755);
     const out = execFileSync(join(process.cwd(), "scripts/sandbox-shims/curl"), ["-sS", "https://x"], { env: { PATH: "/usr/bin:/bin", PAI_CURL_SHIM_REAL: fake }, encoding: "utf8" });
     expect(out).toBe("[-sS][https://x]");
+  });
+
+  // 2026-12-15: a sandboxed bench worker could not load a Metal model (Strata "cannot pin 272 MiB
+  // ... nor place it in VRAM" with 67 GiB free; MTLCreateSystemDefaultDevice -> nil in the sandbox,
+  // works unsandboxed at L0). The GPU mach services ride only with the operator's bench go.
+  it("bench go (PAI_BENCH_GO=1) adds the GPU mach-lookup allowlist; no go -> absent", () => {
+    const o = { cwd: "/wt", logDir: "/l", gitDir: null };
+    const cfg = { enabled: true, allowWrite: [] };
+    const go = sandboxSettings(cfg, o, { PAI_BENCH_GO: "1" }) as Record<string, any>;
+    expect(go.network.allowMachLookup).toEqual(SANDBOX_GPU_MACH_LOOKUP);
+    expect(go.network.allowMachLookup).toContain("com.apple.iogpu*");
+    const noGo = sandboxSettings(cfg, o, {}) as Record<string, any>;
+    expect(noGo.network.allowMachLookup).toBeUndefined();
+    // any other value is not the go: the sandbox still builds, without the GPU rules
+    const zero = sandboxSettings(cfg, o, { PAI_BENCH_GO: "0" }) as Record<string, any>;
+    expect(zero.enabled).toBe(true);
+    expect(zero.network.allowMachLookup).toBeUndefined();
+    // the gate itself: only "1" unlocks, anything else stays undefined
+    expect(sandboxGpuMachLookup({ PAI_BENCH_GO: "1" })).toEqual(SANDBOX_GPU_MACH_LOOKUP);
+    expect(sandboxGpuMachLookup({ PAI_BENCH_GO: "true" })).toBeUndefined();
+    expect(sandboxGpuMachLookup({})).toBeUndefined();
+  });
+
+  it("bench go travels through the slim profile into the --settings sandbox block", () => {
+    const logDir = tmp();
+    const wt = tmp();
+    const args = slimProfileArgs(logDir, "w-go", [], { PAI_BENCH_GO: "1" }, join(logDir, "missing.json"), undefined, undefined, wt);
+    const written = JSON.parse(readFileSync(args[1]!, "utf8"));
+    expect(written.sandbox.network.allowMachLookup).toEqual(SANDBOX_GPU_MACH_LOOKUP);
+    const args2 = slimProfileArgs(logDir, "w-nogo", [], {}, join(logDir, "missing.json"), undefined, undefined, wt);
+    const written2 = JSON.parse(readFileSync(args2[1]!, "utf8"));
+    expect(written2.sandbox.network.allowMachLookup).toBeUndefined();
   });
 
   it("orchestrate/plan (L1) gets no sandbox; implement does; an L2 born of an L1 stays sandboxed", () => {
