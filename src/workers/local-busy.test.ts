@@ -74,6 +74,30 @@ describe("a busy or full local model is running", () => {
     const up = await routeRun(c, dir, { className: "implement" }, { ping: async () => true });
     expect(up?.providerFlag).toBe("gyro-l");
   });
+
+  it("a frozen (SIGSTOPped) model server is not up: implement routes to the cloud with 'local frozen'; unfrozen stays local", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pai-busy-"));
+    const c = { ...cfg(), tiers: [{ id: "t2", name: "W", models: ["gyro-l", "anthropic/sonnet"], classes: ["implement"], default: true }] } as unknown as WorkersConfig;
+    const saved = { f: process.env.PAI_FREEZE_FILE, b: process.env.PAI_BENCH_GO };
+    delete process.env.PAI_BENCH_GO;
+    process.env.PAI_FREEZE_FILE = join(dir, "freeze.json");
+    try {
+      const unfrozen = await routeRun(c, dir, { className: "implement" }, { ping: async () => true });
+      expect(unfrozen?.providerFlag).toBe("gyro-l");
+      writeFileSync(process.env.PAI_FREEZE_FILE, JSON.stringify({ since: Date.now(), by: "t", pids: [{ pid: 1, lstart: "x", kind: "model", id: "gyro-l:8035", role: "model", depth: 0 }] }));
+      const frozen = await routeRun(c, dir, { className: "implement" }, { ping: async () => true });
+      expect(frozen?.route.local).toBe(false);
+      expect(frozen?.providerFlag).toBeNull();
+      expect(frozen?.route.reason).toContain("local frozen");
+      process.env.PAI_BENCH_GO = "1";
+      expect((await routeRun(c, dir, { className: "implement" }, { ping: async () => true }))?.providerFlag).toBe("gyro-l");
+    } finally {
+      if (saved.f === undefined) delete process.env.PAI_FREEZE_FILE;
+      else process.env.PAI_FREEZE_FILE = saved.f;
+      if (saved.b === undefined) delete process.env.PAI_BENCH_GO;
+      else process.env.PAI_BENCH_GO = saved.b;
+    }
+  });
 });
 
 describe("queue provider", () => {

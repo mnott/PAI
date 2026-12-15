@@ -51,7 +51,7 @@ import {
   stepDownOrchestratorModel,
   routeClassOf,
 } from "./model.js";
-import { isBenchmarkLabel, isSmokeLabel } from "../../daemon/battery-guard.js";
+import { isBenchmarkLabel, isBenchmarkRun, isSmokeLabel } from "../../daemon/battery-guard.js";
 import { releasePane, isPaiContinuation } from "./pane-handles.js";
 import {
   BatteryGuardRefusedError,
@@ -202,14 +202,14 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // "local" is not the mechanism.
   // priority passes a freeze (gate.ts); its local model server may be stopped: --local thaws it, a routed run takes the cloud
   const urgentRun = opts.priority === "front" || !!readUrgency(process.env);
-  let frozenModelCloud = false;
-  if (urgentRun && modelFrozen()) {
-    if (opts.localFlag) {
+  if (modelFrozen() && !isBenchmarkRun(opts.label)) {
+    if (opts.localFlag && urgentRun) {
       const line = thawModelServers(logDir, await realFreezeDeps());
       if (line && !opts.quiet) process.stderr.write(`pai worker: ${line}\n`);
-    } else {
-      frozenModelCloud = true;
+    } else if (opts.localFlag) {
+      throw new Error("local model server is frozen (pai freeze): thaw it (pai thaw) or run with --urgent, or drop --local to route to the cloud");
     }
+    // a routed run: findLocal reports "local frozen", the route goes to the cloud per mode
   }
   if (opts.localFlag) {
     try {
@@ -270,7 +270,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
     }
   }
   if (!route && !providerFlag && !capability && opts.className !== "plan" && parseRunnerArgs(opts.claudeArgs).headless) {
-    const routed = await routeRun(config, logDir, { ...opts, className: routeClassOf(opts), ...(frozenModelCloud || forceCloud ? { cloud: true } : {}) });
+    const routed = await routeRun(config, logDir, { ...opts, className: routeClassOf(opts), ...(forceCloud ? { cloud: true } : {}) });
     if (routed) {
       route = routed.route;
       providerFlag = routed.providerFlag ?? undefined;

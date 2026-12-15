@@ -29,6 +29,7 @@ import {
 import { isBenchmarkRun, isSmokeLabel } from "../daemon/battery-guard.js";
 import { budgetCache } from "./budget.js";
 import { paceNotes } from "./pace.js";
+import { modelFrozen } from "./freeze.js";
 import { httpModelsCheck, isLocalCandidate, isWorkerLocalCandidate, providerHostPort, tierProviderNames } from "./local-provider.js";
 import { providerModelIds } from "../cli/lib/setups.js";
 import { classRoute, entryProvider } from "./route-lists.js";
@@ -169,6 +170,8 @@ export async function findLocal(
   ping: (url: string, models?: string[]) => Promise<boolean> = pingServed,
   only?: string[]
 ): Promise<{ name: string | null; why: string }> {
+  // a SIGSTOPped model server still listens but never answers: it is not up (a benchmark pins its own server)
+  if (modelFrozen() && !isBenchmarkRun(undefined)) return { name: null, why: "local frozen" };
   const state = readRoutingState(logDir);
   const tiers = tierProviderNames();
   const candidates = Object.entries(config.providers)
