@@ -171,6 +171,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     ...(a.topic ? { topic: a.topic } : {}),
     ...(target.via === "auto" && target.switchReason ? { switchReason: target.switchReason } : {}),
     ...(a.fallThroughOf ? { fallThroughOf: a.fallThroughOf } : {}),
+    ...(env.PAI_BENCH_GO === "1" ? { benchGo: true } : {}),
     ...(process.env.PATH ? { callerPath: process.env.PATH } : {}),
     ...(headless ? { reportFormat: a.reportFormat } : {}),
     ...(trailerApplied ? { promptTrailer: true } : {}),

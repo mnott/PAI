@@ -500,6 +500,29 @@ describe("rerouteWorker", () => {
     expect(await run(true)).toContain("--now");
   });
 
+  it("a reroute of a bench-go run keeps PAI_BENCH_GO; a run without it does not get one", async () => {
+    const go = async (benchGo: boolean) => {
+      saveStatus(dir, queued({ promptFile: join(dir, "spec.txt"), state: "running", ...(benchGo ? { benchGo: true } : {}) }));
+      let seen: NodeJS.ProcessEnv = {};
+      const fakeStart = ((_b: string, _a: string[], o: { env: NodeJS.ProcessEnv }) => {
+        seen = o.env;
+        writeFileSync(o.env[RERUN_ID_FILE_ENV]!, "w2");
+        writeFileSync(o.env[ID_FILE_ENV]!, "w2");
+        return 1;
+      }) as typeof import("./reroute.js").spawnSession;
+      const prev = process.env.PAI_BENCH_GO;
+      delete process.env.PAI_BENCH_GO;
+      try {
+        await defaultSpawn(dir, fakeStart)({ id: "w1", why: "x", provider: "fakeB", specFile: join(dir, "spec.txt") });
+      } finally {
+        if (prev !== undefined) process.env.PAI_BENCH_GO = prev;
+      }
+      return seen.PAI_BENCH_GO;
+    };
+    expect(await go(true)).toBe("1");
+    expect(await go(false)).toBeUndefined();
+  });
+
   it("defaultSpawn carries the continuation env so the restart launches through the pane launcher", async () => {
     saveStatus(dir, queued({ promptFile: join(dir, "spec.txt"), state: "running", term: "HOST-TERM" }));
     const seen: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];

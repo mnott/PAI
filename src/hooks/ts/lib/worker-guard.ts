@@ -396,7 +396,9 @@ function defaultScratchDirs(env: Record<string, string | undefined>): string[] {
 function allowedWriteRoots(c: WorkerGuardContext, env: Record<string, string | undefined>): string[] {
   // no git tree (a worktree-less run): fail closed to the cwd and the PAI state dirs, never "anything goes"
   const own = c.worktreeRoot ? [c.worktreeRoot] : [c.cwd, paiHomePath("logs"), paiHomePath("locks"), paiHomePath("state")];
-  const roots = [...own, ...(c.launchCwd ? [c.launchCwd] : []), ...(c.scratchDirs ?? defaultScratchDirs(env))].filter((r): r is string => !!r);
+  // a run with the operator's bench go also writes in the bench working area (~/.cache/pai/strata-bench); nothing else widens
+  const bench = env.PAI_BENCH_GO === "1" ? [join(c.home, ".cache", "pai", "strata-bench")] : [];
+  const roots = [...own, ...(c.launchCwd ? [c.launchCwd] : []), ...(c.scratchDirs ?? defaultScratchDirs(env)), ...bench].filter((r): r is string => !!r);
   return [...new Set(roots.map((r) => realish(r)))];
 }
 
