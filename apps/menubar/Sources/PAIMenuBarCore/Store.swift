@@ -18,6 +18,7 @@ public final class Store: ObservableObject {
     @Published public private(set) var battery: BatteryInfo?
     @Published public private(set) var remainingWh: Double?
     @Published public private(set) var powerMode: PowerMode = .auto
+    @Published public private(set) var lidAwake = false
     /// charge % over time (t in ms), same window as the CPU chart
     @Published public private(set) var batteryHistory: [SystemResponse.Sample] = []
     /// Neural Engine power (W), read from IOReport; nil when unreadable.
@@ -116,7 +117,7 @@ public final class Store: ObservableObject {
     }
 
     public func ingest(power r: PowerSystem.Reading, now: Double = Date().timeIntervalSince1970 * 1000) {
-        battery = r.battery; remainingWh = r.wh; powerMode = r.mode
+        battery = r.battery; remainingWh = r.wh; powerMode = r.mode; lidAwake = r.lidAwake
         guard let b = r.battery else { batteryHistory = []; return }
         batteryHistory.append(.init(t: now, memPct: b.percent, charging: b.state == "charging"))
         if batteryHistory.count > Store.historyCap { batteryHistory.removeFirst(batteryHistory.count - Store.historyCap) }
@@ -174,6 +175,19 @@ public final class Store: ObservableObject {
         if !quiet, let err = viaPrompt(mode) { return err }
         powerMode = mode
         return ""
+    }
+
+    /// Switch lid-closed keep-awake; re-reads the real state afterwards.
+    public func setLidAwake(_ on: Bool, viaPrompt: (Bool) -> String?) async -> String {
+        let quiet = await Task.detached { PowerSystem.setLidAwakeWithoutPrompt(on) }.value
+        var msg = ""
+        if !quiet, let err = viaPrompt(on) { msg = err }
+        lidAwake = await Task.detached { PowerSystem.readLidAwake() }.value
+        return msg
+    }
+
+    public func refreshLidAwake() async {
+        lidAwake = await Task.detached { PowerSystem.readLidAwake() }.value
     }
 
     public func ingest(limits lv: LimitsResponse) {

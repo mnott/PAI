@@ -277,6 +277,8 @@ enum PowerPrompt {
 
     static func setMode(_ m: PowerMode) -> String? { admin(powerModeAdminShell(m)) }
 
+    static func setLidAwake(_ on: Bool) -> String? { admin(lidAwakeAdminShell(on)) }
+
     /// nil on success, else an error message.
     static func setOptIn(_ on: Bool) -> String? {
         admin(on ? sudoersInstallScript(user: NSUserName()) : sudoersRemoveScript)
