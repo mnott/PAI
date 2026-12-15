@@ -315,6 +315,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai plan validate` | Check a plan file and list its parts |
 | `pai power` | Battery: status, keep-above wait for the next local job, charge-rate calibration |
 | `pai power calibrate` | Measure the charge rate (%/h) and store it in power.calibration |
+| `pai power lid-awake` | Keep working with the lid closed (pmset disablesleep): on, off or status |
 | `pai power status` | Battery %, charging state, thresholds, calibration, minutes until resume, Low Power Mode |
 | `pai power wait` | Block until the battery allows the next local job |
 | `pai project` | Your registered projects: list, add, rename, check |
