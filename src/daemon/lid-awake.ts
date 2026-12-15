@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 
 export const LID_AWAKE_SETUP_HINT =
-  "The passwordless sudo rule for pmset is missing: open the PAI menubar app and switch 'Keep working with lid closed' once to install /etc/sudoers.d/pai-powermode";
+  "The passwordless sudo rule for pmset (/etc/sudoers.d/pai-powermode) is not installed: switch 'Keep working with lid closed' in the PAI menubar app, which then asks for the admin password instead";
 
 /** True when `pmset -g` output reports SleepDisabled 1. */
 export function parseSleepDisabled(pmsetG: string): boolean {
