@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { realpathSync } from "node:fs";
 import { decide } from "./security-decision.js";
 import { securityEventsPath } from "../lib/pai-paths.js";
 
@@ -15,13 +18,43 @@ describe("security-validator", () => {
   ): { status: number | null; stdout: string; stderr: string } {
     const saved = process.env.PAI_WORKER;
     delete process.env.PAI_WORKER;
+    // the pane the tests run in may itself be supervised: neutralise the
+    // supervision inputs unless a case sets them, so "asks" stays "asks"
+    const savedIterm = process.env.ITERM_SESSION_ID;
+    const savedHome = process.env.AIBROKER_HOME;
+    delete process.env.ITERM_SESSION_ID;
+    delete process.env.AIBROKER_HOME;
     Object.assign(process.env, env);
     try {
       return decide({ session_id: "test", tool_name: "Bash", tool_input: { command }, cwd: process.cwd() });
     } finally {
       if (saved === undefined) delete process.env.PAI_WORKER; else process.env.PAI_WORKER = saved;
+      if (savedIterm === undefined) delete process.env.ITERM_SESSION_ID; else process.env.ITERM_SESSION_ID = savedIterm;
+      if (savedHome === undefined) delete process.env.AIBROKER_HOME; else process.env.AIBROKER_HOME = savedHome;
     }
   }
+
+  /** A temp AIBROKER_HOME whose managers.json lists `sessionId` under a goal until `until`. */
+  function withManagers(
+    managers: Record<string, unknown>,
+    fn: (env: { ITERM_SESSION_ID: string; AIBROKER_HOME: string }) => void,
+  ): void {
+    const dir = mkdtempSync(join(realpathSync(tmpdir()), "pai-managers-"));
+    try {
+      writeFileSync(join(dir, "managers.json"), JSON.stringify(managers));
+      fn({ ITERM_SESSION_ID: "w1t2p3:11111111-2222-3333-4444-555555555555", AIBROKER_HOME: dir });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const SUPERVISED = {
+    "11111111-2222-3333-4444-555555555555": {
+      sessionId: "11111111-2222-3333-4444-555555555555",
+      objective: "night run",
+      shift: { until: Date.now() + 3_600_000 },
+    },
+  };
 
   describe("crontab-persistence (operator allow, worker deny)", () => {
     const eventLines = () => (existsSync(securityEventsPath()) ? readFileSync(securityEventsPath(), "utf8").split("\n").filter(Boolean) : []);
@@ -198,6 +231,79 @@ describe("security-validator", () => {
     // git reset --hard is caught by the worker-guard rule before the confirm
     // rule, so the reason differs there; both are denies.
     expect(stderr).toMatch(/dangerous operation|in-place worker/);
+  });
+
+  describe("supervised (AIBroker-managed) session", () => {
+    it("denies a confirm-rule hit instead of asking, and says why", () => {
+      withManagers(SUPERVISED, (env) => {
+        const { status, stderr, stdout } = runHook("git push --force origin main", env);
+        expect(status).toBe(2);
+        expect(stderr).toContain("PAI guard:");
+        expect(stderr).toContain("runs unattended");
+        expect(stdout).not.toContain('"permissionDecision":"ask"');
+      });
+    });
+
+    it("denies a hard reset the same way", () => {
+      withManagers(SUPERVISED, (env) => {
+        const { status, stderr } = runHook("git reset --hard HEAD~1", env);
+        expect(status).toBe(2);
+        expect(stderr).toContain("PAI guard:");
+      });
+    });
+
+    it("keeps ask when the goal is paused", () => {
+      withManagers(
+        { ...SUPERVISED, "11111111-2222-3333-4444-555555555555": { ...SUPERVISED["11111111-2222-3333-4444-555555555555"], paused: true } },
+        (env) => {
+          const { status, stdout } = runHook("git push --force origin main", env);
+          expect(status).toBe(0);
+          expect(stdout).toContain('"permissionDecision":"ask"');
+        },
+      );
+    });
+
+    it("keeps ask when the shift has expired", () => {
+      withManagers(
+        { ...SUPERVISED, "11111111-2222-3333-4444-555555555555": { ...SUPERVISED["11111111-2222-3333-4444-555555555555"], shift: { until: Date.now() - 1000 } } },
+        (env) => {
+          const { status, stdout } = runHook("git push --force origin main", env);
+          expect(status).toBe(0);
+          expect(stdout).toContain('"permissionDecision":"ask"');
+        },
+      );
+    });
+
+    it("keeps ask for another session's pane", () => {
+      withManagers(SUPERVISED, (env) => {
+        const { status, stdout } = runHook("git push --force origin main", { ...env, ITERM_SESSION_ID: "w9t9p9:99999999-9999-4999-8999-999999999999" });
+        expect(status).toBe(0);
+        expect(stdout).toContain('"permissionDecision":"ask"');
+      });
+    });
+
+    it("denies a worker as before, supervision or not", () => {
+      withManagers(SUPERVISED, (env) => {
+        const { status, stderr } = runHook("git push --force origin main", { ...env, PAI_WORKER: "1" });
+        expect(status).toBe(2);
+        expect(stderr).toMatch(/dangerous operation|PAI guard/);
+      });
+    });
+
+    it("keeps ask when the registry file is unreadable", () => {
+      const dir = mkdtempSync(join(realpathSync(tmpdir()), "pai-managers-bad-"));
+      try {
+        writeFileSync(join(dir, "managers.json"), "{not json");
+        const { status, stdout } = runHook("git push --force origin main", {
+          ITERM_SESSION_ID: "w1t2p3:11111111-2222-3333-4444-555555555555",
+          AIBROKER_HOME: dir,
+        });
+        expect(status).toBe(0);
+        expect(stdout).toContain('"permissionDecision":"ask"');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   it("allows git push --force-with-lease and a plain push", () => {
