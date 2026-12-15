@@ -45,9 +45,34 @@ public func powerModeAdminShell(_ mode: PowerMode) -> String {
 
 public let sudoersPath = "/etc/sudoers.d/pai-powermode"
 
-/// The opt-in sudoers rule: exactly the three pmset commands, nothing else.
+/// `SleepDisabled` from `pmset -g` (lid-closed keep-awake); missing = off.
+public func parseSleepDisabled(pmsetG: String) -> Bool {
+    for raw in pmsetG.split(separator: "\n") {
+        let parts = raw.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        if parts.count == 2, parts[0] == "SleepDisabled" { return parts[1] == "1" }
+    }
+    return false
+}
+
+/// `sudo -n` command for `pmset -a disablesleep 0|1` (needs the sudoers rule).
+public func lidAwakeCommand(_ on: Bool) -> [String] {
+    ["/usr/bin/sudo", "-n", "/usr/bin/pmset", "-a", "disablesleep", on ? "1" : "0"]
+}
+
+/// Shell command run with administrator privileges for the per-click prompt.
+public func lidAwakeAdminShell(_ on: Bool) -> String {
+    "/usr/bin/pmset -a disablesleep \(on ? 1 : 0)"
+}
+
+/// Warning shown when the lid-awake switch is on while running on battery.
+public func lidAwakeWarning(lidAwake: Bool, onBattery: Bool) -> String? {
+    lidAwake && onBattery ? "lid closed won't sleep \u{2014} battery drains" : nil
+}
+
+/// The opt-in sudoers rule: exactly the pmset commands (powermode 0-2, disablesleep 0/1), nothing else.
 public func sudoersText(user: String) -> String {
-    (0...2).map { "\(user) ALL=(root) NOPASSWD: /usr/bin/pmset -a powermode \($0)" }.joined(separator: "\n") + "\n"
+    let cmds = (0...2).map { "/usr/bin/pmset -a powermode \($0)" } + (0...1).map { "/usr/bin/pmset -a disablesleep \($0)" }
+    return cmds.map { "\(user) ALL=(root) NOPASSWD: \($0)" }.joined(separator: "\n") + "\n"
 }
 
 /// Shell script run once with administrator privileges to install the rule:
@@ -143,7 +168,7 @@ public enum PowerSystem {
         return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 
-    public struct Reading { public var battery: BatteryInfo?; public var wh: Double?; public var mode: PowerMode }
+    public struct Reading { public var battery: BatteryInfo?; public var wh: Double?; public var mode: PowerMode; public var lidAwake = false }
 
     public static func read() -> Reading {
         let batt = run("/usr/bin/pmset", ["-g", "batt"]) ?? ""
@@ -151,12 +176,22 @@ public enum PowerSystem {
         let custom = run("/usr/bin/pmset", ["-g", "custom"]) ?? ""
         let mode = parsePowerMode(pmsetCustom: custom, onBattery: info?.onBattery ?? onBatterySource(pmsetBatt: batt))
         let wh = info == nil ? nil : run("/usr/sbin/ioreg", ["-rn", "AppleSmartBattery"]).flatMap { parseRemainingWh(ioreg: $0) }
-        return Reading(battery: info, wh: wh, mode: mode)
+        return Reading(battery: info, wh: wh, mode: mode, lidAwake: readLidAwake())
     }
 
     /// True when `sudo -n pmset` is permitted for the mode (rule installed).
     public static func setWithoutPrompt(_ mode: PowerMode) -> Bool {
         let c = powerModeCommand(mode)
         return run(c[0], Array(c.dropFirst())) != nil
+    }
+
+    /// True when `sudo -n pmset disablesleep` is permitted (rule installed).
+    public static func setLidAwakeWithoutPrompt(_ on: Bool) -> Bool {
+        let c = lidAwakeCommand(on)
+        return run(c[0], Array(c.dropFirst())) != nil
+    }
+
+    public static func readLidAwake() -> Bool {
+        parseSleepDisabled(pmsetG: run("/usr/bin/pmset", ["-g"]) ?? "")
     }
 }

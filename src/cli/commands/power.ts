@@ -1,6 +1,7 @@
 /** `pai power ...`: the battery keep-above gate and charge-rate calibration (behaviour in src/daemon/battery-gate.ts). */
 
 import { CliError, type CommandDef } from "../define.js";
+import { LID_AWAKE_SETUP_HINT, readLidAwake, setLidAwake } from "../../daemon/lid-awake.js";
 import { readBattery } from "../../daemon/battery-guard.js";
 import {
   CalibrateRefused,
@@ -93,6 +94,25 @@ export const powerCommand: CommandDef = {
           if (e instanceof CalibrateRefused) throw new CliError(e.message, "pai power calibrate --load");
           throw e;
         }
+      },
+    },
+    {
+      name: "lid-awake",
+      summary: "Keep working with the lid closed (pmset disablesleep): on, off or status",
+      description:
+        "Reads or switches the macOS SleepDisabled setting. `on`/`off` run `sudo -n pmset -a disablesleep 1|0` and print the state afterwards; `status` (default) only reads it. " +
+        "Needs the passwordless sudo rule the PAI menubar app installs the first time its 'Keep working with lid closed' switch is used.",
+      args: [{ name: "STATE", summary: "on, off or status (default status)" }],
+      examples: ["pai power lid-awake", "pai power lid-awake on", "pai power lid-awake off"],
+      run: async (ctx) => {
+        const arg = String(ctx.args.STATE ?? "status");
+        if (arg !== "on" && arg !== "off" && arg !== "status") throw new CliError(`expected on, off or status, got "${arg}"`);
+        if (arg !== "status") {
+          const err = setLidAwake(arg === "on");
+          if (err) throw new CliError(err + ". " + LID_AWAKE_SETUP_HINT);
+        }
+        out(`lid-awake: ${readLidAwake() ? "on" : "off"}`);
+        return 0;
       },
     },
   ],
