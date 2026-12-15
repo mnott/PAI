@@ -463,3 +463,18 @@ describe("ensureOwnPane", () => {
     expect(run({})).toEqual({ code: null, calls: [] });
   });
 });
+
+describe("rm with a variable path is denied (Claude Code confirmation dialog)", () => {
+  const v = (command: string) => decideSleepPollGate({ tool_name: "Bash", tool_input: { command } }, {}).decision;
+  it("denies variable paths in any segment", () => {
+    expect(v("S=/a; rm -f $S/*.png")).toBe("deny");
+    expect(v('rm "${DIR}/x"')).toBe("deny");
+    expect(v("cd /a && rm -rf $X")).toBe("deny");
+  });
+  it("allows literal paths, quoted text, single-quoted dollar and git rm", () => {
+    expect(v("rm -f /a/b/*.png")).toBe("allow");
+    expect(v('echo "rm $x"')).toBe("allow");
+    expect(v("rm '/a/$x'")).toBe("allow");
+    expect(v("git rm $f")).toBe("allow");
+  });
+});
