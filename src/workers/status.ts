@@ -81,6 +81,14 @@ export interface WorkerStatus {
   last: string;
   /** Why the start died (spawn, pane, worktree, argument, route error): the full text, also in <id>.log; supervision quotes it. */
   startError?: string;
+  /** A pane wrapper that ended before the command ran: its exit code/signal/reason in one line (startError carries it with the output tail). */
+  exitReason?: string;
+  /** Same text as startError, under the name the failure table reads. */
+  error?: string;
+  /** When the start failed on a wrapper end. */
+  ended?: string;
+  /** The pane's log file when the wrapper left one, else null. */
+  paneLog?: string | null;
   rc: number | null;
   /** uhp engine: id of the last response (what `resume` sends as previous_response_id). */
   uhpResponseId?: string | null;
@@ -1293,6 +1301,13 @@ export function recordStartFailure(logDir: string, id: string, err: unknown): vo
   st.rc = st.rc ?? 1;
   st.startError = msg.slice(0, 600);
   st.last = "failed to start: " + msg.replace(/\s+/g, " ").slice(0, 200);
+  const end = (err as { end?: { code?: number; signal?: string; reason?: string; exitFile?: boolean; paneLog?: string } } | null)?.end;
+  if (err instanceof Error && err.name === "PaneEndedError" && end) {
+    st.exitReason = `wrapper exit ${end.code}${end.signal ? ` (${end.signal})` : ""}${end.reason ? `: ${end.reason}` : end.exitFile ? "" : ": no exit file"}`;
+    st.error = st.startError;
+    st.ended = new Date().toISOString().slice(0, 19).replace("T", " ");
+    st.paneLog = end.paneLog ?? null;
+  }
   saveStatus(logDir, st);
   try {
     appendFileSync(join(logDir, `${id}.log`), `[pai worker] ${id} failed to start: ${msg}\n`);

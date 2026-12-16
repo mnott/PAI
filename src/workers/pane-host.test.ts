@@ -196,6 +196,55 @@ describe("start failures are visible (2026-11-26 detached starts)", () => {
   });
 });
 
+describe("a wrapper that exits early", () => {
+  it("start() rejects with its exit code, reason and tail; recordStartFailure puts them in the status", async () => {
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { createConnection } = await import("node:net");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const home = mkdtempSync(join(tmpdir(), "pw-"));
+    const prev = process.env.PAI_HOME;
+    process.env.PAI_HOME = home;
+    try {
+      const px = await import("./pane-exec.js");
+      const { saveStatus, loadStatus, recordStartFailure } = await import("./status.js");
+      const id = "W-early";
+      const pane = await px.openOwnedPane({
+        id,
+        kind: "worker",
+        helloMs: 5000,
+        command: "unused",
+        open: async () => {
+          // the fake wrapper: says hello, writes its exit file, vanishes
+          const s = createConnection(px.sockPath(id));
+          s.on("connect", () => {
+            s.write(px.frame("H", JSON.stringify({ pid: process.pid })));
+            writeFileSync(px.exitFilePath(id), JSON.stringify({ id, code: 3, endedMs: Date.now(), reason: "boom", tail: "line a\nline b" }));
+            setTimeout(() => s.destroy(), 50);
+          });
+          return "fake";
+        },
+      });
+      await new Promise((r) => setTimeout(r, 400));
+      const err = await pane.start({ argv: ["true"] }).then(() => null, (e: Error) => e);
+      expect(err).toBeInstanceOf(px.PaneEndedError);
+      expect(err!.message).toMatch(/exit code 3; reason: boom/);
+      expect(err!.message).toMatch(/line b/);
+      const dir = mkdtempSync(join(tmpdir(), "pw-st-"));
+      saveStatus(dir, { id, pid: 1, state: "running", started: "2026-12-16 12:32:49", updated: "2026-12-16 12:32:49", turns: 0, tools: 0, last: "starting", rc: null, secs: null, label: "x", provider: "p", model: "m", cwd: dir, term: "" } as never);
+      recordStartFailure(dir, id, err);
+      const st = loadStatus(dir, id)!;
+      expect(st.exitReason).toBe("wrapper exit 3: boom");
+      expect(st.ended).toBeTruthy();
+      expect(st.error).toMatch(/line a/);
+      expect(st.last).toMatch(/exit code 3/);
+    } finally {
+      if (prev === undefined) delete process.env.PAI_HOME;
+      else process.env.PAI_HOME = prev;
+    }
+  });
+});
+
 describe("resolveHostSession daemon-hosted, no tty, unmapped claude session", () => {
   const bare: Record<number, [number, string, string]> = {
     300: [100, "??", "bash"],
