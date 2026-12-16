@@ -39,7 +39,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ensureScratchExcluded, isGitRepo } from "../../../workers/worktree.js";
-import { isTestPath as auditIsTestPath } from "../../../testgov/audit.js";
+import { isTestFileName as auditIsTestFileName, isTestPath as auditIsTestPath } from "../../../testgov/audit.js";
 import { parseKept } from "../../../testgov/kept.js";
 import { parseCommand } from "./worker-guard.js";
 import { blankHeredocBodies } from "./heredoc.js";
@@ -66,8 +66,10 @@ function isWithin(dir: string, root: string): boolean {
 }
 
 /**
- * Existing *.test.ts files closest to the target: same directory first, then
- * parent directories, sorted within each directory, up to `limit`. The walk
+ * Existing test files closest to the target (any language's test-file name:
+ * *.test.ts, *_test.dart, test_*.py, *_test.go, *.spec.ts — the audit's
+ * TEST_FILE shape, never a dir, snapshot or run output): same directory first,
+ * then parent directories, sorted within each directory, up to `limit`. The walk
  * starts at the target's own directory and stops at the nearest bound — the
  * repo root when the target sits inside it, else the cwd; never above the cwd
  * and never to the filesystem root. Paths are relative to `cwd` when they stay
@@ -100,7 +102,7 @@ function nearestTestFiles(abs: string, cwd: string, limit = HINT_LIMIT): string[
   let dir = dirname(target);
   while (isWithin(dir, stop)) {
     try {
-      for (const f of readdirSync(dir).filter((f) => f.endsWith(".test.ts")).sort()) {
+      for (const f of readdirSync(dir).filter((f) => auditIsTestFileName(f)).sort()) {
         const full = join(dir, f);
         const rel = relative(here, full);
         found.push(rel.startsWith("..") ? full : rel);
@@ -116,11 +118,20 @@ function nearestTestFiles(abs: string, cwd: string, limit = HINT_LIMIT): string[
   return found;
 }
 
-/** The denial reason: the base text plus, when they exist nearby, the test files to extend. */
+/**
+ * The denial reason: the blocked path first (a multi-command Bash denial must
+ * say WHICH target was blocked — the security log keeps only the command
+ * start), then the base text plus, when they exist nearby, the test files to
+ * extend. The path is relative to `cwd` when it sits inside it.
+ */
 function denyText(target: string, cwd: string): string {
   const files = nearestTestFiles(target, cwd);
-  if (!files.length) return `${DENY_TEXT} No existing test file found near it to extend.`;
-  return `${DENY_TEXT} Extend one of: ${files.join(", ")}`;
+  const here = resolve(cwd);
+  const rel = relative(here, target);
+  const shown = rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : target;
+  const head = `Blocked new test file: ${shown}.`;
+  if (!files.length) return `${head} ${DENY_TEXT} No existing test file found near it to extend.`;
+  return `${head} ${DENY_TEXT} Extend one of: ${files.join(", ")}`;
 }
 
 /** Test-file shapes (names, tests/ dirs, UI targets, snapshot baselines): the audit's classification. */

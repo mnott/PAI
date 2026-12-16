@@ -32,7 +32,7 @@ export interface Audit {
   proposedKept: string;
 }
 
-const TEST_FILE = /\.(test|spec)\.[a-z0-9]+$|(^|\/)test_[^/]*\.py$|_test\.py$|_test\.go$/;
+const TEST_FILE = /\.(test|spec)\.[a-z0-9]+$|(^|\/)test_[^/]*\.py$|_test\.py$|_test\.go$|_test\.dart$/;
 const TEST_DIR = /(^|\/)(tests?|__tests__|spec)\//;
 const SKIP = /(^|\/)(node_modules|\.pai-scratch|dist|vendor|\.build|Pods)\//;
 
@@ -49,6 +49,13 @@ export const isArtefactPath = (f: string): boolean => !SKIP.test(f) && (ARTEFACT
 const DOC_EXT = /\.(md|markdown|txt|rst|org|json|ya?ml)$/i;
 export const isTestPath = (f: string): boolean =>
   !SKIP.test(f) && !/(^|\/)tests\/KEPT\.md$/.test(f) && ((TEST_FILE.test(f) && !DOC_EXT.test(f)) || TEST_DIR.test(f) || UI_TARGET.test(f) || SNAPSHOT.test(f) || SIM_SCRIPT.test(f) || isArtefactPath(f));
+/**
+ * True when the file NAME alone marks a test file — `x.test.ts`, `x.spec.ts`,
+ * `test_x.py`, `x_test.py`, `x_test.go`, `x_test.dart` — with the doc/data
+ * extensions excluded (`x.spec.md`). No dir, snapshot or artefact rules: the
+ * hint list of a denial names real test files, never directories or outputs.
+ */
+export const isTestFileName = (f: string): boolean => TEST_FILE.test(f) && !DOC_EXT.test(f);
 
 export type Kind = "test" | "ui" | "snapshot" | "script" | "artefact";
 export function kindOf(f: string): Kind {

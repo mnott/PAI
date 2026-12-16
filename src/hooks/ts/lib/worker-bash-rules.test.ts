@@ -931,6 +931,27 @@ describe("test-governance denial names existing test files to extend", () => {
     expect(d.decision).toBe("deny");
     expect((d as { reason?: string }).reason).toContain("Extend one of: src/a.test.ts");
   });
+  // a multi-command Bash denial must name WHICH target was blocked: the security log keeps only the command start
+  // (Flutter worker 20261216-201033-86227 read the anonymous denial as a false positive on the lib/ file)
+  describe("the denial names the blocked path", () => {
+    const dartCmd = "cat > lib/services/incoming_file.dart <<'EOF'\nvoid main() {}\nEOF\nmkdir -p test; cat > test/incoming_file_test.dart <<'EOF'\nvoid main() {}\nEOF";
+    it("denies the multi-command write and names the blocked test file", () => {
+      const d = decideTestGovernance({ tool: "Bash", command: dartCmd, cwd: repo });
+      expect(d.decision).toBe("deny");
+      const reason = (d as { reason?: string }).reason ?? "";
+      expect(reason).toContain("Blocked new test file: test/incoming_file_test.dart");
+    });
+    it("allows the same command without the test-file part", () => {
+      expect(decideTestGovernance({ tool: "Bash", command: "cat > lib/services/incoming_file.dart <<'EOF'\nvoid main() {}\nEOF", cwd: repo }).decision).toBe("allow");
+    });
+    it("names a Dart test file in the extend hint (any language's test-file name)", () => {
+      mkdirSync(join(repo, "test"));
+      writeFileSync(join(repo, "test", "a_test.dart"), "void main() {}\n");
+      const reason = denyReason(join(repo, "test", "incoming_file_test.dart"));
+      expect(reason).toContain("Blocked new test file: test/incoming_file_test.dart");
+      expect(reason).toContain("Extend one of: test/a_test.dart");
+    });
+  });
   describe("relative target resolved beyond the hook cwd", () => {
     const sedCmd = "sed -i '' 's/Math.min(...r)).toBeGreaterThan(2.5)/Math.min(...r)).toBeGreaterThan(2.2)/' tests/core.test.ts; bun test 2>&1 | tail -5";
     it("allows the edit when cwd lacks tests/ but the worker worktree has the file", () => {
