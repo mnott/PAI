@@ -80,11 +80,25 @@ export function approvalNoticeCaller(env: NodeJS.ProcessEnv = process.env): { it
   return uuid ? { itermSessionId: uuid } : {};
 }
 
+/**
+ * The session pailot_send actually routes on: it reads params.sessionId (the
+ * uuid part of ITERM_SESSION_ID), not the request-level caller stamp. TMUX_PANE
+ * wins inside tmux. Neither set -> undefined (the notice lands in "global").
+ */
+export function approvalNoticeSessionId(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (env.TMUX_PANE) return env.TMUX_PANE;
+  const uuid = itermUuid(env.ITERM_SESSION_ID ?? "");
+  return uuid || undefined;
+}
+
 /** The PAILot transport (the one every other PAI operator alert uses); never throws. */
 export const sendApprovalNotice: ApprovalNotifier = async (text: string) => {
   try {
     const { callAiBroker } = await import("../../../cli/lib/aibroker-client.js");
-    await callAiBroker("pailot_send", { text }, 5_000, approvalNoticeCaller());
+    const sessionId = approvalNoticeSessionId();
+    const params: Record<string, unknown> = { text };
+    if (sessionId) params.sessionId = sessionId;
+    await callAiBroker("pailot_send", params, 5_000, approvalNoticeCaller());
     return true;
   } catch {
     return false;

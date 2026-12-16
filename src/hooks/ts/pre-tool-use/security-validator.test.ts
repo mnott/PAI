@@ -191,7 +191,7 @@ describe("security-validator", () => {
     });
   });
 
-  describe("sendApprovalNotice stamps the waiting session", () => {
+  describe("sendApprovalNotice routes on params.sessionId", () => {
     /** Run sendApprovalNotice against a stub AIBroker socket; returns the request lines it received. */
     async function sendAgainstStub(env: NodeJS.ProcessEnv): Promise<Record<string, unknown>[]> {
       const { createServer } = await import("node:net");
@@ -209,15 +209,18 @@ describe("security-validator", () => {
         });
       });
       await new Promise<void>((res) => server.listen(sock, res));
-      const saved = { iterm: process.env.ITERM_SESSION_ID, sock: process.env.AIBROKER_SOCKET };
+      const saved = { iterm: process.env.ITERM_SESSION_ID, pane: process.env.TMUX_PANE, sock: process.env.AIBROKER_SOCKET };
       process.env.AIBROKER_SOCKET = sock;
       if (env.ITERM_SESSION_ID === undefined) delete process.env.ITERM_SESSION_ID;
       else process.env.ITERM_SESSION_ID = env.ITERM_SESSION_ID;
+      if (env.TMUX_PANE === undefined) delete process.env.TMUX_PANE;
+      else process.env.TMUX_PANE = env.TMUX_PANE;
       try {
         const { sendApprovalNotice } = await import("../lib/confirm-notify.js");
         await sendApprovalNotice("Rolodex waits for your approval: git reset --hard HEAD~1");
       } finally {
         if (saved.iterm === undefined) delete process.env.ITERM_SESSION_ID; else process.env.ITERM_SESSION_ID = saved.iterm;
+        if (saved.pane === undefined) delete process.env.TMUX_PANE; else process.env.TMUX_PANE = saved.pane;
         if (saved.sock === undefined) delete process.env.AIBROKER_SOCKET; else process.env.AIBROKER_SOCKET = saved.sock;
         await new Promise<void>((res) => server.close(() => res()));
         rmSync(sock, { force: true });
@@ -225,18 +228,29 @@ describe("security-validator", () => {
       return requests;
     }
 
-    it("carries the uuid part of ITERM_SESSION_ID when the session is known", async () => {
+    const paramsOf = (req: Record<string, unknown>): Record<string, unknown> =>
+      req.params as Record<string, unknown>;
+
+    it("carries the uuid part of ITERM_SESSION_ID as params.sessionId", async () => {
       const requests = await sendAgainstStub({ ITERM_SESSION_ID: "w3t4p5:AAAA-BBBB-CCCC-DDDD" });
       expect(requests).toHaveLength(1);
       expect(requests[0].method).toBe("pailot_send");
+      expect(paramsOf(requests[0]).sessionId).toBe("AAAA-BBBB-CCCC-DDDD");
+      // the caller stamp stays too
       expect(requests[0].itermSessionId).toBe("AAAA-BBBB-CCCC-DDDD");
     });
 
-    it("stays global (no itermSessionId) without ITERM_SESSION_ID", async () => {
+    it("prefers TMUX_PANE over ITERM_SESSION_ID", async () => {
+      const requests = await sendAgainstStub({ TMUX_PANE: "%42", ITERM_SESSION_ID: "w3t4p5:AAAA-BBBB-CCCC-DDDD" });
+      expect(requests).toHaveLength(1);
+      expect(paramsOf(requests[0]).sessionId).toBe("%42");
+    });
+
+    it("stays global (no params.sessionId) without either", async () => {
       const requests = await sendAgainstStub({});
       expect(requests).toHaveLength(1);
       expect(requests[0].method).toBe("pailot_send");
-      expect(requests[0].itermSessionId).toBeUndefined();
+      expect(paramsOf(requests[0]).sessionId).toBeUndefined();
     });
   });
 
