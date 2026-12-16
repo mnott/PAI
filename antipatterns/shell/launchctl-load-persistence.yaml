@@ -6,6 +6,7 @@ mode: enforce
 version: 1
 created: 2026-10-25
 severity: confirm
+operator: allow
 flags: m
 match: /{{CMD}}launchctl\s+(?:load|bootstrap)\b/
 reason: loading a launchd agent persists a background job

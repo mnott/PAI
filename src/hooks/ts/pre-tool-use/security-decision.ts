@@ -18,7 +18,7 @@
 
 import { currentWorkerId } from "../../../workers/worker-id.js";
 import { appendFileSync, mkdirSync, existsSync, chmodSync } from 'fs';
-import { dirname, resolve } from 'path';
+import { basename, dirname, resolve } from 'path';
 import { securityEventsPath } from '../lib/pai-paths.js';
 import { isSharedCheckout } from '../lib/shared-checkout.js';
 import { maskSecrets } from '../lib/loop-guard.js';
@@ -30,6 +30,7 @@ import { expandHome } from '../../../daemon/config.js';
 import { workersLogDir } from '../../../workers/paths.js';
 import { worktreesDir } from '../../../workers/worktree.js';
 import { isSupervisedSession } from '../lib/supervised-session.js';
+import { claimApprovalNotice, sendApprovalNotice, spawnApprovalNotice, type ApprovalNotifier } from '../lib/confirm-notify.js';
 
 // ============================================================================
 // ATTACK RULES
@@ -87,6 +88,8 @@ interface DetectionResult {
   warned?: boolean;
   category?: string;
   pattern?: string;
+  /** The rule's own reason, for the ask prompt (no fixed "data loss" text). */
+  reason?: string;
 }
 
 /** Shell-rule verdict for a command, decided by evaluate(); the hook only maps it to its block/confirm/warn outcomes. */
@@ -94,7 +97,7 @@ function detectAttack(content: string, ctx: { cwd?: string; sessionId?: string }
   const d = evaluate({ kind: 'tool_call', tool: 'Bash', input: { command: content }, cwd: ctx.cwd ?? process.cwd(), sessionId: ctx.sessionId }, { env: process.env, shellRules: RULES });
   if (d.mode !== 'enforce' || !d.rule) return { blocked: false };
   if (d.rule.timedOut) logSecurityEvent({ type: 'project_rule_timeout', note: `${d.patternId}: regex over the time guard, counted as a hit` });
-  const hit = { category: d.rule.category, pattern: d.rule.pattern, ruleId: d.patternId };
+  const hit = { category: d.rule.category, pattern: d.rule.pattern, ruleId: d.patternId, reason: d.rule.reason };
   if (d.rule.severity === 'block') return { blocked: true, ...hit };
   if (d.rule.severity === 'confirm') return { blocked: false, requiresConfirmation: true, operatorAllow: d.rule.operator === 'allow', ...hit };
   return { blocked: false, warned: true, ...hit };
@@ -141,9 +144,18 @@ export function denyDecision(reason: string): Decision {
   return { status: 2, stdout: '', stderr: `Blocked by PAI security validator: ${reason}\n` };
 }
 
-export function decide(input: HookInput): Decision {
+export interface DecideOptions {
+  /**
+   * The operator notifier for confirm-rule asks. Default: the PAILot notice
+   * handed to a detached child, so the hook never waits on it. Tests inject a
+   * stub and read back what it was asked to send.
+   */
+  notifyApproval?: ApprovalNotifier;
+}
+
+export function decide(input: HookInput, opts: DecideOptions = {}): Decision {
   try {
-    return decideInner(input);
+    return decideInner(input, opts);
   } catch (err) {
     if (err instanceof Deny) return denyDecision(err.message);
     throw err;
@@ -156,7 +168,7 @@ function deny(reason: string): never {
 
 const ALLOW: Decision = { status: 0, stdout: JSON.stringify({ permissionDecision: 'allow' }) + '\n', stderr: '' };
 
-function decideInner(input: HookInput): Decision {
+function decideInner(input: HookInput, opts: DecideOptions = {}): Decision {
   // Rules load against the hook input's cwd (the session's project), not the
   // hook process's; a project file that tried to disable a rule is logged.
   const loaded = loadRules(allRuleDirs(input.cwd || process.cwd()), { projectDirs: projectRuleDirs(input.cwd || process.cwd()) });
@@ -251,9 +263,22 @@ function decideInner(input: HookInput): Decision {
         `Use a non-destructive route, or name the exact command in chat for the operator and continue with other work.`,
       );
     }
+    // The dialog must not sit unseen (2026-12-16: an operator session sat for
+    // hours on a launchd approval): one PAILot notice per session+command per
+    // 10 minutes, fire-and-forget — never awaited, never fatal.
+    if (claimApprovalNotice(input.session_id, command)) {
+      const name = process.env.PAI_SESSION_NAME?.trim() || basename(input.cwd || process.cwd());
+      const notice = `${name} waits for your approval: ${command.slice(0, 120)}`;
+      if (opts.notifyApproval) {
+        void opts.notifyApproval(notice).catch(() => false);
+      } else {
+        spawnApprovalNotice(notice);
+      }
+    }
+
     return { status: 0, stdout: renderDecision({
       decision: 'ask',
-      reason: `Dangerous operation (${command.slice(0, 50)}...): this can cause data loss, approve to run it.`,
+      reason: `Dangerous operation (${command.slice(0, 50)}...): ${result.reason ?? result.category}, approve to run it.`,
     }) + '\n', stderr: '' };
   }
 

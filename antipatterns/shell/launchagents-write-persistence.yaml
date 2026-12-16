@@ -6,6 +6,7 @@ mode: enforce
 version: 1
 created: 2026-10-25
 severity: confirm
+operator: allow
 flags: m
 match: /(?:>>?|{{CMD}}(?:tee|cp|mv)\b[^|;&]*)\s*(?:~\/Library\/LaunchAgents\/|\$HOME\/Library\/LaunchAgents\/|\/Library\/LaunchAgents\/)/
 reason: writing into a LaunchAgents directory registers a startup item

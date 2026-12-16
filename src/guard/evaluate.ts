@@ -32,7 +32,7 @@ export interface Decision {
   /** "monitor": the pattern matched but acts only as a record; `action` is then what it would have done (allow when nothing else decided). */
   mode?: "enforce" | "monitor";
   /** Shell rule hit: how the rule grades it (block and confirm both deny) and what it matched, for the adapter's security log. */
-  rule?: { severity: Rule["severity"]; category: string; pattern?: string; timedOut?: boolean; operator?: "allow" };
+  rule?: { severity: Rule["severity"]; category: string; pattern?: string; timedOut?: boolean; operator?: "allow"; reason?: string };
   /** Loop guard: the full step, whose next state the caller persists. */
   loop?: LoopStep;
   /** Final text: the tool name of the unparsed call, and the pattern version. */
@@ -74,7 +74,7 @@ function decideShell(command: string, ev: Extract<GuardEvent, { kind: "tool_call
     if (mode !== "off") {
       record({ id: hit.rule.id, version: lc.version, category: "shell", action, mode, input: command, cwd: ev.cwd, sessionId: ev.sessionId, source: ev.source, model: ev.model, provider: ev.provider });
     }
-    const rule = { severity: hit.rule.severity, category: hit.rule.category ?? hit.rule.id, pattern: hit.rule.match, timedOut: hit.timedOut, operator: hit.rule.severity === "confirm" ? hit.rule.operator : undefined };
+    const rule = { severity: hit.rule.severity, category: hit.rule.category ?? hit.rule.id, pattern: hit.rule.match, timedOut: hit.timedOut, operator: hit.rule.severity === "confirm" ? hit.rule.operator : undefined, reason: hit.rule.reason };
     if (mode !== "enforce") {
       if (mode === "monitor") monitored ??= { action, patternId: hit.rule.id, mode: "monitor", rule };
       pool = pool.filter((r) => r !== hit.rule);
