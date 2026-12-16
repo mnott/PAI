@@ -20,8 +20,10 @@
  * that writes one (python/node/ruby/perl, inline `-c`/`-e` or a /tmp script).
  * An in-place editor (`perl -i`, `sed -i`, `ruby -i`, …) edits its file
  * arguments: a target never creates a file (a missing one fails by itself), so these never count as a new test. A relative target missing under the hook cwd is also looked up in the worker worktree and the git toplevel. (Formerly: only a target that
- * did not exist was a new-test write.) Unresolvable targets
- * (variables, globs) fail closed; `.pai-scratch/` and the worker's private
+ * did not exist was a new-test write.) Plain same-command assignments
+ * (`D=…`, `export D=…`, expanded recursively) and the hook env's TMPDIR/HOME/PWD
+ * are resolved into targets first; anything still unresolved (command
+ * substitution, unknown variables, globs) fails closed. `.pai-scratch/` and the worker's private
  * $TMPDIR pass, a bare /tmp path does not (shared across workers). Heredoc
  * bodies are data, not commands, so the guard reads a `cat > f <<EOF` start
  * line directly rather than scanning the body.
@@ -182,20 +184,69 @@ function looksLikeTest(target: string): boolean {
   return !existsSync(target) && isTestPath(target); // an existing file: an edit, always allowed
 }
 
-/** Simple same-command assignments (`D=/tmp/x`) with a literal value, later ones winning. */
+/**
+ * Simple same-command assignments (`D=/tmp/x`, `export D=/tmp/x`) with a literal value, later ones winning.
+ * The value may reference other variables — expanded recursively against the map (a self-reference stays
+ * literal); command substitution `$(…)`/backticks stays unresolvable. Quotes are stripped; a quoted value
+ * keeps its inner whitespace.
+ */
 function simpleAssignments(command: string): Map<string, string> {
   const vars = new Map<string, string>();
-  for (const m of command.matchAll(/(?:^|[;&|(\s])([A-Za-z_]\w*)=(?:"([^"$`]*)"|'([^']*)'|([^\s;&|$`()"']+))(?=\s|;|&|\||$)/g)) {
-    vars.set(m[1], m[2] ?? m[3] ?? m[4]);
-  }
+  const re = /(?:^|[;&|(\s])(?:export\s+)?([A-Za-z_]\w*)=(?:"([^`]*)"|'([^']*)'|([^\s;&|`()"']+))(?=\s|;|&|\||$)/g;
+  for (const m of command.matchAll(re)) vars.set(m[1], m[2] ?? m[3] ?? m[4]);
+  for (const name of vars.keys()) vars.set(name, expandValue(vars.get(name) ?? "", vars));
   return vars;
 }
 
-function resolveVars(target: string, vars: Map<string, string>): string {
-  return target.replace(/\$(?:\{(\w+)\}|(\w+))/g, (whole, a, b) => vars.get(a ?? b) ?? whole);
+/** One assignment value with its `$X`/`${X}` references expanded (bounded recursion; unresolved stays literal). */
+function expandValue(value: string, vars: Map<string, string>, depth = 0): string {
+  if (depth > 8) return value;
+  let out = "";
+  let i = 0;
+  while (i < value.length) {
+    const rest = value.slice(i);
+    const m = /^\$(?:\{(\w+)\}|(\w+))/.exec(rest);
+    if (m) {
+      const v = vars.get(m[1] ?? m[2]);
+      out += v === undefined ? m[0] : expandValue(v, vars, depth + 1);
+      i += m[0].length;
+      continue;
+    }
+    out += value[i];
+    i++;
+  }
+  return out;
 }
 
-const ANY_REDIRECT = /(?<![>&\d])>>?\s*([^\s;&|)]+)/g;
+/** The hook process env the guard may resolve from: TMPDIR, HOME, PWD only (anything else stays fail-closed). */
+function hookEnvVars(): Map<string, string> {
+  const env = new Map<string, string>();
+  for (const k of ["TMPDIR", "HOME", "PWD"]) {
+    const v = process.env[k];
+    if (v !== undefined) env.set(k, v);
+  }
+  return env;
+}
+
+/** `$X`/`${X}` references replaced from `vars`, iteratively (a value may itself reference another var); unresolved stays literal. */
+function resolveVars(target: string, vars: Map<string, string>): string {
+  let out = target;
+  for (let i = 0; i < 9; i++) {
+    const next = out.replace(/\$(?:\{(\w+)\}|(\w+))/g, (whole, a, b) => vars.get(a ?? b) ?? whole);
+    if (next === out) return out;
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * A redirect target: a word that may contain balanced `$( … )` groups (a computed
+ * target like `$(pwd)/test/x_test.dart` stays whole — truncating at `)` hid the
+ * test shape and let it pass; the group's contents stay unresolvable, so the
+ * target still fails closed on its literal shape).
+ */
+const TARGET_WORD = String.raw`((?:[^\s;&|()]|\((?:[^()]*)\))+)`;
+const ANY_REDIRECT = new RegExp(String.raw`(?<![>&\d])>>?\s*${TARGET_WORD}`, "g");
 const ANY_TEE = /\btee\s+(?:-[a-z]+\s+)*([^\s;&|)]+)/g;
 const HEREDOC_START = /(?<!<)<<(?!<)-?\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z_]\w*))/;
 const HEREDOC_SINK = /(?<![>&\d])>>?\s*(?!&|\/dev\/)\S|\btee\s+(?:-\w+\s+)*[^\s;&|<>-]/;
@@ -395,7 +446,9 @@ function alternateRoots(here: string): string[] {
 
 /** Why this Bash command creates a new test file outside scratch, or null. */
 export function bashCreatesNewTest(command: string, cwd: string): string | null {
-  const vars = simpleAssignments(command);
+  // same-command assignments (recursively expanded) first, then the hook env's
+  // TMPDIR/HOME/PWD — anything still unresolved keeps failing closed
+  const vars = new Map([...hookEnvVars(), ...simpleAssignments(command)]);
   const consider = (raw: string, at: number, inPlace = false): boolean => {
     const t = resolveVars(raw.replace(/^["']|["']$/g, ""), vars);
     if (t.startsWith("&") || t.startsWith("(") || t.startsWith("/dev/")) return false;
@@ -418,7 +471,7 @@ export function bashCreatesNewTest(command: string, cwd: string): string | null 
   for (const line of blankHeredocBodies(command).split("\n")) {
     const h = line.match(HEREDOC_START);
     if (h && HEREDOC_SINK.test(line)) {
-      const target = /(?<![>&\d])>>?\s*([^\s;&|)]+)/.exec(line)?.[1] ?? /\btee\s+(?:-\w+\s+)*([^\s;&|<>-])/.exec(line)?.[1] ?? /(?<![>&\d])>\s*([^\s;&|)]+)/.exec(line)?.[1];
+      const target = new RegExp(String.raw`(?<![>&\d])>>?\s*${TARGET_WORD}`).exec(line)?.[1] ?? /\btee\s+(?:-\w+\s+)*([^\s;&|<>-])/.exec(line)?.[1] ?? new RegExp(String.raw`(?<![>&\d])>\s*${TARGET_WORD}`).exec(line)?.[1];
       if (target && consider(target, pos)) return denyText(lastTarget, cwd);
     }
     pos += line.length + 1;

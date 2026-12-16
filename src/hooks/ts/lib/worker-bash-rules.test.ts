@@ -997,6 +997,42 @@ describe("test-governance denial names existing test files to extend", () => {
       expect(run(`echo x > ${join(repo, "src", "Brand.test.ts")}`)).toBe("deny");
     });
   });
+  // fail-closed targets must expand plain same-command assignments and the hook
+  // env's TMPDIR/HOME/PWD first (worker 20261216-223611-91779: `D=$TMPDIR/yd; cat
+  // > $D/test/v_test.dart` was denied although the private scratch TMPDIR passes)
+  describe("variable targets are expanded before judging", () => {
+    const prevTmp = process.env.TMPDIR;
+    afterEach(() => {
+      if (prevTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmp;
+    });
+    it("allows a same-command assignment into the private $TMPDIR scratch dir", () => {
+      process.env.TMPDIR = join(base, "priv");
+      const cmd = `D=$TMPDIR/yd; mkdir -p $D/test; cat > $D/test/v_test.dart <<'EOF'\nvoid main() {}\nEOF`;
+      expect(decideTestGovernance({ tool: "Bash", command: cmd, cwd: repo }).decision).toBe("allow");
+    });
+    it("expands a recursive assignment (`D=test`) and denies naming the test file", () => {
+      const cmd = `D=test; cat > $D/x_test.dart <<'EOF'\nvoid main() {}\nEOF`;
+      const d = decideTestGovernance({ tool: "Bash", command: cmd, cwd: repo });
+      expect(d.decision).toBe("deny");
+      expect((d as { reason?: string }).reason).toContain("Blocked new test file: test/x_test.dart");
+    });
+    it("still fails closed on an unresolvable `$( … )` target", () => {
+      const cmd = `cat > $(pwd)/test/x_test.dart <<'EOF'\nvoid main() {}\nEOF`;
+      const d = decideTestGovernance({ tool: "Bash", command: cmd, cwd: repo });
+      expect(d.decision).toBe("deny");
+      expect((d as { reason?: string }).reason).toContain("Blocked new test file:");
+    });
+    it("expands an assignment that references another assignment", () => {
+      process.env.TMPDIR = join(base, "priv2");
+      const cmd = `A=$TMPDIR/w; D=$A; cat > $D/test/x_test.dart <<'EOF'\nvoid main() {}\nEOF`;
+      expect(decideTestGovernance({ tool: "Bash", command: cmd, cwd: repo }).decision).toBe("allow");
+    });
+    it("an unresolved variable keeps failing closed on its literal test shape", () => {
+      const cmd = `cat > $NOPE/x_test.dart`;
+      expect(decideTestGovernance({ tool: "Bash", command: cmd, cwd: repo }).decision).toBe("deny");
+    });
+  });
   it("names `pai tests keep` as the way to add the ledger entry", () => {
     const reason = denyReason(join(repo, "src", "new.test.ts"));
     expect(reason).toContain('`pai tests keep <file> --kind <a|b|c> --evidence "<why>"`');
