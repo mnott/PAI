@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { parse, stringify } from "yaml";
 import { candidateSignature, CANDIDATE_MAX_EXAMPLES, migrateCandidates, normalizeCandidateText, writeCandidate } from "../hooks/ts/lib/antipattern-log.js";
 import { writeFileSync, mkdirSync } from "node:fs";
-import { classifyToolError, commandHead, errorsTable, groupToolErrors, harnessEvidence, lastCommand, recordToolError, recordToolErrorCandidates, toolErrorText, type ToolErrorRecord } from "./tool-errors.js";
+import { classifyToolError, commandHead, errorsTable, groupToolErrors, harnessEvidence, lastCommand, readToolErrors, recordToolError, recordToolErrorCandidates, summarizeToolInput, toolErrorText, type ToolErrorRecord } from "./tool-errors.js";
 import { checkLoops } from "./loop-watch.js";
 import { detectEditMiss, editMissNote } from "./edit-miss.js";
 
@@ -391,6 +391,62 @@ describe("wait / wait-on rc=3 is benign", () => {
   it("rc=3 from other commands is unchanged", () => {
     expect(classifyToolError({ ...base, raw: "Exit code 3", input: "node build.js" }).cls).not.toBe("benign");
     expect(classifyToolError({ ...base, raw: "Exit code 1\nrc=3", input: "node build.js" }).cls).not.toBe("benign");
+  });
+});
+
+describe("summarizeToolInput keeps the last command through the clip", () => {
+  // 2026-12-16: a Bash call of `cat > .pai-scratch/spec.txt <<'EOF' …(long spec)… EOF`
+  // + `pai worker run …` + `pai worker wait <id>` was clipped at 1000 chars inside the
+  // heredoc body, so the trailing wait never reached isBenignBash and the exit-3 poll
+  // alerted as [harness].
+  const base: ToolErrorRecord = { ts: 1, worker: "w", provider: "anthropic", label: "l", tool: "Bash", signature: "Bash|Exit code <N>", raw: "", input: "" };
+  const body = "line of the long spec ".repeat(120);
+  const longCmd = `cat > .pai-scratch/spec.txt <<'EOF'\n${body}\nEOF\npai worker run --class spotcheck -p x\npai worker wait 20261216-212754-13436`;
+  it("drops the heredoc body, keeps the start line and the commands after it", () => {
+    const s = summarizeToolInput({ command: longCmd })!;
+    expect(s.length).toBeLessThanOrEqual(1000);
+    expect(s).toContain("<<'EOF'");
+    expect(s).toContain("<heredoc>");
+    expect(s).toContain("pai worker wait 20261216-212754-13436");
+    expect(s).not.toContain("line of the long spec");
+  });
+  it("head + tail clip keeps the last stage of a long command without a heredoc", () => {
+    const cmd = `echo ${"pad ".repeat(400)} && pai worker wait abc --max 100`;
+    const s = summarizeToolInput({ command: cmd })!;
+    expect(s.length).toBeLessThanOrEqual(1000);
+    expect(s).toContain("…");
+    expect(s).toContain("pai worker wait abc --max 100");
+    expect(classifyToolError({ ...base, raw: "Exit code 3", input: s }).cls).toBe("benign");
+  });
+  it("the recorded wait-poll exit 3 over a long heredoc call is benign end to end", () => {
+    const dir = mkdtempSync(join(tmpdir(), "te-heredoc-"));
+    try {
+      recordToolError(dir, {
+        worker: "w1", provider: "gyro-l", label: "t", tool: "Bash",
+        text: "Exit code 3\npai worker wait: still running: 20261216-212754-13436; call wait again with these ids",
+        input: { command: longCmd },
+      });
+      const [r] = readToolErrors(dir);
+      expect(r.input).toContain("pai worker wait 20261216-212754-13436");
+      expect(classifyToolError(r).cls).toBe("benign");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("a long failing command without a wait stays non-benign", () => {
+    const cmd = `cat > .pai-scratch/spec.txt <<'EOF'\n${body}\nEOF\nnpx tsc --noEmit`;
+    const dir = mkdtempSync(join(tmpdir(), "te-plain-"));
+    try {
+      recordToolError(dir, {
+        worker: "w1", provider: "gyro-l", label: "t", tool: "Bash",
+        text: "Exit code 2\nsrc/x.ts(1,1): error TS2304: Cannot find name 'q'.",
+        input: { command: cmd },
+      });
+      const [r] = readToolErrors(dir);
+      expect(classifyToolError(r).cls).toBe("model");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
