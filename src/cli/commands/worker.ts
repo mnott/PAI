@@ -1339,9 +1339,9 @@ const answerCommand: CommandDef = {
 
 const handoffCommand: CommandDef = {
   name: "handoff",
-  summary: "From inside a worker: pass a question or result to its parent",
+  summary: "From inside a worker: pass a question, result or status up",
   description:
-    'Adds a message to the parent\'s inbox and, when the parent is running, says it to the parent. The payload is JSON: {"kind":"proposal|question|blocker","text":"...","data":{...}}. Sender and receiver come from the environment.',
+    'Adds a message to the parent\'s inbox and, when the parent is running, says it to the parent. A top-level worker (no worker parent) reaches the session that started it instead; kind "status" is a progress note for that path (at most one per 60 s). The payload is JSON: {"kind":"proposal|question|blocker|status|result","text":"...","data":{...}}. Sender and receiver come from the environment.',
   args: [{ name: "JSON", required: true, summary: "The payload as JSON" }],
   examples: [
     `pai worker handoff '{"kind":"question","text":"Which branch should I target?"}'`,
@@ -1358,7 +1358,9 @@ const handoffCommand: CommandDef = {
         throw new Error(`payload is not JSON: ${json}`);
       }
       const h = await handoffFromInside(logDir(), process.env, payload);
-      out(`ok → ${h.to} (${h.kind}); inbox ${h.to}.inbox.jsonl`);
+      if (h.suppressed) out(`status suppressed (rate limit)`);
+      else if (h.session) out(`ok → session ${h.to} (${h.kind})`);
+      else out(`ok → ${h.to} (${h.kind}); inbox ${h.to}.inbox.jsonl`);
     }),
 };
 

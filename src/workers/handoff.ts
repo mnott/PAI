@@ -9,22 +9,30 @@
  * that finishes delivers its structured report automatically as a
  * `kind: "result"` handoff. There is no downward or sideways path — telling
  * a worker something is the operator's job (`pai worker say`).
+ *
+ * A top-level worker (no worker parent) hands off to the session that started
+ * its run instead, through AIBroker's send_to_session; `kind: "status"` is a
+ * progress note for that path and is rate-limited to one per 60 s per worker.
  */
 
 import { currentWorkerId } from "./worker-id.js";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isLive, loadStatus } from "./status.js";
 import { sayToWorker } from "./operator.js";
+// type-only: a runtime import here would close a cycle (run-events -> plan-runner ->
+// route-classifier -> escalation -> battery-guard -> config -> escalation) that breaks
+// plain-Node ESM evaluation; the functions are lazy-imported where they are used.
+import type { RunOrigin } from "./run-events.js";
 
-export const HANDOFF_KINDS = ["proposal", "result", "question", "blocker"] as const;
+export const HANDOFF_KINDS = ["proposal", "result", "question", "blocker", "status"] as const;
 
 export type HandoffKind = (typeof HANDOFF_KINDS)[number];
 
 export interface Handoff {
   /** Sending worker id. */
   from: string;
-  /** Receiving worker id (the parent). */
+  /** Receiving worker id (the parent), or the AIBroker session target on the top-level session path. */
   to: string;
   kind: HandoffKind;
   text: string;
@@ -32,6 +40,18 @@ export interface Handoff {
   data?: Record<string, unknown>;
   /** ISO stamp, attached on append. */
   _ts?: string;
+  /** Set when the handoff went to the starting session (top-level worker) instead of a worker parent. */
+  session?: string;
+  /** Set when a kind "status" handoff was suppressed by the 60 s rate limit. */
+  suppressed?: boolean;
+}
+
+/** Kind "status" reaches the starting session at most once per this window per worker. */
+export const STATUS_RATE_LIMIT_MS = 60_000;
+
+/** Where the last session-delivered status of a worker is recorded: <logDir>/<id>.status-last. */
+export function statusLastPath(logDir: string, id: string): string {
+  return join(logDir, `${id}.status-last`);
 }
 
 /** Where a worker's handoffs land: <logDir>/<id>.inbox.jsonl. */
@@ -106,9 +126,13 @@ export function isHandoffMessage(text: string): boolean {
   return new RegExp(`^\\[handoff from \\S+\\] \\((${HANDOFF_KINDS.join("|")})\\) `).test(text);
 }
 
-/** Test seam for deliverHandoff: the say path, overridable with a mock. */
+/** Test seam for deliverHandoff / handoffFromInside: the say and session-send paths, overridable with mocks. */
 export interface HandoffDeps {
   say?: (id: string, text: string) => Promise<string>;
+  /** AIBroker send_to_session for the top-level session path; defaults to the live client. */
+  sendToSession?: (target: string, text: string) => Promise<{ ok: boolean; error?: string; timedOut?: boolean }>;
+  /** Clock for the status rate limit; defaults to Date.now. */
+  now?: () => number;
 }
 
 /**
@@ -138,10 +162,94 @@ export async function deliverHandoff(
 }
 
 /**
+ * The run origin of a worker: the recorded origin of its run (PAI_RUN_ORIGIN,
+ * as detachRun carries it), else the live environment. Used by the top-level
+ * session path to find the session that started the run.
+ */
+export async function workerRunOrigin(
+  env: NodeJS.ProcessEnv,
+  st: { session?: { id?: string; name?: string } | null; spawnerSession?: string | null } | null
+): Promise<RunOrigin> {
+  const { originFromEnv } = await import("./run-events.js");
+  const origin = originFromEnv(env);
+  if (st) {
+    // the recorded launching session fills what the environment did not carry
+    if (!origin.iterm && st.session?.id) origin.iterm = st.session.id;
+    if (!origin.name && st.session?.name) origin.name = st.session.name;
+    if (!origin.claudeSession && st.spawnerSession) origin.claudeSession = st.spawnerSession;
+  }
+  return origin;
+}
+
+/** True when a kind "status" handoff was already delivered within the rate-limit window. */
+function statusSuppressed(logDir: string, id: string, now: number): boolean {
+  try {
+    const last = parseInt(readFileSync(statusLastPath(logDir, id), "utf8").trim(), 10);
+    return Number.isFinite(last) && now - last < STATUS_RATE_LIMIT_MS;
+  } catch {
+    return false;
+  }
+}
+
+function markStatusSent(logDir: string, id: string, now: number): void {
+  try {
+    const dir = dirname(statusLastPath(logDir, id));
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    writeFileSync(statusLastPath(logDir, id), String(now), "utf8");
+  } catch {
+    // the rate limit is a courtesy; a failed write only means the next status goes out
+  }
+}
+
+/**
+ * Deliver a handoff to the session that started a top-level worker's run, via
+ * AIBroker send_to_session (normal mode: mailbox + typed pointer). The audit
+ * line is the worker's own status-last stamp for kind status; no inbox file is
+ * written for a session target. AIBroker unreachable or a failed send throws —
+ * never silent.
+ */
+async function deliverToSession(
+  logDir: string,
+  h: Handoff,
+  origin: RunOrigin,
+  deps: HandoffDeps,
+  now: number
+): Promise<Handoff> {
+  const { originTarget } = await import("./run-events.js");
+  const target = originTarget(origin);
+  if (!target) {
+    throw new Error(
+      `worker ${h.from} has no worker parent and no starting session to hand off to: ` +
+        "no recorded run origin (PAI_RUN_ORIGIN / status session) and no ITERM_SESSION_ID, " +
+        "CLAUDE_CODE_SESSION_ID or session name in the environment"
+    );
+  }
+  const send =
+    deps.sendToSession ??
+    (async (t: string, text: string) => {
+      // lazy import: the live client loads only when a message is actually sent
+      const { sendToSession } = await import("../cli/lib/aibroker-client.js");
+      return sendToSession(t, text);
+    });
+  const r = await send(target, handoffMessage(h)).catch(
+    (e): { ok: boolean; error: string; timedOut?: boolean } => ({ ok: false, error: String(e) })
+  );
+  if (!r.ok) {
+    throw new Error(
+      `handoff to starting session ${target} failed (AIBroker): ${r.error ?? "unknown"}${
+        r.timedOut ? " [timed out; the mailbox deposit may still have landed]" : ""
+      }`
+    );
+  }
+  return { ...h, to: target, session: target };
+}
+
+/**
  * Send a handoff from inside a worker (the `pai worker handoff` CLI and the
  * MCP tool both land here): the sender comes from PAI_WORKER_ID, the
- * recipient from its status file's `parent`. Rejects with a clear message
- * outside a worker or under a parentless worker.
+ * recipient from its status file's `parent`. A worker with no worker parent
+ * (top-level) hands off to the session that started its run instead. Rejects
+ * with a clear message outside a worker, or when no session target resolves.
  */
 export async function handoffFromInside(
   logDir: string,
@@ -158,11 +266,19 @@ export async function handoffFromInside(
   }
   const st = loadStatus(logDir, mine);
   if (!st) throw new Error(`no status for this worker (${mine}) — cannot find its parent`);
-  if (!st.parent || !loadStatus(logDir, st.parent)) {
-    throw new Error(
-      `worker ${mine} has no worker parent to hand off to ` +
-        `(parent: ${st.parent ?? "(none)"}) — handoffs go up the worker tree only`
-    );
+  const parentLive = Boolean(st.parent && loadStatus(logDir, st.parent));
+  if (!parentLive) {
+    // top-level worker: deliver to the session that started the run. The "to"
+    // preset is a sentinel — parseHandoff needs a recipient to validate, and
+    // deliverToSession replaces it with the resolved session target.
+    const now = (deps.now ?? Date.now)();
+    const h = parseHandoff(payload, { from: mine, to: "(session)" });
+    if (h.kind === "status" && statusSuppressed(logDir, mine, now)) {
+      return { ...h, to: "", suppressed: true };
+    }
+    const sent = await deliverToSession(logDir, h, await workerRunOrigin(env, st), deps, now);
+    if (h.kind === "status") markStatusSent(logDir, mine, now);
+    return sent;
   }
   const h = parseHandoff(payload, { from: mine, to: st.parent });
   return deliverHandoff(logDir, h, deps);
