@@ -18,6 +18,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { securityEventsPath } from "./pai-paths.js";
 import { isTestRunner } from "../../../config/test-isolation.js";
+import { itermUuid } from "../../../workers/scope.js";
 
 /**
  * The notifier seam: the hook injects the real send in production; tests
@@ -67,11 +68,23 @@ export function claimApprovalNotice(sessionId: string, command: string, now: num
   return true;
 }
 
+/**
+ * The waiting session's caller stamp: the uuid part of ITERM_SESSION_ID
+ * ("w0t1p0:<uuid>" -> "<uuid>"), the same helper other PAI callers use. The
+ * detached child inherits the hook's env, so the notice lands in the session
+ * that is actually waiting instead of the "global" queue. No ITERM_SESSION_ID
+ * -> empty stamp, unchanged (global).
+ */
+export function approvalNoticeCaller(env: NodeJS.ProcessEnv = process.env): { itermSessionId?: string } {
+  const uuid = itermUuid(env.ITERM_SESSION_ID ?? "");
+  return uuid ? { itermSessionId: uuid } : {};
+}
+
 /** The PAILot transport (the one every other PAI operator alert uses); never throws. */
 export const sendApprovalNotice: ApprovalNotifier = async (text: string) => {
   try {
     const { callAiBroker } = await import("../../../cli/lib/aibroker-client.js");
-    await callAiBroker("pailot_send", { text }, 5_000);
+    await callAiBroker("pailot_send", { text }, 5_000, approvalNoticeCaller());
     return true;
   } catch {
     return false;

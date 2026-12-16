@@ -191,6 +191,55 @@ describe("security-validator", () => {
     });
   });
 
+  describe("sendApprovalNotice stamps the waiting session", () => {
+    /** Run sendApprovalNotice against a stub AIBroker socket; returns the request lines it received. */
+    async function sendAgainstStub(env: NodeJS.ProcessEnv): Promise<Record<string, unknown>[]> {
+      const { createServer } = await import("node:net");
+      // unix sockets under /tmp are allowed even in the sandbox (the scratch TMPDIR is not)
+      const sock = join("/tmp", `pai-broker-stub-${process.pid}-${Date.now()}.sock`);
+      const requests: Record<string, unknown>[] = [];
+      const server = createServer((conn) => {
+        let buf = "";
+        conn.on("data", (chunk: Buffer) => {
+          buf += chunk.toString("utf8");
+          const nl = buf.indexOf("\n");
+          if (nl === -1) return;
+          requests.push(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>);
+          conn.write(JSON.stringify({ ok: true, result: {} }) + "\n");
+        });
+      });
+      await new Promise<void>((res) => server.listen(sock, res));
+      const saved = { iterm: process.env.ITERM_SESSION_ID, sock: process.env.AIBROKER_SOCKET };
+      process.env.AIBROKER_SOCKET = sock;
+      if (env.ITERM_SESSION_ID === undefined) delete process.env.ITERM_SESSION_ID;
+      else process.env.ITERM_SESSION_ID = env.ITERM_SESSION_ID;
+      try {
+        const { sendApprovalNotice } = await import("../lib/confirm-notify.js");
+        await sendApprovalNotice("Rolodex waits for your approval: git reset --hard HEAD~1");
+      } finally {
+        if (saved.iterm === undefined) delete process.env.ITERM_SESSION_ID; else process.env.ITERM_SESSION_ID = saved.iterm;
+        if (saved.sock === undefined) delete process.env.AIBROKER_SOCKET; else process.env.AIBROKER_SOCKET = saved.sock;
+        await new Promise<void>((res) => server.close(() => res()));
+        rmSync(sock, { force: true });
+      }
+      return requests;
+    }
+
+    it("carries the uuid part of ITERM_SESSION_ID when the session is known", async () => {
+      const requests = await sendAgainstStub({ ITERM_SESSION_ID: "w3t4p5:AAAA-BBBB-CCCC-DDDD" });
+      expect(requests).toHaveLength(1);
+      expect(requests[0].method).toBe("pailot_send");
+      expect(requests[0].itermSessionId).toBe("AAAA-BBBB-CCCC-DDDD");
+    });
+
+    it("stays global (no itermSessionId) without ITERM_SESSION_ID", async () => {
+      const requests = await sendAgainstStub({});
+      expect(requests).toHaveLength(1);
+      expect(requests[0].method).toBe("pailot_send");
+      expect(requests[0].itermSessionId).toBeUndefined();
+    });
+  });
+
   it("writes the deny reason to stderr with exit code 2", () => {
     const { status, stderr } = runHook("git stash", { PAI_WORKER: "1" });
     expect(status).toBe(2);
