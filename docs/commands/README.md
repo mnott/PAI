@@ -544,7 +544,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai worker freeze` | Alias of `pai freeze` (--all) and `pai thaw` (--resume) |
 | `pai worker gc` | Archive leftover worker worktrees |
 | `pai worker goal` | Leave a goal note on a running worker |
-| `pai worker handoff` | From inside a worker: pass a question or result to its parent |
+| `pai worker handoff` | From inside a worker: pass a question, result or status up |
 | `pai worker help` | From inside a worker: ask a stronger model to do one sub-task (budgeted) |
 | `pai worker helper-check` | Which small helper model each side job resolves to |
 | `pai worker install` | Set up the Agent hook and command shims |

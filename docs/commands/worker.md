@@ -709,13 +709,13 @@ See also: `pai worker freeze`, `pai thaw`
 
 ### pai worker handoff
 
-From inside a worker: pass a question or result to its parent
+From inside a worker: pass a question, result or status up
 
 ```
 pai worker handoff JSON
 ```
 
-Adds a message to the parent's inbox and, when the parent is running, says it to the parent. The payload is JSON: {"kind":"proposal|question|blocker","text":"...","data":{...}}. Sender and receiver come from the environment.
+Adds a message to the parent's inbox and, when the parent is running, says it to the parent. A top-level worker (no worker parent) reaches the session that started it instead; kind "status" is a progress note for that path (at most one per 60 s). The payload is JSON: {"kind":"proposal|question|blocker|status|result","text":"...","data":{...}}. Sender and receiver come from the environment.
 
 | Argument | Required | Description |
 |---|---|---|
@@ -2317,7 +2317,7 @@ See also: `pai worker providers`
 | `pai worker pause` | Park a worker's next engine request until resume |
 | `pai worker freeze` | Alias of `pai freeze` (--all) and `pai thaw` (--resume) |
 | `pai worker thaw` | Continue one frozen worker |
-| `pai worker handoff` | From inside a worker: pass a question or result to its parent |
+| `pai worker handoff` | From inside a worker: pass a question, result or status up |
 | `pai worker ask` | From inside a worker: ask the parent a question and end the run as asking |
 | `pai worker answer` | Answer a worker's question and resume it with the answer |
 | `pai worker help` | From inside a worker: ask a stronger model to do one sub-task (budgeted) |
