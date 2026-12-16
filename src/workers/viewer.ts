@@ -86,6 +86,7 @@ import { scanLine } from "./scan.js";
 import { isPollCommand } from "../hooks/ts/lib/wait-poll.js";
 import { psDenied, psTableOrNull, psTableDenied } from "./ps-table.js";
 import { endLabel } from "./endreason.js";
+import { readPaneExecLines } from "./pane-exec.js";
 import { paneStateWord } from "./pane-bar.js";
 import { readWorkersCached, readWorkersSection, type WorkersConfig } from "./config.js";
 
@@ -402,7 +403,10 @@ export function replayOutput(
   tailLines?: number
 ): string {
   const path = eventsPath(logDir, wid);
+  const starts = readPaneExecLines(logDir, wid);
+  const startLines = starts.map((s) => `  pane exec ${new Date(s.ts).toISOString()} pid ${s.pid} ppid ${s.ppid} ${s.outcome} sock ${s.sockExisted ? "present" : "absent"} parent: ${s.parent ?? "?"} iterm: ${s.itermSession ?? "-"} term: ${s.termSession ?? "-"}`);
   if (!existsSync(path)) {
+    if (startLines.length) return ["no event log for " + wid + "; pane-exec starts:", ...startLines].join("\n");
     throw new Error(`no event log for ${wid}`);
   }
   const c = makeColor(color);
@@ -446,6 +450,7 @@ export function replayOutput(
     out.push(...step.lines);
     state = step.state;
   }
+  if (startLines.length) out.push(c("dim", "pane-exec starts:"), ...startLines);
   return out.join("\n");
 }
 

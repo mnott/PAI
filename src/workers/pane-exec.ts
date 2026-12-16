@@ -17,15 +17,16 @@
  * No terminal at all (no iTerm2/tmux): the caller runs the command directly, recorded "no terminal".
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { paiHomePath, isUnsafePaiHome } from "../config/pai-home.js";
+import { readWorkersSection } from "./config.js";
 import { withLoginIdentity } from "./run-env.js";
 import { queueLineWriter, queuedFilePath, readQueued, removeQueued, writeQueued, type QueuedFile } from "./capacity.js";
 import { startPaneBar, type PaneBar, type PaneBarDeps, type StatusLineSpec } from "./pane-bar.js";
@@ -98,6 +99,71 @@ export interface ExitRecord {
   reason?: string;
   /** The last ~20 lines the wrapper itself printed (its stderr), so the caller can say why it ended. */
   tail?: string;
+  /** The wrapper's start line (the pane-exec.jsonl entry), set when it never reached its caller: who started it. */
+  origin?: PaneExecLine;
+}
+
+/** One wrapper start, appended to <logDir>/pane-exec.jsonl so a stray second wrapper names its origin. */
+export interface PaneExecLine {
+  ts: number;
+  worker: string;
+  pid: number;
+  ppid: number;
+  parent?: string;
+  itermSession?: string;
+  termSession?: string;
+  sockExisted: boolean;
+  outcome: "connected" | "no-caller";
+}
+
+export const PANE_EXEC_LOG = "pane-exec.jsonl";
+const PANE_EXEC_LOG_CAP = 512 * 1024;
+
+/** Append a start line; past the cap the file is rotated to `.1` (one generation). Never throws. */
+export function recordPaneExecLine(logDir: string, line: PaneExecLine): void {
+  try {
+    mkdirSync(logDir, { recursive: true });
+    const f = join(logDir, PANE_EXEC_LOG);
+    try {
+      if (statSync(f).size > PANE_EXEC_LOG_CAP) renameSync(f, `${f}.1`);
+    } catch {
+      // no file yet
+    }
+    appendFileSync(f, JSON.stringify(line) + "\n", "utf8");
+  } catch {
+    // diagnostics must never break a run
+  }
+}
+
+/** The recorded wrapper starts for one worker id, oldest first. */
+export function readPaneExecLines(logDir: string, id: string): PaneExecLine[] {
+  const out: PaneExecLine[] = [];
+  for (const f of [join(logDir, `${PANE_EXEC_LOG}.1`), join(logDir, PANE_EXEC_LOG)]) {
+    let raw = "";
+    try {
+      raw = readFileSync(f, "utf8");
+    } catch {
+      continue;
+    }
+    for (const l of raw.split("\n")) {
+      if (!l.trim()) continue;
+      try {
+        const e = JSON.parse(l) as PaneExecLine;
+        if (e.worker === id) out.push(e);
+      } catch {
+        // skip a torn line
+      }
+    }
+  }
+  return out;
+}
+
+function parentCommand(ppid: number): string | undefined {
+  try {
+    return execFileSync("ps", ["-o", "command=", "-p", String(ppid)], { encoding: "utf8", timeout: 2000 }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** How the pane's wrapper ended, as far as the caller can tell. */
@@ -270,6 +336,8 @@ export interface ExecDeps {
   queuedPollMs?: number;
   /** The caller's socket path (the pane's command line passes `--sock`); default: recomputed from this env — only a same-env fallback, never rely on it across a pane boundary. */
   sock?: string;
+  /** Where pane-exec.jsonl goes (tests); default: the queue file's logDir, else the configured workers logDir. */
+  logDir?: string;
 }
 
 /** Longest the wrapper waits for its pane to be closed before it ends anyway. */
@@ -354,12 +422,36 @@ export async function runPaneExec(id: string, d: ExecDeps = {}): Promise<number>
   const queuedWatch = setInterval(() => drawQueued(), d.queuedPollMs ?? 2000);
   drawQueued();
 
-  const sock = await connect(d.sock ?? sockPath(id), d.connectMs ?? panePolicy().connectMs);
+  const sockFile = d.sock ?? sockPath(id);
+  const sockExisted = existsSync(sockFile);
+  const sock = await connect(sockFile, d.connectMs ?? panePolicy().connectMs);
+  const penv = d.env ?? process.env;
+  const startLine: PaneExecLine = {
+    ts: now(),
+    worker: id,
+    pid: process.pid,
+    ppid: process.ppid,
+    parent: parentCommand(process.ppid),
+    itermSession: penv.ITERM_SESSION_ID || undefined,
+    termSession: penv.TERM_SESSION_ID || undefined,
+    sockExisted,
+    outcome: sock ? "connected" : "no-caller",
+  };
+  try {
+    let ld = d.logDir ?? readQueued(qdir, id)?.logDir;
+    if (!ld) {
+      const { workersLogDir } = await import("./paths.js");
+      ld = workersLogDir(readWorkersSection().workers);
+    }
+    recordPaneExecLine(ld, startLine);
+  } catch {
+    // diagnostics only
+  }
   if (!sock) {
     clearInterval(queuedWatch);
     drawQueued(true); // the pane waited on a queue that will never start: clear the line
     err(`pai pane exec: no caller listens for ${id}; nothing to run\n`);
-    return finish({ code: 1, reason: "no caller" });
+    return finish({ code: 1, reason: "no caller", origin: startLine });
   }
   connected = true;
   const send = (t: string, p?: Buffer | string): void => {
