@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runBuild } from "./gate.js";
-import { assertInWorktree, buildHostProfile, hostBuildAllowWrites, hostBuildEnv, hostBuildWanted, resolveHostBuild, routeHostBuild, type HostBuildRequest } from "./host-build.js";
+import { assertInWorktree, buildHostProfile, callerToolchainResolver, hostBuildAllowWrites, hostBuildEnv, hostBuildProfileText, hostBuildWanted, resolveHostBuild, routeHostBuild, type HostBuildRequest } from "./host-build.js";
 import { gateImpl } from "../cli/commands/build.js";
 import { CliError, type RunContext } from "../cli/define.js";
 import type { WorkerStatus } from "../workers/status.js";
@@ -322,6 +322,29 @@ describe("host-side build routing (worker sandbox hands builds to the daemon)", 
     expect(allowed.some((l) => l.includes(JSON.stringify(other)))).toBe(false); // a stranger's tree gets no line
     // the blanket ~/Library/Caches is gone: only the toolchain cache entries remain
     expect(allowed.some((l) => l.includes(JSON.stringify(join(process.env.HOME ?? "", "Library/Caches"))))).toBe(false);
+  });
+
+  // 2026-12-16 evidence worker 20261216-233302-52092: the daemon runs under launchd, whose PATH
+  // lacks /opt/homebrew/bin — the default resolver found no flutter, so <sdk>/bin/cache was missing
+  // from the host-side profile and `flutter test` died "engine.stamp: Operation not permitted".
+  it("the profile resolves toolchains with the caller's PATH, not the daemon's", () => {
+    const fakeRoot = mkdtempSync(join(tmpdir(), "hostbuild-sdk-"));
+    afterEach(() => rmSync(fakeRoot, { recursive: true, force: true }));
+    const sdkBin = join(fakeRoot, "sdk", "bin");
+    mkdirSync(sdkBin, { recursive: true });
+    const flutter = join(sdkBin, "flutter");
+    writeFileSync(flutter, "#!/bin/sh\nexit 0\n");
+    chmodSync(flutter, 0o755); // macOS `which` only matches executable files
+    const resolver = callerToolchainResolver(sdkBin);
+    // the stub PATH finds the fake flutter; the resolver realpaths it (/var -> /private/var)
+    const realFlutter = realpathSync(flutter);
+    expect(resolver.toolPath?.("flutter")).toBe(realFlutter);
+    // the profile text carries the fake SDK's cache dir (derived from the realpath'd binary)
+    const cacheDir = join(realpathSync(fakeRoot), "sdk", "bin", "cache");
+    const text = hostBuildProfileText(process.cwd(), worktree, dir, resolver);
+    expect(text).toContain(`(allow file-write* (subpath ${JSON.stringify(cacheDir)}))`);
+    // and hostBuildAllowWrites threads the resolver through sandboxAllowWrite the same way
+    expect(hostBuildAllowWrites(process.cwd(), worktree, dir, resolver)).toContain(cacheDir);
   });
 
   it("routeHostBuild refuses when the daemon is unreachable — never falls back in-process", async () => {

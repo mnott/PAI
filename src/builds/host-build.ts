@@ -17,13 +17,14 @@
  * in-process run.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { connect, type Socket } from "node:net";
 
 import { paiSocketPath } from "../runtime-paths.js";
-import { sandboxAllowWrite } from "../workers/sandbox.js";
+import { sandboxAllowWrite, type ToolchainResolver } from "../workers/sandbox.js";
 import { beginBuildWait, endBuildWait } from "../workers/active-time.js";
 import { workersLogDir, ledgerPath } from "../workers/paths.js";
 import { readWorkersSection } from "../workers/config.js";
@@ -67,17 +68,48 @@ export function buildHostProfile(allowWrites: string[]): string[] {
 }
 
 /**
+ * Resolve toolchains with the CALLER's PATH, not the daemon's: the daemon runs under
+ * launchd, whose PATH lacks /opt/homebrew/bin, so the default resolver finds no
+ * flutter/go/uv/cargo/gem and their cache dirs are missing from the profile — a
+ * host-side flutter test then dies "engine.stamp: Operation not permitted"
+ * (2026-12-16 evidence worker 20261216-233302-52092). `which` and the query commands
+ * (`go env GOMODCACHE`, `uv cache dir`) both run with env.PATH.
+ */
+export function callerToolchainResolver(callerPath: string | undefined): ToolchainResolver {
+  if (!callerPath) return {};
+  const env = { ...process.env, PATH: callerPath };
+  return {
+    toolPath: (name: string): string | null => {
+      try {
+        // absolute /usr/bin/which: the caller's PATH (the only PATH) may not contain it
+        const out = execFileSync("/usr/bin/which", [name], { encoding: "utf8", timeout: 5_000, env, stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return out ? realpathSync(out) : null;
+      } catch {
+        return null;
+      }
+    },
+    run: (cmd: string[]): string => execFileSync(cmd[0], cmd.slice(1), { encoding: "utf8", timeout: 10_000, env, stdio: ["ignore", "pipe", "ignore"] }).trim(),
+  };
+}
+
+/**
  * The write allowlist for a host-side job: the worktree, the worker's sandbox list (which already
  * carries the toolchain caches under $HOME), /dev, tmp and the two simulator data dirs. Never the
  * blanket ~/Library/Caches — the toolchain entries sandboxAllowWrite resolves are what a build writes.
+ * `toolchains` resolves the toolchains with the caller's PATH (see callerToolchainResolver).
  */
-export function hostBuildAllowWrites(cwd: string, worktreeDir: string | null | undefined, logDir: string): string[] {
+export function hostBuildAllowWrites(
+  cwd: string,
+  worktreeDir: string | null | undefined,
+  logDir: string,
+  toolchains?: ToolchainResolver
+): string[] {
   const home = homedir();
   const blanketCaches = join(home, "Library/Caches");
   return [
     ...(worktreeDir ? [worktreeDir] : []),
     // the worker sandbox's list carries the blanket ~/Library/Caches; a host-side build keeps only its toolchain entries
-    ...sandboxAllowWrite({ cwd, logDir }).filter((p) => p !== blanketCaches),
+    ...sandboxAllowWrite({ cwd, logDir, toolchains }).filter((p) => p !== blanketCaches),
     "/dev",
     tmpdir(),
     join(home, "Library/Developer/CoreSimulator"),
@@ -86,8 +118,13 @@ export function hostBuildAllowWrites(cwd: string, worktreeDir: string | null | u
 }
 
 /** The generated SBPL profile text for a job. */
-export function hostBuildProfileText(cwd: string, worktreeDir: string | null | undefined, logDir: string): string {
-  return buildHostProfile(hostBuildAllowWrites(cwd, worktreeDir, logDir)).join("\n") + "\n";
+export function hostBuildProfileText(
+  cwd: string,
+  worktreeDir: string | null | undefined,
+  logDir: string,
+  toolchains?: ToolchainResolver
+): string {
+  return buildHostProfile(hostBuildAllowWrites(cwd, worktreeDir, logDir, toolchains)).join("\n") + "\n";
 }
 
 /** One host-side build request, as sent over the daemon socket. */
@@ -178,6 +215,8 @@ export interface HostSideDeps {
   logDir?: string;
   loadStatus?: (logDir: string, id: string) => WorkerStatus | null;
   isLive?: (s: WorkerStatus) => boolean;
+  /** toolchain resolver for the profile; defaults to the caller's PATH (callerToolchainResolver) */
+  toolchains?: ToolchainResolver;
 }
 
 /**
@@ -214,9 +253,12 @@ export async function runBuildHostSide(
 ): Promise<number> {
   const logDir = deps.logDir ?? workersLogDir(readWorkersSection().workers);
   const { cwd, worktreeDir } = resolveHostBuild(req, { ...deps, logDir });
+  // resolve the toolchains with the CALLER's PATH: the daemon's launchd PATH lacks
+  // /opt/homebrew/bin, so the default resolver misses flutter/go/uv and their caches
+  const toolchains = deps.toolchains ?? callerToolchainResolver(req.env.PATH);
   const dir = mkdtempSync(join(tmpdir(), "pai-build-sb-"));
   const profileFile = join(dir, "build.sb");
-  writeFileSync(profileFile, hostBuildProfileText(cwd, worktreeDir, logDir));
+  writeFileSync(profileFile, hostBuildProfileText(cwd, worktreeDir, logDir, toolchains));
   try {
     return await runBuild({
       dir: buildsDir(),
