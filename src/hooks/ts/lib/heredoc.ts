@@ -21,6 +21,26 @@ export function dropHeredocBodies(command: string): string {
   return dropBodies(command, () => true);
 }
 
+/**
+ * Like dropHeredocBodies but each body (and its terminator line) is replaced by
+ * `marker`, so a clipped summary shows the heredoc's shape — start line, marker,
+ * the commands after it — instead of silently losing the fact that a body was there.
+ */
+export function markHeredocBodies(command: string, marker = "…"): string {
+  const kept: string[] = [];
+  let tag: string | null = null;
+  for (const line of command.split("\n")) {
+    if (tag !== null) {
+      if (line.trim() === tag) { tag = null; kept.push(marker); }
+      continue;
+    }
+    kept.push(line);
+    const h = line.match(START);
+    if (h) tag = h[1] ?? h[2] ?? h[3];
+  }
+  return kept.join("\n");
+}
+
 const BLANK_START = /(?<!<)<<(?!<)-?\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z_]\w*))/;
 
 /**

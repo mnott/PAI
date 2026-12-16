@@ -20,7 +20,7 @@ import { redactSecrets } from "../utils/redact.js";
 import { join } from "node:path";
 import { BENCH_MARKER } from "../registry/registrable.js";
 import { isLocalProvider, readWorkersSection } from "./config.js";
-import { dropHeredocBodies } from "../hooks/ts/lib/heredoc.js";
+import { dropHeredocBodies, markHeredocBodies } from "../hooks/ts/lib/heredoc.js";
 import { GUARD_MARKER } from "../hooks/ts/lib/render-decision.js";
 import { bashExitCode } from "./wait.js";
 import { isExpectedWaitExit, isPollCommand } from "../hooks/ts/lib/wait-poll.js";
@@ -376,13 +376,27 @@ export function normalizeError(tool: string, text: string): string {
   return `${tool}|${body.slice(0, SIGNATURE_MAX)}`;
 }
 
-/** Path / pattern / command head of a tool_use input, for the error record. */
+/**
+ * Path / pattern / command head of a tool_use input, for the error record.
+ * Heredoc bodies are replaced by a marker before clipping — a long body would
+ * otherwise fill INPUT_MAX and cut the commands after it (2026-12-16: a
+ * `cat > spec <<'EOF' … EOF` + `pai worker wait` call lost the wait, so its
+ * benign exit-3 was never recognised). Newlines become " ; " so the segment
+ * boundaries survive; when still over INPUT_MAX the head AND tail are kept so
+ * the last command survives the clip.
+ */
 export function summarizeToolInput(input: unknown): string | undefined {
   if (!input || typeof input !== "object") return undefined;
   const i = input as Record<string, unknown>;
   const str = (k: string) => (typeof i[k] === "string" ? (i[k] as string) : "");
   const s = [str("file_path") || str("path"), str("pattern"), str("command")].filter(Boolean).join(" ");
-  return s ? redactSecrets(s).replace(/\s+/g, " ").slice(0, INPUT_MAX) : undefined;
+  if (!s) return undefined;
+  const marked = markHeredocBodies(redactSecrets(s), "<heredoc>");
+  const flat = marked.replace(/\s*\n\s*/g, " ; ").replace(/[ \t]+/g, " ").trim();
+  if (flat.length <= INPUT_MAX) return flat;
+  const head = flat.slice(0, Math.ceil((INPUT_MAX - 3) / 2));
+  const tail = flat.slice(-(INPUT_MAX - 3 - head.length));
+  return `${head} … ${tail}`;
 }
 
 export function clipRaw(text: string): string {
