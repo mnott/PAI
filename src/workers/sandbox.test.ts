@@ -272,6 +272,7 @@ describe("worker sandbox", () => {
     expect(list).toContain(join(sdk, "bin", "cache"));
     expect(list).toContain(join(base, "gopath", "pkg", "mod"));
     expect(list).toContain(join(base, "uvcache"));
+    for (const d of [".dart-tool", ".flutter", ".flutter-devtools"]) expect(list).toContain(join(home, d));
     expect(list).toContain(join(home, ".cargo", "registry"));
     expect(list).toContain(join(home, ".cargo", "git"));
     expect(list).toContain(join(home, ".gem"));
@@ -280,7 +281,7 @@ describe("worker sandbox", () => {
     expect(list).not.toContain(sdk);
     // absent tools: no rule
     const none = sandboxAllowWrite({ cwd: "/wt/x", logDir: "/logs/w", home, tmp: "/var/tmpx", gitDir: null, toolchains: { toolPath: () => null } });
-    expect(none.some((p) => p.includes("bin/cache") || p.includes(".cargo/registry") || p.includes(".gem"))).toBe(false);
+    expect(none.some((p) => p.includes("bin/cache") || p.includes(".cargo/registry") || p.includes(".gem") || p.includes(".dart-tool"))).toBe(false);
   });
 
   it("allowlist contains the PAI locks and state dirs so the pai CLI works inside an L2", () => {
