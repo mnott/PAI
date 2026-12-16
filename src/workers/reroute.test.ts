@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { escalationMessage, rerunFromEnv, defaultSpawn, endContinuedOrigins, escalationReason, escalationHeldNote, providerPinned, escalateOverdue, rerouteWorker, taskText, fullTaskText, ID_FILE_ENV, RERUN_ID_FILE_ENV, RERUN_OF_ENV, RERUN_OF_FILE_ENV, URGENT_QUEUED_MIN, type ReroutePolicy, type SpawnSpec } from "./reroute.js";
+import { escalationMessage, rerunFromEnv, defaultSpawn, endContinuedOrigins, escalationReason, escalationHeldNote, providerPinned, escalateOverdue, rerouteMessage, rerouteWorker, taskText, fullTaskText, ID_FILE_ENV, RERUN_ID_FILE_ENV, RERUN_OF_ENV, RERUN_OF_FILE_ENV, URGENT_QUEUED_MIN, type ReroutePolicy, type SpawnSpec } from "./reroute.js";
 import { createProgressWatch } from "./run/read-loop.js";
 import { appendHandoff } from "./handoff.js";
 import { loadStatus, nowStamp, saveStatus, type WorkerStatus } from "./status.js";
@@ -1410,6 +1410,44 @@ describe("a loop-guard stop escalates once to the cloud", () => {
   it("an existing kill of a terminal run still refuses: only a loop-guard stop restarts", async () => {
     saveStatus(dir, queued({ state: "killed", rc: 143, promptFile: join(dir, "spec.txt") })); // killed by the operator, not the guard
     await expect(rerouteWorker("w1", "cloud", { logDir: dir, resolve: async () => ({ provider: "fakeB", description: "d" }), kill: async () => [], spawn: () => undefined })).rejects.toThrow(/is killed/);
+  });
+
+  // 2026-12-16 incident (origin 20261216-224542-80429): an MCP worker_reroute and the supervision escalation
+  // both passed the old check-then-write guard and started the same task twice on the cloud. The O_EXCL claim
+  // file makes the first caller win; every later one reports the existing continuation and starts nothing.
+  it("two concurrent continuation starts for one origin: exactly one starts, the other reports the existing id", async () => {
+    saveStatus(dir, queued({ promptFile: join(dir, "spec.txt") }));
+    const spawned: string[] = [];
+    const deps = {
+      logDir: dir,
+      resolve: async () => ({ provider: "fakeB", description: "d" }),
+      kill: async () => [],
+      spawn: (s: SpawnSpec) => { spawned.push(s.id); return undefined; },
+    };
+    const [a, b] = await Promise.all([rerouteWorker("w1", "cloud", deps), rerouteWorker("w1", "cloud", deps)]);
+    const started = [a, b].filter((r) => !r.alreadyContinuedAs);
+    const reported = [a, b].filter((r) => r.alreadyContinuedAs);
+    expect(started).toHaveLength(1);
+    expect(reported).toHaveLength(1);
+    expect(spawned).toHaveLength(1); // the duplicate never reaches the spawn
+    expect(rerouteMessage(started[0]!)).toMatch(/started again on fakeB/);
+    expect(rerouteMessage(reported[0]!)).toMatch(/already continued as/);
+    expect(readFileSync(join(dir, "ledger.log"), "utf8")).toContain("WORKER-REROUTE-DUPLICATE");
+  });
+
+  it("a continuation that already exists (fallThroughOf) is reported, never started twice", async () => {
+    saveStatus(dir, queued({ promptFile: join(dir, "spec.txt") }));
+    saveStatus(dir, queued({ id: "w2", provider: "fakeB", state: "running", fallThroughOf: "w1" }));
+    const spawned: string[] = [];
+    const r = await rerouteWorker("w1", "cloud", {
+      logDir: dir,
+      resolve: async () => ({ provider: "fakeB", description: "d" }),
+      kill: async () => [],
+      spawn: (s: SpawnSpec) => { spawned.push(s.id); return undefined; },
+    });
+    expect(r.alreadyContinuedAs).toBe("w2");
+    expect(spawned).toEqual([]);
+    expect(rerouteMessage(r)).toContain("already continued as w2");
   });
 });
 

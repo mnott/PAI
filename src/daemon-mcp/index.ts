@@ -2083,9 +2083,9 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
     },
     async (args) => {
       try {
-        const { rerouteWorker } = await import("../workers/reroute.js");
+        const { rerouteMessage, rerouteWorker } = await import("../workers/reroute.js");
         const r = await rerouteWorker(args.id, args.where, { logDir: workersLogDir(readWorkersSection().workers), by: "mcp" });
-        return workerText(`${r.id}: ${r.was} -> started again on ${r.provider}${r.branch ? ` (continues branch ${r.branch})` : ""}`);
+        return workerText(rerouteMessage(r));
       } catch (e) {
         return workerError(e);
       }

@@ -166,7 +166,7 @@ export interface PaneBarDeps {
   /** Raise a running worker's priority (default: setWorkerPriority, as worker_priority). */
   setPriority?: (logDir: string, id: string, level: "high") => unknown;
   /** Move the worker to cloud/local (default: rerouteWorker, as pai worker reroute and worker_reroute). */
-  reroute?: (logDir: string, id: string, where: "cloud" | "local") => Promise<{ provider: string }>;
+  reroute?: (logDir: string, id: string, where: "cloud" | "local") => Promise<{ provider: string; alreadyContinuedAs?: string }>;
   /** Record the deliberate close (default: markPaneClosedBy). */
   markClosed?: (logDir: string, id: string) => void;
   /** Write the pause into the worker's status (default: its own status file). */
@@ -453,7 +453,7 @@ export function startPaneBar(d: PaneBarDeps): PaneBar {
                 return rerouteWorker(wid, w, { logDir: ld, by: "pane command" });
               });
             void move(logDir, id, where).then(
-              (r) => line(dim(`» ${id}: started again on ${r.provider}`)),
+              (r) => line(dim(r.alreadyContinuedAs ? `» ${id}: already continued as ${r.alreadyContinuedAs}` : `» ${id}: started again on ${r.provider}`)),
               (e: Error) => line(`» ${id} — not moved: ${e.message}`)
             );
             return;
