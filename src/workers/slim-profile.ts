@@ -62,7 +62,6 @@ const GUARD_HOOKS = [
   "worker-edit-repair",
   "worker-tool-name-repair",
   "ab-levers",
-  "activity-feed",
 ];
 
 /** The text a worker needs in place of the user CLAUDE.md. */

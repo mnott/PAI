@@ -47,15 +47,12 @@ export const SETTINGS_HOOKS: HookEntry[] = [
     // them, so this one must match every call and rewrite the name itself.
     { hookType: "PreToolUse", matcher: "*", command: "${ADAPTER_DIR}/Hooks/worker-tool-name-repair.mjs" },
     { hookType: "PreToolUse", matcher: "*", command: "${ADAPTER_DIR}/Hooks/capture-all-events.mjs --event-type PreToolUse" },
-    // Activity feed: announce noticeable actions (UI automation, sound, screenshots) pre and post.
-    { hookType: "PreToolUse", matcher: "*", command: "${ADAPTER_DIR}/Hooks/activity-feed.mjs" },
     { hookType: "PostToolUse", matcher: "TodoWrite", command: "${ADAPTER_DIR}/Hooks/sync-todo-to-md.mjs" },
     { hookType: "PostToolUse", matcher: "*", command: "${ADAPTER_DIR}/Hooks/capture-all-events.mjs --event-type PostToolUse" },
     { hookType: "PostToolUse", matcher: "*", command: "${ADAPTER_DIR}/Hooks/capture-tool-output.mjs" },
     { hookType: "PostToolUse", matcher: "*", command: "${ADAPTER_DIR}/Hooks/update-tab-on-action.mjs" },
     { hookType: "PostToolUse", matcher: "*", command: "${ADAPTER_DIR}/Hooks/pai-session-autosave.sh" },
     { hookType: "PostToolUse", matcher: "*", command: "${ADAPTER_DIR}/Hooks/worker-note.mjs" },
-    { hookType: "PostToolUse", matcher: "*", command: "${ADAPTER_DIR}/Hooks/activity-feed.mjs" },
     // Local workers read an empty or no-match result as "try again" and repeat the call
     // (2026-11-24: three signal-2 workers loop-guarded on identical repeats); this names the result.
     { hookType: "PostToolUse", matcher: "Bash", command: "${ADAPTER_DIR}/Hooks/worker-result-hint.mjs" },
@@ -65,7 +62,6 @@ export const SETTINGS_HOOKS: HookEntry[] = [
     { hookType: "PostToolUse", matcher: "Edit|Write|MultiEdit|NotebookEdit", command: "${ADAPTER_DIR}/Hooks/code-graph-dirty.mjs" },
     // Failures that never reach PreToolUse (input validation) are counted by the loop guard here.
     { hookType: "PostToolUseFailure", matcher: "*", command: "${ADAPTER_DIR}/Hooks/worker-note.mjs" },
-    { hookType: "PostToolUseFailure", matcher: "*", command: "${ADAPTER_DIR}/Hooks/activity-feed.mjs" },
     { hookType: "Stop", command: "${ADAPTER_DIR}/Hooks/stop-hook.mjs" },
     { hookType: "Stop", command: "${ADAPTER_DIR}/Hooks/capture-all-events.mjs --event-type Stop" },
     { hookType: "Stop", command: "${ADAPTER_DIR}/Hooks/pai-session-stop.sh" },
