@@ -1,8 +1,8 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, afterAll, describe, it, expect } from "vitest";
-import { decideDelegationGate, latestOperatorPromptFromJsonl, latestOperatorWhereFromJsonl, localOnlyRefusal, L0_ROUTE_REASON, MODEL_OVERRIDE_REASON, PANE_REASON, SEARCH_ROOT_REASON, DELEGATION_BLOCK } from "./delegation-gate.js";
+import { decideDelegationGate, latestOperatorPromptFromJsonl, latestOperatorWhere, latestOperatorWhereFromJsonl, localOnlyRefusal, L0_ROUTE_REASON, MODEL_OVERRIDE_REASON, PANE_REASON, SEARCH_ROOT_REASON, DELEGATION_BLOCK } from "./delegation-gate.js";
 import { setLocalOnly, clearLocalOnly, readLocalOnly, localOnlyMessage } from "../../../workers/local-only.js";
 
 const L0 = {} as NodeJS.ProcessEnv;
@@ -183,6 +183,52 @@ describe("placement extractor (latestOperatorWhereFromJsonl)", () => {
   });
   it("undefined when no prompt names a placement", () => {
     expect(latestOperatorWhereFromJsonl([u("fix the bug"), a("ok"), u("go on")].join("\n"))).toBeUndefined();
+  });
+});
+
+describe("placement scan over the whole transcript (latestOperatorWhere)", () => {
+  const MB = 1024 * 1024;
+  const u = (content: unknown) => JSON.stringify({ type: "user", message: { role: "user", content } });
+  const toolResult = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", content: text }] } });
+  let dir: string;
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "pai-gate-scan-")); });
+  afterAll(() => { rmSync(dir, { recursive: true, force: true }); });
+  const write = (name: string, text: string) => {
+    const p = join(dir, name);
+    writeFileSync(p, text, "utf8");
+    return p;
+  };
+  // ~2.1 MB of filler tool-result entries: past the old 2 MB tail window
+  const filler = () => {
+    const one = toolResult("x".repeat(1000)) + "\n";
+    return one.repeat(Math.ceil((2.1 * MB) / one.length));
+  };
+  it("finds an operator placement ask more than 2 MB before the end", () => {
+    const p = write("far.jsonl", [u("you could do all this on the cloud as I had suggested"), filler(), u("go on")].join("\n"));
+    expect(latestOperatorWhere(p)).toBe("cloud");
+  });
+  it("a [PAILot] placement prompt counts", () => {
+    const p = write("pailot.jsonl", [u("[PAILot] you could do all this on the cloud"), filler(), u("go on")].join("\n"));
+    expect(latestOperatorWhere(p)).toBe("cloud");
+  });
+  it("a later prompt naming the other placement still wins across blocks", () => {
+    const p = write("wins.jsonl", [u("on the cloud"), filler(), u("now run it locally"), filler(), u("go on")].join("\n"));
+    expect(latestOperatorWhere(p)).toBe("local");
+  });
+  it("an operator prompt straddling a block boundary still parses", () => {
+    // pad the first line so the prompt line spans the 2 MB block boundary
+    const boundary = 2 * MB;
+    const prompt = u("on the cloud " + "y".repeat(boundary));
+    const p = write("straddle.jsonl", prompt + "\n" + filler() + "\n" + u("go on"));
+    expect(latestOperatorWhere(p)).toBe("cloud");
+  });
+  it("undefined when the whole transcript names no placement", () => {
+    const p = write("none.jsonl", [u("fix the bug"), filler(), u("go on")].join("\n"));
+    expect(latestOperatorWhere(p)).toBeUndefined();
+  });
+  it("undefined for a missing file (fail closed)", () => {
+    expect(latestOperatorWhere(join(dir, "missing.jsonl"))).toBeUndefined();
+    expect(latestOperatorWhere(undefined)).toBeUndefined();
   });
 });
 
