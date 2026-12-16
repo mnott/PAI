@@ -90,6 +90,31 @@ export interface ExitRecord {
   cancelled?: boolean;
   /** Why the wrapper ended the child itself ("caller gone", "pane closed"). */
   reason?: string;
+  /** The last ~20 lines the wrapper itself printed (its stderr), so the caller can say why it ended. */
+  tail?: string;
+}
+
+/** How the pane's wrapper ended, as far as the caller can tell. */
+export interface WrapperEnd {
+  code: number;
+  signal?: string;
+  reason?: string;
+  tail?: string;
+  /** The wrapper wrote its exit file (false: it vanished without a word). */
+  exitFile: boolean;
+  wrapperPid?: number;
+  /** <logs>/panes/<id>.log when one exists. */
+  paneLog?: string;
+}
+
+/** The wrapper ended before (or while) the command started; carries the wrapper's end for the status. */
+export class PaneEndedError extends Error {
+  constructor(readonly end: WrapperEnd, what = "the pane's wrapper has ended") {
+    const bits = [`exit code ${end.code}`, ...(end.signal ? [`signal ${end.signal}`] : []), ...(end.reason ? [`reason: ${end.reason}`] : []), end.exitFile ? "exit file written" : `no exit file${end.wrapperPid ? `, wrapper pid ${end.wrapperPid} gone` : ""}`];
+    const tail = end.tail?.trim();
+    super(`${what} (${bits.join("; ")})${end.paneLog ? ` [pane log ${end.paneLog}]` : ""}${tail ? `\nwrapper output tail:\n${tail}` : ""}`);
+    this.name = "PaneEndedError";
+  }
 }
 
 export interface LaunchRecord {
@@ -241,12 +266,18 @@ const SIG_NUM: Record<string, number> = { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGT
 /** Runs in the pane: resolves to the exit code the wrapper process exits with. */
 export async function runPaneExec(id: string, d: ExecDeps = {}): Promise<number> {
   const out = d.out ?? ((s) => process.stdout.write(s));
-  const err = d.err ?? ((s) => process.stderr.write(s));
+  const rawErr = d.err ?? ((s) => process.stderr.write(s));
+  const tailLines: string[] = [];
+  const err = (s: string | Buffer): void => {
+    tailLines.push(...s.toString().replace(/\r/g, "\n").split("\n").filter((l) => l.trim()));
+    if (tailLines.length > 20) tailLines.splice(0, tailLines.length - 20);
+    rawErr(s);
+  };
   const now = d.now ?? Date.now;
   const proc = d.proc ?? process;
   const grace = d.killGraceMs ?? panePolicy().killGraceMs;
   const finish = async (rec: Omit<ExitRecord, "id" | "endedMs">, clean?: number): Promise<number> => {
-    writeJson(exitFilePath(id), { id, endedMs: now(), ...rec } satisfies ExitRecord);
+    writeJson(exitFilePath(id), { id, endedMs: now(), ...rec, ...(rec.code !== 0 && tailLines.length ? { tail: tailLines.join("\n") } : {}) } satisfies ExitRecord);
     const failed = rec.code !== 0 && rec.reason !== "pane closed" && !rec.cancelled;
     const linger = clean ?? d.linger ?? panePolicy().exitLingerSecs;
     if (failed && linger > 0) err(`\n[failed (exit ${rec.code}) — this pane closes in ${linger}s; \`pai worker replay ${id}\` shows it again]\n`);
@@ -667,9 +698,13 @@ export async function openOwnedPane(o: OpenOwnedOptions): Promise<OwnedPane> {
   let startedAt = 0;
   const openedAt = Date.now();
   const record = (extra: Partial<LaunchRecord> = {}): void => writeJson(recordPath(o.id), { id: o.id, kind: o.kind, caller: process.pid, wrapper: wrapper || undefined, session, openedMs: openedAt, startedMs: startedAt || openedAt, ...(holding ? { hold: true } : {}), ...extra } satisfies LaunchRecord);
+  let endInfo: WrapperEnd | null = null;
   const settle = (code: number, signal?: string): void => {
     if (ended) return;
     ended = true;
+    const ex = readExit(o.id);
+    const log = paiHomePath("logs", "panes", `${o.id}.log`);
+    endInfo = { code, ...(signal ? { signal } : {}), ...(ex?.reason ? { reason: ex.reason } : {}), ...(ex?.tail ? { tail: ex.tail } : {}), exitFile: ex !== null, ...(wrapper ? { wrapperPid: wrapper } : {}), ...(existsSync(log) ? { paneLog: log } : {}) };
     live.delete(pane);
     clearInterval(watch);
     removeQueued(paneExecDir(), o.id);
@@ -679,7 +714,7 @@ export async function openOwnedPane(o: OpenOwnedOptions): Promise<OwnedPane> {
       proc.stderr.end();
       proc.emit("exit", code, signal ?? null);
       proc.emit("close", code, signal ?? null);
-    } else pidWaiter?.bad(new Error("the pane's wrapper ended before the command started"));
+    } else pidWaiter?.bad(new PaneEndedError(endInfo!, "the pane's wrapper ended before the command started"));
     if (holding) s.unref();
     else s.destroy();
   };
@@ -728,7 +763,7 @@ export async function openOwnedPane(o: OpenOwnedOptions): Promise<OwnedPane> {
     where,
     start: (spec) =>
       new Promise<OwnedProc>((ok, bad) => {
-        if (ended) return bad(new Error("the pane's wrapper has ended"));
+        if (ended) return bad(new PaneEndedError(endInfo ?? { code: 1, exitFile: false }));
         startedAt = Date.now();
         holding = spec.hold === true;
         proc = new OwnedProc(
