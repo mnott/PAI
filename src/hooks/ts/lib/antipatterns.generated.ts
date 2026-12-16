@@ -53,7 +53,7 @@ export const SHIPPED_ANTIPATTERNS: Record<string, unknown>[] = [
       "kind": "claimed-running",
       "params": {
         "max_chars": 4000,
-        "claim": "is running|now running|running as a worker|in progress|underway|building|waiting for (the )?(worker|build|test)|läuft|laeuft|ist gestartet",
+        "claim": "is running|now running|running as a worker|in progress|underway|(?:is|are|am|now|still)\\s+building|building\\b[^.]*?\\b(?:now|in the background)\\b|waiting for (?:the )?(?:worker|build|test)|\\bläuft\\b|\\blaeuft\\b|ist gestartet",
         "worker_id": "\\d{8}-\\d{6}-\\d+"
       }
     },
@@ -62,14 +62,18 @@ export const SHIPPED_ANTIPATTERNS: Record<string, unknown>[] = [
     "tests": {
       "match": [
         "The fix is now running as a worker while I prepare the release.",
-        "Der Build läuft."
+        "Der Build läuft.",
+        "Building the app now.",
+        "The worker is building it.",
+        "I'm building the menubar app in the background."
       ],
       "no_match": [
         "The build finished and all tests pass.",
         "Done.",
         "Nothing of mine is running now apart from the mailbox watcher, and no workers, merges or issues of today are open.",
         "No worker is running.",
-        "Nothing runs."
+        "Nothing runs.",
+        "Startup structure: at Capgemini that means building an offer of your own, such as sovereign cloud or AI operating models, with group reach behind it."
       ]
     },
     "provenance": {
