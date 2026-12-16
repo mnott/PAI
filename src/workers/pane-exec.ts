@@ -37,6 +37,12 @@ export const PANE_EXEC_PID_ENV = "PAI_PANE_EXEC_PID";
 
 export const paneExecDir = (): string => paiHomePath("state", "pane-exec");
 export const exitFilePath = (id: string): string => join(paneExecDir(), `${id}.exit`);
+/**
+ * Where a wrapper that never reached its caller records its end. Only a wrapper that connected owns the
+ * run's `<id>.exit` slot (the launcher accepts exactly one connection per launch): a stray second wrapper
+ * for the same id (a re-opened pane, an old launch's pane) must not overwrite or fake the run's exit.
+ */
+export const strayExitPath = (id: string, pid = process.pid): string => join(paneExecDir(), `${id}.${pid}.stray.exit`);
 export const recordPath = (id: string): string => join(paneExecDir(), `${id}.json`);
 /** The caller's queue file beside the launch record: what the pane shows while the run waits for a provider slot. */
 export const queuedPath = (id: string): string => queuedFilePath(paneExecDir(), id);
@@ -138,6 +144,14 @@ function writeJson(path: string, v: unknown): void {
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(v), "utf8");
   renameSync(tmp, path);
+}
+
+function readJsonFile<T>(path: string): T | null {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as T;
+  } catch {
+    return null;
+  }
 }
 
 export function readExit(id: string): ExitRecord | null {
@@ -276,8 +290,9 @@ export async function runPaneExec(id: string, d: ExecDeps = {}): Promise<number>
   const now = d.now ?? Date.now;
   const proc = d.proc ?? process;
   const grace = d.killGraceMs ?? panePolicy().killGraceMs;
+  let connected = false;
   const finish = async (rec: Omit<ExitRecord, "id" | "endedMs">, clean?: number): Promise<number> => {
-    writeJson(exitFilePath(id), { id, endedMs: now(), ...rec, ...(rec.code !== 0 && tailLines.length ? { tail: tailLines.join("\n") } : {}) } satisfies ExitRecord);
+    writeJson(connected ? exitFilePath(id) : strayExitPath(id), { id, endedMs: now(), ...rec, ...(rec.code !== 0 && tailLines.length ? { tail: tailLines.join("\n") } : {}) } satisfies ExitRecord);
     const failed = rec.code !== 0 && rec.reason !== "pane closed" && !rec.cancelled;
     const linger = clean ?? d.linger ?? panePolicy().exitLingerSecs;
     if (failed && linger > 0) err(`\n[failed (exit ${rec.code}) — this pane closes in ${linger}s; \`pai worker replay ${id}\` shows it again]\n`);
@@ -346,6 +361,7 @@ export async function runPaneExec(id: string, d: ExecDeps = {}): Promise<number>
     err(`pai pane exec: no caller listens for ${id}; nothing to run\n`);
     return finish({ code: 1, reason: "no caller" });
   }
+  connected = true;
   const send = (t: string, p?: Buffer | string): void => {
     if (!sock.destroyed && sock.writable) sock.write(frame(t, p));
   };
@@ -702,7 +718,7 @@ export async function openOwnedPane(o: OpenOwnedOptions): Promise<OwnedPane> {
   const settle = (code: number, signal?: string): void => {
     if (ended) return;
     ended = true;
-    const ex = readExit(o.id);
+    const ex = readExit(o.id) ?? (wrapper ? readJsonFile<ExitRecord>(strayExitPath(o.id, wrapper)) : null);
     const log = paiHomePath("logs", "panes", `${o.id}.log`);
     endInfo = { code, ...(signal ? { signal } : {}), ...(ex?.reason ? { reason: ex.reason } : {}), ...(ex?.tail ? { tail: ex.tail } : {}), exitFile: ex !== null, ...(wrapper ? { wrapperPid: wrapper } : {}), ...(existsSync(log) ? { paneLog: log } : {}) };
     live.delete(pane);
