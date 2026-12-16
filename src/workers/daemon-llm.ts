@@ -26,7 +26,7 @@ import { resolveTarget } from "./routing.js";
 import { readMode, type WorkMode } from "./mode.js";
 import { resolveLocalProvider } from "./local-provider.js";
 import { ensureNoMcpConfig, workersLogDir } from "./paths.js";
-import { buildRunEnv, loopbackRouterChoice, withLoginIdentity } from "./run-env.js";
+import { addSchedulingHeaders, buildRunEnv, loopbackRouterChoice, withLoginIdentity } from "./run-env.js";
 import { probeRouter } from "../router/supervisor.js";
 import { proxyPort, ensureProxyRunning } from "./proxy/server.js";
 
@@ -45,6 +45,30 @@ export const DAEMON_LLM_ENV_MARKER = "PAI_DAEMON_LLM";
 /** Env of any headless side-work claude run: the daemon marker added, nothing else changed. */
 export function withDaemonLlmMarker(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...env, [DAEMON_LLM_ENV_MARKER]: "1" };
+}
+
+/**
+ * The router session every daemon-side background LLM request is booked under.
+ * Without it the requests carried no x-pai-session and the router booked them
+ * as "anon" — one anonymous session sharing the engine with the operator's
+ * workers at the same scheduling weight (2026-12-16: background memory work
+ * took ~half of the local model). "pai-daemon" names them all as one known
+ * session in the router's fair queue and in router-sched.json.
+ */
+export const DAEMON_LLM_SESSION = "pai-daemon";
+
+/**
+ * Scheduling identity + priority of a daemon-side LLM request. The session
+ * names the traffic (never "anon"); the worker names the purpose (summary,
+ * kg, …) for per-worker queue accounting; the low priority makes the router's
+ * scheduler serve waiting normal/high requests first, so a background summary
+ * never competes with the operator's workers on the local engine (anti-
+ * starvation: a low request still gets a turn after lowAgingSec). No-op when
+ * the run does not go through the router (no x-pai-provider header).
+ */
+export function withDaemonLlmScheduling(env: NodeJS.ProcessEnv, purpose: string): NodeJS.ProcessEnv {
+  addSchedulingHeaders(env, { session: DAEMON_LLM_SESSION, worker: purpose, priority: "low" });
+  return env;
 }
 
 /** Timeout per tier (ms) — a class-appropriate budget, not a per-model one. */
@@ -94,7 +118,7 @@ function containmentArgs(logDir: string): string[] {
 
 /** The historical fallback: tier alias as the model id, ambient env with the
  *  Anthropic API key stripped (so the CLI uses its interactive login). */
-function legacyPlan(tier: ModelTier, config: WorkersConfig | null): LlmSpawnPlan {
+function legacyPlan(tier: ModelTier, config: WorkersConfig | null, purpose: string): LlmSpawnPlan {
   const { ANTHROPIC_API_KEY: _drop, ...rest } = process.env;
   const env = withLoginIdentity(rest);
   return {
@@ -104,7 +128,9 @@ function legacyPlan(tier: ModelTier, config: WorkersConfig | null): LlmSpawnPlan
       ...containmentArgs(workersLogDir(config ?? defaultWorkersConfig())),
       "-p", "--no-session-persistence",
     ],
-    env: withDaemonLlmMarker(env),
+    // no-op without a router-routed env (no x-pai-provider header), but the
+    // ambient env may already carry one — then the spawn is booked, not anon
+    env: withDaemonLlmMarker(withDaemonLlmScheduling(env, purpose)),
     timeoutMs: LLM_TIMEOUT_MS[tier],
     provider: null,
   };
@@ -119,7 +145,8 @@ function legacyPlan(tier: ModelTier, config: WorkersConfig | null): LlmSpawnPlan
 export async function planLlmSpawn(
   tier: ModelTier,
   configPath?: string,
-  probe: () => Promise<boolean> = probeRouter
+  probe: () => Promise<boolean> = probeRouter,
+  purpose: string = "daemon-llm"
 ): Promise<LlmSpawnPlan> {
   let provider: WorkerProvider | null = null;
   let providerName: string | null = null;
@@ -142,8 +169,8 @@ export async function planLlmSpawn(
     provider = null;
     providerName = null;
   }
-  if (!provider || !providerName || !config) return legacyPlan(tier, config);
-  return providerPlan(provider, providerName, config, tier, undefined, probe);
+  if (!provider || !providerName || !config) return legacyPlan(tier, config, purpose);
+  return providerPlan(provider, providerName, config, tier, undefined, probe, LLM_TIMEOUT_MS[tier], purpose);
 }
 
 /** The spawn plan of one resolved provider; `modelId` overrides the tier's model. */
@@ -154,7 +181,8 @@ async function providerPlan(
   tier: ModelTier,
   modelId: string | undefined,
   probe: () => Promise<boolean>,
-  timeoutMs: number = LLM_TIMEOUT_MS[tier]
+  timeoutMs: number = LLM_TIMEOUT_MS[tier],
+  purpose: string = "daemon-llm"
 ): Promise<LlmSpawnPlan> {
   const logDir = workersLogDir(config);
   let proxyUrl: string | undefined;
@@ -173,7 +201,7 @@ async function providerPlan(
       ...containmentArgs(logDir),
       "-p", "--no-session-persistence",
     ],
-    env: withDaemonLlmMarker(buildRunEnv(provider, true, proxyUrl, providerName, viaRouter)),
+    env: withDaemonLlmMarker(withDaemonLlmScheduling(buildRunEnv(provider, true, proxyUrl, providerName, viaRouter), purpose)),
     timeoutMs,
     provider: providerName,
   };
@@ -191,6 +219,8 @@ export interface SummaryPlanDeps {
   resolveLocal?: (workers: WorkersConfig, logDir: string) => Promise<{ name: string }>;
   /** Seam: the persisted work mode (default: readMode of workers.yaml). `speed` = no local model, summaries use the cloud. */
   mode?: () => WorkMode;
+  /** Purpose named in x-pai-worker for per-worker queue accounting (default: "summary"). */
+  purpose?: string;
 }
 
 /** Work mode `speed` means no local model: a background consumer (session summary) must not use or wake a local runtime. */
@@ -218,23 +248,24 @@ export async function planSummarySpawn(
 ): Promise<LlmSpawnPlan> {
   const want = (spec ?? DEFAULT_SUMMARY_MODEL).trim() || DEFAULT_SUMMARY_MODEL;
   const probe = deps.probe ?? probeRouter;
-  if (want === "haiku" || want === "sonnet" || want === "opus") return planLlmSpawn(want, deps.configPath, probe);
+  const purpose = deps.purpose ?? "summary";
+  if (want === "haiku" || want === "sonnet" || want === "opus") return planLlmSpawn(want, deps.configPath, probe, purpose);
   let workers: WorkersConfig;
   try {
     workers = readWorkersSection(deps.configPath).workers;
   } catch {
-    return planLlmSpawn(tier, deps.configPath, probe);
+    return planLlmSpawn(tier, deps.configPath, probe, purpose);
   }
   const logDir = workersLogDir(workers);
   let name: string;
   let modelId: string | undefined;
   let local = false;
   if (want === "local") {
-    if (localForbidden(deps)) return planLlmSpawn(tier, deps.configPath, probe);
+    if (localForbidden(deps)) return planLlmSpawn(tier, deps.configPath, probe, purpose);
     try {
       name = (await (deps.resolveLocal ?? resolveLocalProvider)(workers, logDir)).name;
     } catch {
-      return planLlmSpawn(tier, deps.configPath, probe);
+      return planLlmSpawn(tier, deps.configPath, probe, purpose);
     }
     local = true;
   } else {
@@ -243,8 +274,8 @@ export async function planSummarySpawn(
     modelId = slash < 0 ? undefined : want.slice(slash + 1) || undefined;
   }
   const provider = workers.providers[name];
-  if (!provider) return planLlmSpawn(tier, deps.configPath, probe);
+  if (!provider) return planLlmSpawn(tier, deps.configPath, probe, purpose);
   const isLocal = local || isLocalProvider(provider.baseUrl);
-  if (isLocal && localForbidden(deps)) return planLlmSpawn(tier, deps.configPath, probe);
-  return providerPlan(provider, name, workers, tier, modelId, probe, isLocal ? LOCAL_TIMEOUT_MS : LLM_TIMEOUT_MS[tier]);
+  if (isLocal && localForbidden(deps)) return planLlmSpawn(tier, deps.configPath, probe, purpose);
+  return providerPlan(provider, name, workers, tier, modelId, probe, isLocal ? LOCAL_TIMEOUT_MS : LLM_TIMEOUT_MS[tier], purpose);
 }
