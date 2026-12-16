@@ -17,13 +17,14 @@
  * in-process run.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { connect, type Socket } from "node:net";
 
 import { paiSocketPath } from "../runtime-paths.js";
-import { sandboxAllowWrite } from "../workers/sandbox.js";
+import { sandboxAllowWrite, type ToolchainResolver } from "../workers/sandbox.js";
 import { beginBuildWait, endBuildWait } from "../workers/active-time.js";
 import { workersLogDir, ledgerPath } from "../workers/paths.js";
 import { readWorkersSection } from "../workers/config.js";
@@ -66,18 +67,139 @@ export function buildHostProfile(allowWrites: string[]): string[] {
   return lines;
 }
 
+/** True when `path` lies inside (or is) `dir` — both sides realpath'd; unresolvable paths never match. */
+function liesInside(path: string, dir: string): boolean {
+  let realPath: string, realDir: string;
+  try {
+    realPath = realpathSync(path);
+    realDir = realpathSync(dir);
+  } catch {
+    return false;
+  }
+  const rel = relative(realDir, realPath);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Resolve toolchains with the CALLER's PATH, not the daemon's: the daemon runs under
+ * launchd, whose PATH lacks /opt/homebrew/bin, so the default resolver finds no
+ * flutter/go/uv/cargo/gem and their cache dirs are missing from the profile — a
+ * host-side flutter test then dies "engine.stamp: Operation not permitted"
+ * (2026-12-16 evidence worker 20261216-233302-52092). `which` and the query commands
+ * (`go env GOMODCACHE`, `uv cache dir`) both run with env.PATH.
+ *
+ * The caller is adversarial: a worker could drop a fake `go`/`uv` script in its
+ * worktree (or any tmp dir), prepend it to PATH, and have its `go env GOMODCACHE`
+ * answer (e.g. $HOME) land in the write allow list. So `untrusted` names the dirs the
+ * job may write — every PATH entry inside one, and every resolved tool whose realpath
+ * lies inside one, is dropped.
+ */
+export function callerToolchainResolver(callerPath: string | undefined, untrusted: readonly string[] = []): ToolchainResolver {
+  if (!callerPath) return {};
+  const untrustedDirs = untrusted.filter((d) => isAbsolute(d));
+  const safePath = callerPath
+    .split(":")
+    .filter((d): boolean => {
+      if (!isAbsolute(d)) return false; // relative entries resolve against the daemon's cwd: never trust
+      try {
+        return statSync(d).isDirectory();
+      } catch {
+        return false; // missing entry: nothing to resolve anyway
+      }
+    })
+    .filter((d) => !untrustedDirs.some((u) => liesInside(d, u)))
+    .join(":");
+  const env = { ...process.env, PATH: safePath };
+  const toolOk = (p: string): boolean => !untrustedDirs.some((u) => liesInside(p, u));
+  return {
+    toolPath: (name: string): string | null => {
+      try {
+        // absolute /usr/bin/which: the caller's PATH (the only PATH) may not contain it
+        const out = execFileSync("/usr/bin/which", [name], { encoding: "utf8", timeout: 5_000, env, stdio: ["ignore", "pipe", "ignore"] }).trim();
+        if (!out) return null;
+        const real = realpathSync(out);
+        return toolOk(real) ? real : null;
+      } catch {
+        return null;
+      }
+    },
+    run: (cmd: string[]): string => {
+      // the answer (GOMODCACHE, uv cache dir) comes from a caller-resolved binary: it may only
+      // widen the allow list when it lies strictly under $HOME — otherwise throw (toolchainCacheDirs
+      // catches and the ecosystem contributes nothing)
+      const out = execFileSync(cmd[0], cmd.slice(1), { encoding: "utf8", timeout: 10_000, env, stdio: ["ignore", "pipe", "ignore"] }).trim();
+      const safe = safeCacheDir(out, homedir());
+      if (!safe) throw new Error(`unsafe toolchain answer for ${cmd.join(" ")}`);
+      return safe;
+    },
+  };
+}
+
+/**
+ * The dirs a host-side job may write — the caller controls them, so nothing inside them is
+ * trusted for toolchain resolution: the worktree, the cwd, the log dir, the tmp dirs and the
+ * worker sandbox's base list (home caches, git dir, node_modules caches). The toolchain entries
+ * themselves depend on the resolver and are not part of this list.
+ */
+export function hostBuildUntrustedDirs(cwd: string, worktreeDir: string | null | undefined, logDir: string): string[] {
+  return [...new Set([cwd, logDir, ...(worktreeDir ? [worktreeDir] : []), ...sandboxAllowWrite({ cwd, logDir })])];
+}
+
+/** realpath of a path that may not exist yet: resolve the deepest existing ancestor, re-append the rest. */
+function realPathBest(path: string): string | null {
+  let rest = "";
+  let cur = resolve(path);
+  for (;;) {
+    try {
+      return join(realpathSync(cur), rest);
+    } catch {
+      /* not there yet: walk up */
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    rest = join(basename(cur), rest);
+    cur = parent;
+  }
+}
+
+/**
+ * A `run` answer (GOMODCACHE, uv cache dir) may only widen the allow list when it lies
+ * strictly under $HOME — never $HOME itself, never outside. The answer comes from a
+ * caller-resolved binary, so it is untrusted input. The dir need not exist yet.
+ */
+export function safeCacheDir(answer: string | undefined, home: string): string | null {
+  if (!answer) return null;
+  const real = realPathBest(answer);
+  if (!real) return null;
+  let realHome: string;
+  try {
+    realHome = realpathSync(home);
+  } catch {
+    return null;
+  }
+  const rel = relative(realHome, real);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  return real;
+}
+
 /**
  * The write allowlist for a host-side job: the worktree, the worker's sandbox list (which already
  * carries the toolchain caches under $HOME), /dev, tmp and the two simulator data dirs. Never the
  * blanket ~/Library/Caches — the toolchain entries sandboxAllowWrite resolves are what a build writes.
+ * `toolchains` resolves the toolchains with the caller's PATH (see callerToolchainResolver).
  */
-export function hostBuildAllowWrites(cwd: string, worktreeDir: string | null | undefined, logDir: string): string[] {
+export function hostBuildAllowWrites(
+  cwd: string,
+  worktreeDir: string | null | undefined,
+  logDir: string,
+  toolchains?: ToolchainResolver
+): string[] {
   const home = homedir();
   const blanketCaches = join(home, "Library/Caches");
   return [
     ...(worktreeDir ? [worktreeDir] : []),
     // the worker sandbox's list carries the blanket ~/Library/Caches; a host-side build keeps only its toolchain entries
-    ...sandboxAllowWrite({ cwd, logDir }).filter((p) => p !== blanketCaches),
+    ...sandboxAllowWrite({ cwd, logDir, toolchains }).filter((p) => p !== blanketCaches),
     "/dev",
     tmpdir(),
     join(home, "Library/Developer/CoreSimulator"),
@@ -86,8 +208,13 @@ export function hostBuildAllowWrites(cwd: string, worktreeDir: string | null | u
 }
 
 /** The generated SBPL profile text for a job. */
-export function hostBuildProfileText(cwd: string, worktreeDir: string | null | undefined, logDir: string): string {
-  return buildHostProfile(hostBuildAllowWrites(cwd, worktreeDir, logDir)).join("\n") + "\n";
+export function hostBuildProfileText(
+  cwd: string,
+  worktreeDir: string | null | undefined,
+  logDir: string,
+  toolchains?: ToolchainResolver
+): string {
+  return buildHostProfile(hostBuildAllowWrites(cwd, worktreeDir, logDir, toolchains)).join("\n") + "\n";
 }
 
 /** One host-side build request, as sent over the daemon socket. */
@@ -178,6 +305,8 @@ export interface HostSideDeps {
   logDir?: string;
   loadStatus?: (logDir: string, id: string) => WorkerStatus | null;
   isLive?: (s: WorkerStatus) => boolean;
+  /** toolchain resolver for the profile; defaults to the caller's PATH (callerToolchainResolver) */
+  toolchains?: ToolchainResolver;
 }
 
 /**
@@ -214,9 +343,14 @@ export async function runBuildHostSide(
 ): Promise<number> {
   const logDir = deps.logDir ?? workersLogDir(readWorkersSection().workers);
   const { cwd, worktreeDir } = resolveHostBuild(req, { ...deps, logDir });
+  // resolve the toolchains with the CALLER's PATH: the daemon's launchd PATH lacks
+  // /opt/homebrew/bin, so the default resolver misses flutter/go/uv and their caches.
+  // PATH entries and resolved tools inside the job's own writable dirs are dropped (the
+  // caller could plant a fake go/uv there and steer GOMODCACHE at $HOME).
+  const toolchains = deps.toolchains ?? callerToolchainResolver(req.env.PATH, hostBuildUntrustedDirs(cwd, worktreeDir, logDir));
   const dir = mkdtempSync(join(tmpdir(), "pai-build-sb-"));
   const profileFile = join(dir, "build.sb");
-  writeFileSync(profileFile, hostBuildProfileText(cwd, worktreeDir, logDir));
+  writeFileSync(profileFile, hostBuildProfileText(cwd, worktreeDir, logDir, toolchains));
   try {
     return await runBuild({
       dir: buildsDir(),
