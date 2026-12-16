@@ -87,6 +87,8 @@ export function toolchainCacheDirs(home: string, r: ToolchainResolver = {}): str
   if (flutter) {
     const sdk = dirname(dirname(flutter)); // <sdk>/bin/flutter -> <sdk>
     out.push(join(sdk, "bin", "cache"));
+    // per-user tool state: telemetry session file (~/.dart-tool) and flutter config/devtools
+    out.push(join(home, ".dart-tool"), join(home, ".flutter"), join(home, ".flutter-devtools"));
   }
   if (toolPath("go")) {
     try {
