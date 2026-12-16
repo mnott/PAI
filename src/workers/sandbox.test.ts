@@ -255,6 +255,34 @@ describe("worker sandbox", () => {
     expect(sandboxSettings({ enabled: true, allowWrite: [] }, o, { PAI_WORKER_CLASS: "implement" })).toBeDefined();
   });
 
+  // 2026-12-16 evidence worker 20261216-180548-6317 (Flutter repo): `flutter pub get` inside the
+  // sandbox died on bin/cache/engine.stamp EPERM. Toolchain caches of the dep-table ecosystems are
+  // write-allowed, resolved per host; a tool that is not installed contributes nothing.
+  it("toolchain caches join the allowlist when the tools exist; absent tools add no rule", () => {
+    const home = "/home/u";
+    const base = tmp();
+    const sdk = join(base, "sdk");
+    mkdirSync(join(sdk, "bin"), { recursive: true });
+    const tools: Record<string, string> = { flutter: join(sdk, "bin", "flutter"), go: join(base, "go"), uv: join(base, "uv"), cargo: join(base, "cargo"), bundle: join(base, "bundle") };
+    const resolver = {
+      toolPath: (name: string) => tools[name] ?? null,
+      run: (cmd: string[]) => (cmd[0] === "go" ? join(base, "gopath", "pkg", "mod") : cmd[0] === "uv" ? join(base, "uvcache") : ""),
+    };
+    const list = sandboxAllowWrite({ cwd: "/wt/x", logDir: "/logs/w", home, tmp: "/var/tmpx", gitDir: null, toolchains: resolver });
+    expect(list).toContain(join(sdk, "bin", "cache"));
+    expect(list).toContain(join(base, "gopath", "pkg", "mod"));
+    expect(list).toContain(join(base, "uvcache"));
+    expect(list).toContain(join(home, ".cargo", "registry"));
+    expect(list).toContain(join(home, ".cargo", "git"));
+    expect(list).toContain(join(home, ".gem"));
+    // caches only: never the SDK bin dir itself
+    expect(list).not.toContain(join(sdk, "bin"));
+    expect(list).not.toContain(sdk);
+    // absent tools: no rule
+    const none = sandboxAllowWrite({ cwd: "/wt/x", logDir: "/logs/w", home, tmp: "/var/tmpx", gitDir: null, toolchains: { toolPath: () => null } });
+    expect(none.some((p) => p.includes("bin/cache") || p.includes(".cargo/registry") || p.includes(".gem"))).toBe(false);
+  });
+
   it("allowlist contains the PAI locks and state dirs so the pai CLI works inside an L2", () => {
     const list = sandboxAllowWrite({ cwd: "/wt/x", logDir: "/logs/w", home: "/home/u", tmp: "/var/tmpx", gitDir: null });
     expect(list).toContain(paiHomePath("locks"));

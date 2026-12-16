@@ -26,7 +26,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { resolveFromModule } from "../module-paths.js";
 import { paiHomePath } from "../config/pai-home.js";
@@ -49,6 +49,61 @@ export const SANDBOX_HOME_CACHES = [
   "Library/Caches",
   "Library/Developer/Xcode/DerivedData",
 ];
+
+/** How a toolchain cache is located, injectable for tests. */
+export interface ToolchainResolver {
+  /** Resolved (realpath) path of the tool binary on PATH, null when it is not installed. */
+  toolPath?: (name: string) => string | null;
+  /** Run a query command (go env GOMODCACHE, uv cache dir) and return trimmed stdout. */
+  run?: (cmd: string[]) => string;
+}
+
+const defaultToolPath = (name: string): string | null => {
+  try {
+    const out = execFileSync("which", [name], { encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return out ? realpathSync(out) : null;
+  } catch {
+    return null;
+  }
+};
+
+const defaultRun = (cmd: string[]): string =>
+  execFileSync(cmd[0], cmd.slice(1), { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+
+/**
+ * Toolchain cache dirs of the ecosystems the dep table restores (deps.ts), resolved
+ * per host — no hard-coded user paths. A tool that is not installed contributes
+ * nothing. Caches only: the flutter SDK's own bin dirs stay read-only (a worker
+ * running `flutter pub get` writes bin/cache/engine.stamp — EPERM without this,
+ * 2026-12-16 evidence worker 20261216-180548-6317). ~/.pub-cache, ~/.npm,
+ * ~/.bun and ~/.cargo are already home caches in SANDBOX_HOME_CACHES; the
+ * registry/git subdirs and the gem dir are listed for the tools that use them.
+ */
+export function toolchainCacheDirs(home: string, r: ToolchainResolver = {}): string[] {
+  const toolPath = r.toolPath ?? defaultToolPath;
+  const run = r.run ?? defaultRun;
+  const out: string[] = [];
+  const flutter = toolPath("flutter");
+  if (flutter) {
+    const sdk = dirname(dirname(flutter)); // <sdk>/bin/flutter -> <sdk>
+    out.push(join(sdk, "bin", "cache"));
+  }
+  if (toolPath("go")) {
+    try {
+      const m = run(["go", "env", "GOMODCACHE"]);
+      if (m) out.push(m);
+    } catch { /* no go env */ }
+  }
+  if (toolPath("uv")) {
+    try {
+      const c = run(["uv", "cache", "dir"]);
+      if (c) out.push(c);
+    } catch { /* no uv cache */ }
+  }
+  if (toolPath("cargo")) out.push(join(home, ".cargo", "registry"), join(home, ".cargo", "git"));
+  if (toolPath("gem") || toolPath("bundle")) out.push(join(home, ".gem"));
+  return out;
+}
 
 /** The shared git dir of a worktree (commits write objects and refs there); null outside git. */
 function gitCommonDir(cwd: string): string | null {
@@ -81,6 +136,8 @@ export interface SandboxOpts {
   tmp?: string;
   /** injected for tests */
   gitDir?: string | null;
+  /** toolchain cache resolver (toolchainCacheDirs); injected for tests */
+  toolchains?: ToolchainResolver;
 }
 
 /** Build-tool cache dirs under the REALPATH of <cwd>/node_modules (a symlinked node_modules is checked by its target); created so the sandbox has a concrete path. Never the whole node_modules. */
@@ -116,6 +173,7 @@ export function sandboxAllowWrite(o: SandboxOpts): string[] {
   const git = o.gitDir !== undefined ? o.gitDir : o.cwd ? gitCommonDir(o.cwd) : null;
   if (git) out.push(git);
   for (const c of SANDBOX_HOME_CACHES) out.push(join(home, c));
+  out.push(...toolchainCacheDirs(home, o.toolchains));
   for (const e of o.extra ?? []) out.push(e.startsWith("~/") ? join(home, e.slice(2)) : isAbsolute(e) ? e : resolve(home, e));
   return [...new Set(out)];
 }
