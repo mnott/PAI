@@ -28,7 +28,7 @@ import { beginBuildWait, endBuildWait } from "../workers/active-time.js";
 import { workersLogDir, ledgerPath } from "../workers/paths.js";
 import { readWorkersSection } from "../workers/config.js";
 import { appendLedger } from "../workers/ledger.js";
-import { loadStatus } from "../workers/status.js";
+import { isLive, loadStatus, type WorkerStatus } from "../workers/status.js";
 import { buildsDir } from "./queue.js";
 import { lowPriorityWrap, runBuild } from "./gate.js";
 
@@ -66,17 +66,22 @@ export function buildHostProfile(allowWrites: string[]): string[] {
   return lines;
 }
 
-/** The write allowlist for a host-side job: the worktree, the worker's sandbox list, /dev, tmp and the simulator data dirs. */
+/**
+ * The write allowlist for a host-side job: the worktree, the worker's sandbox list (which already
+ * carries the toolchain caches under $HOME), /dev, tmp and the two simulator data dirs. Never the
+ * blanket ~/Library/Caches — the toolchain entries sandboxAllowWrite resolves are what a build writes.
+ */
 export function hostBuildAllowWrites(cwd: string, worktreeDir: string | null | undefined, logDir: string): string[] {
   const home = homedir();
+  const blanketCaches = join(home, "Library/Caches");
   return [
     ...(worktreeDir ? [worktreeDir] : []),
-    ...sandboxAllowWrite({ cwd, logDir }),
+    // the worker sandbox's list carries the blanket ~/Library/Caches; a host-side build keeps only its toolchain entries
+    ...sandboxAllowWrite({ cwd, logDir }).filter((p) => p !== blanketCaches),
     "/dev",
     tmpdir(),
     join(home, "Library/Developer/CoreSimulator"),
     join(home, "Library/Developer/Xcode/DerivedData"),
-    join(home, "Library/Caches"),
   ];
 }
 
@@ -168,20 +173,50 @@ export async function runBuildRemote(
   });
 }
 
+/** Test seams for the daemon-side validation (production leaves them unset). */
+export interface HostSideDeps {
+  logDir?: string;
+  loadStatus?: (logDir: string, id: string) => WorkerStatus | null;
+  isLive?: (s: WorkerStatus) => boolean;
+}
+
+/**
+ * The daemon does not trust the request: the worker must exist and be live, and the
+ * cwd must be inside the worktree the daemon itself recorded for it — never a cwd
+ * the caller invented (a sandboxed process could send cwd=$HOME and buy writes on
+ * all of HOME). $HOME and / are never build directories. Throws on any refusal;
+ * returns the validated cwd and the recorded worktree the profile is built from.
+ */
+export function resolveHostBuild(req: HostBuildRequest, deps: HostSideDeps = {}): { cwd: string; worktreeDir: string } {
+  const logDir = deps.logDir ?? workersLogDir(readWorkersSection().workers);
+  const status = (deps.loadStatus ?? loadStatus)(logDir, req.worker);
+  if (!status) throw new Error(`build_run_host: unknown worker ${req.worker}`);
+  if (!(deps.isLive ?? isLive)(status)) throw new Error(`build_run_host: worker ${req.worker} is not live`);
+  const worktreeDir = status.worktreeDir ?? status.cwd ?? null;
+  const cwd = assertInWorktree(req.cwd, worktreeDir);
+  const home = homedir();
+  if (cwd === home || cwd === "/") throw new Error(`build_run_host: cwd ${cwd} is $HOME or /, never a build directory`);
+  return { cwd, worktreeDir: resolve(String(worktreeDir)) };
+}
+
 /**
  * Host side (daemon): run the request through the same queue, wrapped in
- * sandbox-exec with the generated profile. Streams frames through `emit`; when
- * `isCallerGone` flips (the caller's socket dropped) runBuild kills the job tree.
+ * sandbox-exec with the generated profile. The profile's allowlist comes from the
+ * worktree the daemon recorded for the worker, never from the request's cwd.
+ * Streams frames through `emit`; when `isCallerGone` flips (the caller's socket
+ * dropped) runBuild kills the job tree.
  */
 export async function runBuildHostSide(
   req: HostBuildRequest,
   emit: (frame: HostBuildFrame) => void,
-  isCallerGone: () => boolean
+  isCallerGone: () => boolean,
+  deps: HostSideDeps = {}
 ): Promise<number> {
-  const logDir = workersLogDir(readWorkersSection().workers);
+  const logDir = deps.logDir ?? workersLogDir(readWorkersSection().workers);
+  const { cwd, worktreeDir } = resolveHostBuild(req, { ...deps, logDir });
   const dir = mkdtempSync(join(tmpdir(), "pai-build-sb-"));
   const profileFile = join(dir, "build.sb");
-  writeFileSync(profileFile, hostBuildProfileText(req.cwd, req.cwd, logDir));
+  writeFileSync(profileFile, hostBuildProfileText(cwd, worktreeDir, logDir));
   try {
     return await runBuild({
       dir: buildsDir(),
@@ -192,7 +227,7 @@ export async function runBuildHostSide(
       key: req.key,
       slots: req.slots,
       maxWaitMs: req.maxWaitMs,
-      cwd: req.cwd,
+      cwd,
       env: req.env,
       handleSignals: false,
       callerGone: isCallerGone,

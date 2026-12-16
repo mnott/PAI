@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runBuild } from "./gate.js";
-import { assertInWorktree, buildHostProfile, hostBuildAllowWrites, hostBuildEnv, hostBuildWanted, routeHostBuild, type HostBuildRequest } from "./host-build.js";
+import { assertInWorktree, buildHostProfile, hostBuildAllowWrites, hostBuildEnv, hostBuildWanted, resolveHostBuild, routeHostBuild, type HostBuildRequest } from "./host-build.js";
 import { gateImpl } from "../cli/commands/build.js";
 import { CliError, type RunContext } from "../cli/define.js";
+import type { WorkerStatus } from "../workers/status.js";
 import { enqueue, listBuilds, patchTicket, tryStart } from "./queue.js";
 import { buildStallTick, directAlert, realReleaseDeps, stallTick, type StallDeps, type StallReleaseDeps, type StallState } from "./stall.js";
 
@@ -291,6 +292,36 @@ describe("host-side build routing (worker sandbox hands builds to the daemon)", 
     expect(hostBuildWanted({ PAI_WORKER_ID: "w", PAI_BUILD_TICKET: "b-1" })).toBe(false);
     expect(hostBuildWanted({})).toBe(false);
     expect(hostBuildEnv({ HTTP_PROXY: "x", https_proxy: "y", NO_PROXY: "z", ALL_PROXY: "a", ANTHROPIC_API_KEY: "k", KEEP: "1" })).toEqual({ KEEP: "1" });
+  });
+
+  it("the daemon validates the request: unknown or dead worker, or a cwd outside the recorded worktree, is fatal before any spawn", () => {
+    const req = (over: Partial<HostBuildRequest> = {}): HostBuildRequest => ({ worker: "w-9", cwd: worktree, command: ["true"], env: {}, slots: 1, ...over });
+    const status = { id: "w-9", state: "running", pid: process.pid, worktreeDir: worktree, cwd: worktree } as unknown as WorkerStatus;
+    const deps = { logDir: dir, loadStatus: () => status, isLive: () => true };
+    expect(resolveHostBuild(req(), deps).cwd).toBe(worktree);
+    // the request's cwd is confined to the RECORDED worktree: $HOME buys nothing
+    expect(() => resolveHostBuild(req({ cwd: process.env.HOME }), deps)).toThrow(/outside the worker's worktree/);
+    expect(() => resolveHostBuild(req({ cwd: "/" }), deps)).toThrow(/outside the worker's worktree/);
+    // unknown worker
+    expect(() => resolveHostBuild(req(), { ...deps, loadStatus: () => null })).toThrow(/unknown worker w-9/);
+    // recorded but not live
+    expect(() => resolveHostBuild(req(), { ...deps, isLive: () => false })).toThrow(/not live/);
+    // a live worker whose recorded cwd is $HOME is refused outright, even when the request agrees
+    const homeStatus = { id: "w-9", state: "running", pid: process.pid, worktreeDir: process.env.HOME, cwd: process.env.HOME } as unknown as WorkerStatus;
+    expect(() => resolveHostBuild(req({ cwd: process.env.HOME }), { ...deps, loadStatus: () => homeStatus })).toThrow(/\$HOME or \//);
+  });
+
+  it("the profile is built from the recorded worktree, not the request's cwd", () => {
+    const other = mkdtempSync(join(tmpdir(), "hostbuild-wt2-"));
+    afterEach(() => rmSync(other, { recursive: true, force: true }));
+    const status = { id: "w-9", state: "running", pid: process.pid, worktreeDir: worktree, cwd: worktree } as unknown as WorkerStatus;
+    const { cwd, worktreeDir } = resolveHostBuild({ worker: "w-9", cwd: worktree, command: ["true"], env: {}, slots: 1 }, { logDir: dir, loadStatus: () => status, isLive: () => true });
+    const lines = buildHostProfile(hostBuildAllowWrites(cwd, worktreeDir, dir));
+    const allowed = lines.filter((l) => l.startsWith("(allow file-write*"));
+    expect(allowed.some((l) => l.includes(JSON.stringify(worktree)))).toBe(true); // the recorded worktree is writable
+    expect(allowed.some((l) => l.includes(JSON.stringify(other)))).toBe(false); // a stranger's tree gets no line
+    // the blanket ~/Library/Caches is gone: only the toolchain cache entries remain
+    expect(allowed.some((l) => l.includes(JSON.stringify(join(process.env.HOME ?? "", "Library/Caches"))))).toBe(false);
   });
 
   it("routeHostBuild refuses when the daemon is unreachable — never falls back in-process", async () => {
