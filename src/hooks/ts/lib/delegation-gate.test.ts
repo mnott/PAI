@@ -2,12 +2,12 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, afterAll, describe, it, expect } from "vitest";
-import { decideDelegationGate, latestOperatorPromptFromJsonl, localOnlyRefusal, L0_ROUTE_REASON, MODEL_OVERRIDE_REASON, PANE_REASON, SEARCH_ROOT_REASON, DELEGATION_BLOCK } from "./delegation-gate.js";
+import { decideDelegationGate, latestOperatorPromptFromJsonl, latestOperatorWhereFromJsonl, localOnlyRefusal, L0_ROUTE_REASON, MODEL_OVERRIDE_REASON, PANE_REASON, SEARCH_ROOT_REASON, DELEGATION_BLOCK } from "./delegation-gate.js";
 import { setLocalOnly, clearLocalOnly, readLocalOnly, localOnlyMessage } from "../../../workers/local-only.js";
 
 const L0 = {} as NodeJS.ProcessEnv;
 const W = { PAI_WORKER: "1" } as NodeJS.ProcessEnv;
-const d = (c: string, e = L0, p?: string) => decideDelegationGate(c, e, p);
+const d = (c: string, e = L0, p?: string, w?: "cloud" | "local") => decideDelegationGate(c, e, p, w);
 
 // the provider registry the family rule reads: the gate resolves workers.yaml
 // under PAI_HOME (the test home), so a fixture is written there — the live
@@ -91,6 +91,25 @@ describe("model override rule", () => {
   it(`allows --provider glm with prompt naming a glm model ("use glm-5.3-flash")`, () => expect(d("pai worker run --class implement --provider glm -p x", L0, "use glm-5.3-flash").decision).toBe("allow"));
 });
 
+describe("placement rule (--where cloud|local)", () => {
+  // the operator's placement ask survives a later prompt that drops it: operatorWhere is
+  // scanned back through the tail, unlike the --model/--provider latest-prompt rule
+  it("allows --where cloud when the latest placement ask was cloud", () =>
+    expect(d("pai worker run --class orchestrate --where cloud -p x", L0, "implement on the cloud", "cloud").decision).toBe("allow"));
+  it("denies --where cloud when the latest placement ask was local", () =>
+    expect(d("pai worker run --class orchestrate --where cloud -p x", L0, "now run it locally", "local")).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON }));
+  it("allows --where local when the latest placement ask was local", () =>
+    expect(d("pai worker run --class orchestrate --where local -p x", L0, "now run it locally", "local").decision).toBe("allow"));
+  it("denies --where cloud with no placement ask", () =>
+    expect(d("pai worker run --class orchestrate --where cloud -p x", L0, "fix the bug", undefined)).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON }));
+  it("a --where naming a provider keeps the latest-prompt rule (denied)", () =>
+    expect(d("pai worker run --class implement --where glm -p x", L0, "on the cloud", "cloud")).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON }));
+  it("a --where naming a provider keeps the latest-prompt rule (allowed by the latest prompt)", () =>
+    expect(d("pai worker run --class implement --where glm -p x", L0, "do it on glm").decision).toBe("allow"));
+  it("--provider anthropic still follows the latest prompt, not the placement ask (denied)", () =>
+    expect(d("pai worker run --class implement --provider anthropic -p x", L0, "go on", "cloud")).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON }));
+});
+
 describe("local-only window (guard side)", () => {
   const win = join(homedir(), ".pai", "test-local-only.json");
   beforeAll(() => {
@@ -142,6 +161,29 @@ describe("transcript tail extractor", () => {
     expect(latestOperatorPromptFromJsonl(j)).toBe("real one");
   });
   it("undefined when nothing genuine", () => expect(latestOperatorPromptFromJsonl([a("x"), JSON.stringify({ type: "user", isMeta: true, message: { content: "meta" } })].join("\n"))).toBeUndefined());
+});
+
+describe("placement extractor (latestOperatorWhereFromJsonl)", () => {
+  const u = (content: unknown) => JSON.stringify({ type: "user", message: { role: "user", content } });
+  const a = (text: string) => JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+  it("scans back past a later prompt that drops the placement word", () => {
+    const j = [u("implement on the cloud"), a("ok"), u("go on")].join("\n");
+    expect(latestOperatorWhereFromJsonl(j)).toBe("cloud");
+  });
+  it("a later prompt naming the other placement wins", () => {
+    const j = [u("on the cloud"), a("ok"), u("now run it locally")].join("\n");
+    expect(latestOperatorWhereFromJsonl(j)).toBe("local");
+  });
+  it("reads 'locally' as local", () => {
+    expect(latestOperatorWhereFromJsonl(u("run it locally please"))).toBe("local");
+  });
+  it("skips tool_result and meta entries", () => {
+    const j = [u("on the cloud"), JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", content: "out" }] } }), JSON.stringify({ type: "user", isMeta: true, message: { content: "local" } })].join("\n");
+    expect(latestOperatorWhereFromJsonl(j)).toBe("cloud");
+  });
+  it("undefined when no prompt names a placement", () => {
+    expect(latestOperatorWhereFromJsonl([u("fix the bug"), a("ok"), u("go on")].join("\n"))).toBeUndefined();
+  });
 });
 
 describe("search roots", () => {
