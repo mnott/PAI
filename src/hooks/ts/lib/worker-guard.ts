@@ -43,6 +43,7 @@ import { PAUSE_DENY, preemptDeny, readPauseState, workerPaused } from "../../../
 import { readWorkersSection } from "../../../workers/config.js";
 import { workersLogDir } from "../../../workers/paths.js";
 import { currentWorkerId } from "../../../workers/worker-id.js";
+import { restoreCommandsText } from "../../../workers/deps.js";
 
 export interface WorkerGuardInput {
   tool_name?: string;
@@ -799,7 +800,10 @@ function decideSegment(seg: Segment, st: { cwd: string; raw: string; rewrite?: s
     const from = link ? dirname(link) : st.cwd;
     const target = abs(pos[0], from, ctx.home);
     if (target && !isInside(target, boundary)) {
-      return deny("ln -s to a target outside your worktree blocked: the runner provisions node_modules in your worktree");
+      const restore = restoreCommandsText(ctx.worktreeRoot ?? ctx.cwd);
+      return deny(
+        `ln -s to a target outside your worktree blocked: the runner provisions dependencies in your worktree (${restore || "node_modules, .dart_tool"}); if they are missing, run the package manager inside your worktree (${restore || "npm ci / bun install / flutter pub get"})`
+      );
     }
     return ALLOW;
   }

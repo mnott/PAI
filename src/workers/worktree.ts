@@ -17,6 +17,7 @@
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { removeScratch } from "./scratch.js";
+import { provisionDeps as provisionDepsImpl } from "./deps.js";
 import { ensureNoSpotlightIndex } from "./no-index.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, renameSync, cpSync, chmodSync, symlinkSync } from "node:fs";
@@ -480,79 +481,14 @@ export function addWorktree(logDir: string, id: string, cwd: string, baseRef?: s
 }
 
 /**
- * node_modules of the local repo a start checkout was cloned from (remote.origin.url
- * or objects/info/alternates), when that is a real directory; undefined otherwise.
- */
-function cloneSourceModules(root: string): string | undefined {
-  const cands: string[] = [];
-  try {
-    const url = git(root, ["config", "--get", "remote.origin.url"]);
-    if (url) cands.push(url.startsWith("file://") ? url.slice(7) : url);
-  } catch { /* no origin */ }
-  try {
-    const alt = join(commonDir(root) ?? join(root, ".git"), "objects", "info", "alternates");
-    for (const l of readFileSync(alt, "utf8").split("\n")) {
-      const o = l.trim();
-      if (o) cands.push(dirname(dirname(o))); // <repo>/.git/objects -> <repo>
-    }
-  } catch { /* none */ }
-  for (const c of cands) {
-    if (!c.startsWith("/")) continue;
-    const nm = join(c, "node_modules");
-    try {
-      if (realpathOr(c) !== realpathOr(root) && existsSync(nm) && !lstatSync(nm).isSymbolicLink()) return nm;
-    } catch { /* next */ }
-  }
-  return undefined;
-}
-
-/**
  * Give the worktree its own dependencies so the worker never has to improvise
  * (symlinking node_modules to the main checkout, building in a /tmp copy).
- * A real node_modules directory in the main checkout is APFS-cloned
- * (`cp -c`, copy-on-write, near instant); elsewhere the lockfile installs it.
- * Never a symlink. Time-boxed and best effort: a failure is logged, the run
- * goes on.
+ * Language-independent (deps.ts): every manifest at the root and one level
+ * down gets its dependency dirs APFS-cloned from the main checkout when that
+ * is safe, else the restore commands run inside the worktree.
  */
 export function provisionDeps(logDir: string, id: string, cwd: string, wtDir: string): void {
-  const note = (n: string) => appendLedger(ledgerPath(logDir), "WORKER-NOTE", { id, note: n });
-  try {
-    const root = git(cwd, ["rev-parse", "--show-toplevel"]);
-    const dest = join(wtDir, "node_modules");
-    if (existsSync(dest)) return;
-    const real = (d: string) => { try { return existsSync(d) && !lstatSync(d).isSymbolicLink(); } catch { return false; } };
-    let main: string | undefined = join(root, "node_modules");
-    if (!real(main)) main = cloneSourceModules(root);
-    try {
-      // an unignored node_modules would be committed by salvage; the trailing
-      // slash makes git test a directory (the path does not exist yet), so a
-      // dir-only `node_modules/` rule matches too
-      git(wtDir, ["check-ignore", "-q", "node_modules/"]);
-    } catch {
-      return;
-    }
-    const t0 = Date.now();
-    const opts = { cwd: wtDir, stdio: "ignore" as const, timeout: 180_000 };
-    if (main && platform() === "darwin") {
-      try {
-        execFileSync("cp", ["-cR", main, dest], opts);
-        note(`node_modules cloned (apfs) in ${Date.now() - t0}ms`);
-        return;
-      } catch {
-        rmSync(dest, { recursive: true, force: true }); // half-copied
-      }
-    }
-    if (existsSync(join(wtDir, "bun.lock"))) execFileSync("bun", ["install", "--frozen-lockfile"], opts);
-    else if (existsSync(join(wtDir, "package-lock.json"))) execFileSync("npm", ["ci"], opts);
-    else return;
-    note(`node_modules installed from lockfile in ${Date.now() - t0}ms`);
-  } catch (e) {
-    try {
-      note(`node_modules provisioning failed: ${(e as Error).message}`);
-    } catch {
-      /* ledger is best effort too */
-    }
-  }
+  provisionDepsImpl(logDir, id, cwd, wtDir, git);
 }
 
 /** Commits the branch collected on top of its base. */
