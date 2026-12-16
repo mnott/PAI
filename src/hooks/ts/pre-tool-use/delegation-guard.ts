@@ -13,7 +13,9 @@ async function main(): Promise<void> {
   const input = await readGateInput<{ tool_name?: string; transcript_path?: string; tool_input?: { command?: string } }>();
   const command = input?.tool_input?.command;
   if (!input || (input.tool_name && input.tool_name !== "Bash") || typeof command !== "string") return allow();
-  const d = decideDelegationGate(command, process.env, latestOperatorPrompt(input.transcript_path), latestOperatorWhere(input.transcript_path));
+  // the placement scan reads the whole transcript backwards: only pay for it when the command carries --where
+  const operatorWhere = /--where(?:=|\s)/.test(command) ? latestOperatorWhere(input.transcript_path) : undefined;
+  const d = decideDelegationGate(command, process.env, latestOperatorPrompt(input.transcript_path), operatorWhere);
   if (d.decision === "deny") return deny(d.reason!);
   return allow();
 }

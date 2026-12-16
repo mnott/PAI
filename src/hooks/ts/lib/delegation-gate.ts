@@ -198,6 +198,14 @@ function isNonOperatorText(t: string): boolean {
   return false;
 }
 
+/** The placement a parsed transcript entry names, or undefined (not a genuine operator prompt, or no placement word). */
+function whereOfEntry(e: any): "cloud" | "local" | undefined {
+  if (!e || e.type !== "user" || e.isMeta) return undefined;
+  const t = operatorTextOf(e.message?.content);
+  if (t === undefined) return undefined;
+  return placementOf(t);
+}
+
 /** Text of a genuine operator user entry's content, or undefined (tool_result, notification, empty). */
 function operatorTextOf(content: any): string | undefined {
   if (typeof content === "string") {
@@ -290,13 +298,68 @@ export function latestOperatorPrompt(transcriptPath: string | undefined): string
   return tail === undefined ? undefined : latestOperatorPromptFromJsonl(tail);
 }
 
-/** The operator's latest placement ask (cloud/local) from a hook transcript file: reads only the tail, any read error -> undefined (fail closed). */
+/**
+ * The operator's latest placement ask (cloud/local) from a hook transcript file: scans BACKWARDS
+ * through the WHOLE transcript in blocks (a placement ask can sit megabytes before the end — the
+ * 2026-12-16 SpritzPub session had one 3.95 MB up, past the old 2 MB tail window), any read
+ * error -> undefined (fail closed). Hard cap SCAN_MAX_BYTES; beyond that undefined.
+ */
 export function latestOperatorWhere(transcriptPath: string | undefined): "cloud" | "local" | undefined {
-  const tail = readTail(transcriptPath);
-  return tail === undefined ? undefined : latestOperatorWhereFromJsonl(tail);
+  if (!transcriptPath) return undefined;
+  try {
+    const size = statSync(transcriptPath).size;
+    const fd = openSync(transcriptPath, "r");
+    try {
+      const cap = Math.min(size, SCAN_MAX_BYTES);
+      let end = size;
+      let carry = "";
+      while (end > 0) {
+        const start = Math.max(0, end - SCAN_BLOCK_BYTES);
+        const buf = Buffer.alloc(end - start);
+        let got = 0;
+        while (got < buf.length) {
+          const n = readSync(fd, buf, got, buf.length - got, start + got);
+          if (n <= 0) break;
+          got += n;
+        }
+        if (got < buf.length) break;
+        let text = buf.subarray(0, got).toString("utf8");
+        if (start > 0) {
+          // The first line of a mid-file block is cut: keep it as carry and prepend the
+          // previous block's carry, so an operator prompt straddling a block boundary still parses.
+          const nl = text.indexOf("\n");
+          const head = nl < 0 ? text : text.slice(0, nl);
+          text = (nl < 0 ? "" : text.slice(nl + 1)) + carry;
+          carry = head;
+        } else {
+          text += carry;
+        }
+        const w = scanBackForWhere(text);
+        if (w !== undefined) return w;
+        end = start;
+      }
+      return undefined;
+    } finally { closeSync(fd); }
+  } catch {
+    return undefined;
+  }
+}
+
+/** Newest placement-naming operator prompt in a JSONL block scanned backwards; undefined when the block holds none. */
+function scanBackForWhere(text: string): "cloud" | "local" | undefined {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let e: any;
+    try { e = JSON.parse(lines[i]); } catch { continue; }
+    const w = whereOfEntry(e);
+    if (w !== undefined) return w;
+  }
+  return undefined;
 }
 
 const TAIL_BYTES = 2 * 1024 * 1024;
+const SCAN_BLOCK_BYTES = 2 * 1024 * 1024;
+const SCAN_MAX_BYTES = 64 * 1024 * 1024;
 
 /** Quoted text blanked to x (quotes kept), except a quoted string that is exactly $HOME or ${HOME}. */
 function blankQuotes(text: string): string {
