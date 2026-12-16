@@ -227,6 +227,38 @@ export function latestOperatorPromptFromJsonl(jsonl: string): string | undefined
   return undefined;
 }
 
+/** The placement a prompt names: "cloud" or "local" as whole words ("locally" counts as local); the later of the two wins when both appear. */
+function placementOf(text: string): "cloud" | "local" | undefined {
+  const lower = text.toLowerCase();
+  const cm = /\bcloud\b/.exec(lower);
+  const lm = /\blocal(?:ly)?\b/.exec(lower);
+  const cloudPos = cm && cm.index !== undefined ? cm.index : -1;
+  const localPos = lm && lm.index !== undefined ? lm.index : -1;
+  if (cloudPos < 0 && localPos < 0) return undefined;
+  return localPos > cloudPos ? "local" : "cloud";
+}
+
+/**
+ * The placement the operator most recently asked for in a transcript's tail JSONL: the newest
+ * genuine operator prompt that names a placement word (cloud/local), else undefined. Unlike the
+ * model/provider rule (which reads only the single latest prompt), this scans back through the
+ * tail so an explicit "on the cloud" survives a later prompt that does not repeat it — but a
+ * later prompt naming the other placement wins.
+ */
+export function latestOperatorWhereFromJsonl(jsonl: string): "cloud" | "local" | undefined {
+  const lines = jsonl.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let e: any;
+    try { e = JSON.parse(lines[i]); } catch { continue; }
+    if (!e || e.type !== "user" || e.isMeta) continue;
+    const t = operatorTextOf(e.message?.content);
+    if (t === undefined) continue;
+    const w = placementOf(t);
+    if (w !== undefined) return w;
+  }
+  return undefined;
+}
+
 /** Tail window of a transcript file, undefined on any read error. */
 function readTail(transcriptPath: string | undefined): string | undefined {
   if (!transcriptPath) return undefined;
@@ -258,6 +290,12 @@ export function latestOperatorPrompt(transcriptPath: string | undefined): string
   return tail === undefined ? undefined : latestOperatorPromptFromJsonl(tail);
 }
 
+/** The operator's latest placement ask (cloud/local) from a hook transcript file: reads only the tail, any read error -> undefined (fail closed). */
+export function latestOperatorWhere(transcriptPath: string | undefined): "cloud" | "local" | undefined {
+  const tail = readTail(transcriptPath);
+  return tail === undefined ? undefined : latestOperatorWhereFromJsonl(tail);
+}
+
 const TAIL_BYTES = 2 * 1024 * 1024;
 
 /** Quoted text blanked to x (quotes kept), except a quoted string that is exactly $HOME or ${HOME}. */
@@ -287,7 +325,7 @@ const SEARCH_RES = [
   new RegExp(`${CP}mdfind[ \\t][^;&|)]*-onlyin${RT}`, "m"),
 ];
 
-export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, operatorPrompt?: string): DelegationDecision {
+export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, operatorPrompt?: string, operatorWhere?: "cloud" | "local"): DelegationDecision {
   const sc = dropHeredocBodies(command);
   const sq = blankQuotes(sc);
   if (SEARCH_RES.some((r) => r.test(sq))) return { decision: "deny", reason: SEARCH_ROOT_REASON };
@@ -303,9 +341,18 @@ export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, op
   }
   if (workerCmd) {
     const overrides = modelOverrides(sc);
-    // --where names where to run; the delegation rule covers it like --provider
+    // --where names where to run. --model/--provider keep the latest-prompt rule; a --where
+    // cloud|local is judged against the operator's latest placement ask (operatorWhere, scanned
+    // back through the tail so an explicit "on the cloud" survives a later prompt that drops it);
+    // a --where naming a provider keeps the latest-prompt rule like --provider.
     const whereValues = [...sc.matchAll(/--where(?:=|\s+)["']?([^\s"';|&)]+)/g)].map((m) => m[1]!);
-    if (overrides.some((o) => !operatorNamesValue(operatorPrompt, o.value)) || whereValues.some((v) => !operatorNamesValue(operatorPrompt, v))) {
+    const modelBad = overrides.some((o) => !operatorNamesValue(operatorPrompt, o.value));
+    const whereBad = whereValues.some((v) => {
+      const vl = v.toLowerCase();
+      if (vl === "cloud" || vl === "local") return operatorWhere !== vl;
+      return !operatorNamesValue(operatorPrompt, v);
+    });
+    if (modelBad || whereBad) {
       return { decision: "deny", reason: MODEL_OVERRIDE_REASON };
     }
     // --cloud / --where cloud / --provider anthropic is a cloud start the window refuses;
