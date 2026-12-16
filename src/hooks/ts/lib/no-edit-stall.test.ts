@@ -864,6 +864,12 @@ describe("claimed-running: F4 misses", () => {
     expect(claimsRunning("Monitor task is running again.")).toBe(false);
     expect(claimsRunning("The fix is now running as a worker. Mailbox watch running again.")).toBe(true);
   });
+  it("(d) bare 'building' as prose is no claim, but building work is", () => {
+    expect(claimsRunning("Startup structure: at Capgemini that means building an offer of your own, such as sovereign cloud or AI operating models, with group reach behind it.")).toBe(false);
+    expect(claimsRunning("Building the app now.")).toBe(true);
+    expect(claimsRunning("The worker is building it.")).toBe(true);
+    expect(claimsRunning("I'm building the menubar app in the background.")).toBe(true);
+  });
 });
 
 describe("no-edit-stall: checkout under a scratch path, git commit", () => {
