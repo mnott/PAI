@@ -250,6 +250,47 @@ export function liveFallThrough(logDir: string, origin: string, nowMs: number = 
 }
 
 /**
+ * The atomic continuation claim (2026-12-16 incident 20261216-224542-80429: an MCP worker_reroute and the
+ * supervision escalation both passed the non-atomic check-then-write guard and started the same task twice on
+ * the cloud). The claim file `<logDir>/<origin>.continuation` is created with O_EXCL BEFORE anything is spawned:
+ * the first caller wins, every later one gets the existing claim and starts nothing. `claim` returns null when
+ * the origin is already claimed (with the existing claim's content, when readable); `release` frees the claim
+ * only when it still holds the expected content, so a failed spawn lets a later caller try again.
+ */
+export function claimContinuation(logDir: string, origin: string, content: string): boolean {
+  try {
+    closeSync(openSync(join(logDir, `${origin}.continuation`), "wx", 0o600));
+  } catch {
+    return false;
+  }
+  try {
+    writeFileSync(join(logDir, `${origin}.continuation`), content, "utf8");
+  } catch {
+    /* the claim stands: the content only names the claimer */
+  }
+  return true;
+}
+
+/** The existing claim's content (trimmed), or "" when unreadable; used to report who holds the claim. */
+export function readContinuationClaim(logDir: string, origin: string): string {
+  try {
+    return readFileSync(join(logDir, `${origin}.continuation`), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** Free the claim when it still holds `content` (a failed start must not block a later caller); a claim someone else took stays. */
+export function releaseContinuationClaim(logDir: string, origin: string, content: string): void {
+  const f = join(logDir, `${origin}.continuation`);
+  try {
+    if (readFileSync(f, "utf8").trim() === content) rmSync(f, { force: true });
+  } catch {
+    /* gone already */
+  }
+}
+
+/**
  * End a queued origin whose fall-through finished successfully (rc 0): the work is done, the origin's place in
  * line and its slot claim are moot. It leaves the provider queue (its ticket is removed; its waiting process —
  * if any still follows the restart — ends through the existing follow path), goes terminal "killed" rc 143 with
@@ -348,11 +389,17 @@ export interface RerouteResult {
   description: string;
   /** The continuation waits at the target's cap instead of running (the local provider is full): never lost, it goes when a slot frees. */
   queuedAtTarget?: { position: number; queued: number };
+  /** The origin was already continued (a concurrent caller won the claim, or its continuation exists): nothing was started; the caller reports this id instead. */
+  alreadyContinuedAs?: string;
 }
 
-/** "moved to <provider>, waiting at position N of M" — shown when the continuation queued at a full target. */
+/** "moved to <provider>, waiting at position N of M" — shown when the continuation queued at a full target; "already continued as <id>" when nothing was started. */
 export const rerouteMessage = (r: RerouteResult): string =>
-  r.queuedAtTarget ? `${r.id}: moved to ${r.provider}, waiting at position ${r.queuedAtTarget.position} of ${r.queuedAtTarget.queued}` : `${r.id}: ${r.was} -> started again on ${r.provider}${r.branch ? ` (continues branch ${r.branch})` : ""}`;
+  r.alreadyContinuedAs
+    ? `${r.id}: already continued as ${r.alreadyContinuedAs}`
+    : r.queuedAtTarget
+      ? `${r.id}: moved to ${r.provider}, waiting at position ${r.queuedAtTarget.position} of ${r.queuedAtTarget.queued}`
+      : `${r.id}: ${r.was} -> started again on ${r.provider}${r.branch ? ` (continues branch ${r.branch})` : ""}`;
 
 /** The note a continued task starts with. */
 export const continuedNote = (id: string, branch: string): string => `continued from ${id} on branch ${branch} — its commits are there, start from that branch. If the work is already done on it, change nothing and report \"nothing to do\" as a success (r=+), never a failure`;
@@ -697,6 +744,22 @@ export async function rerouteWorker(id: string, where: string, d: RerouteDeps): 
     const cont = liveFallThrough(d.logDir, id);
     if (cont) throw new Error(`reroute skipped: ${cont} already continues ${id}`);
   }
+  // the atomic claim, BEFORE anything is spawned and for EVERY caller (2026-12-16: an MCP worker_reroute and
+  // the supervision escalation both passed the old check-then-write guard and started the same task twice on
+  // the cloud). A live fall-through is the existing continuation; otherwise the O_EXCL claim file decides:
+  // the first caller wins, the second reports it and starts nothing (never a duplicate run).
+  const claim = `reroute by ${d.by ?? "reroute"}: ${d.reason ?? where}`;
+  const existing = liveFallThrough(d.logDir, id);
+  if (existing) {
+    appendLedger(ledgerPath(d.logDir), "WORKER-REROUTE-DUPLICATE", { id, by: d.by ?? "reroute", where, existing: existing });
+    return { id, provider: target.provider, was: old.state as RerouteResult["was"], specFile: join(d.logDir, `${id}.reroute.prompt`), description: target.description, alreadyContinuedAs: existing };
+  }
+  if (!claimContinuation(d.logDir, id, claim)) {
+    const holder = readContinuationClaim(d.logDir, id);
+    appendLedger(ledgerPath(d.logDir), "WORKER-REROUTE-DUPLICATE", { id, by: d.by ?? "reroute", where, existing: holder });
+    return { id, provider: target.provider, was: old.state as RerouteResult["was"], specFile: join(d.logDir, `${id}.reroute.prompt`), description: target.description, ...(holder ? { alreadyContinuedAs: holder } : {}) };
+  }
+  const releaseClaim = (): void => releaseContinuationClaim(d.logDir, id, claim);
   const by = d.by ?? "reroute";
   const reason = d.reason ?? `${by}: ${where}`;
   // the marker first: a second tick or command sees it and does not start another reroute. A queued run's own
@@ -710,6 +773,7 @@ export async function rerouteWorker(id: string, where: string, d: RerouteDeps): 
       delete st.rerouted;
       saveStatus(d.logDir, st, new Date(), true);
     }
+    releaseClaim(); // the continuation was never started: free the claim so a later caller may try again
   };
   // a killed loop-stop keeps its worktree/branch record: the continuation continues from it like a review stop
   const branch = old.state === "running" || old.state === "review" || loopStoppedRestart ? (load(id)?.branch ?? old.branch ?? undefined) : undefined;
@@ -787,7 +851,7 @@ export async function rerouteWorker(id: string, where: string, d: RerouteDeps): 
       q = await start();
     } catch (e) {
       appendLedger(ledgerPath(d.logDir), "WORKER-REROUTE-SKIPPED", { id, reason: `restart failed after the stop: ${(e as Error).message}`.slice(0, 600) });
-      // the origin is gone: its salvaged work sits on the branch and nobody continues it — the caller must report it
+      releaseClaim(); // the origin is gone: its salvaged work sits on the branch and nobody continues it — the caller must report it
       throw Object.assign(e instanceof Error ? e : new Error(String(e)), { orphaned: { branch: branch ?? null } });
     }
     // the continuation queued at a full target: it waits there (never lost); the stopped origin's work stays on its branch.
