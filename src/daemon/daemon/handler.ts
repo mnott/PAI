@@ -530,6 +530,63 @@ export async function handleRequest(
     return;
   }
 
+  // build_run_host — a worker's `pai build run|lock`: run it host-side through the
+  // same queue, write-confined by a generated sandbox-exec profile, streaming the
+  // job's output back over this socket. The socket closing (caller died) flips
+  // callerGone and runBuild kills the job tree. Not an IpcResponse stream: frames
+  // of HostBuildFrame, one JSON object per line, an `exit` frame last.
+  if (method === "build_run_host") {
+    const p = params as {
+      worker?: string;
+      cwd?: string;
+      command?: string[];
+      env?: NodeJS.ProcessEnv;
+      kind?: "build" | "test";
+      full?: boolean;
+      label?: string;
+      key?: string;
+      slots?: number;
+      maxWaitMs?: number;
+    };
+    const frame = (f: import("../../builds/host-build.js").HostBuildFrame): void => {
+      try {
+        socket.write(JSON.stringify(f) + "\n");
+      } catch {
+        /* caller gone */
+      }
+    };
+    if (!p.worker || !p.cwd || !p.command?.length || !p.env || typeof p.slots !== "number") {
+      frame({ type: "fatal", error: "build_run_host: worker, cwd, command, env and slots are required" });
+      socket.end();
+      return;
+    }
+    let callerGone = false;
+    socket.on("close", () => {
+      callerGone = true;
+    });
+    try {
+      const { runBuildHostSide } = await import("../../builds/host-build.js");
+      const req: import("../../builds/host-build.js").HostBuildRequest = {
+        worker: p.worker,
+        cwd: p.cwd,
+        command: p.command,
+        env: p.env,
+        kind: p.kind,
+        full: p.full,
+        label: p.label,
+        key: p.key,
+        slots: p.slots,
+        maxWaitMs: p.maxWaitMs,
+      };
+      const code = await runBuildHostSide(req, frame, () => callerGone);
+      frame({ type: "exit", code });
+    } catch (e) {
+      frame({ type: "fatal", error: e instanceof Error ? e.message : String(e) });
+    }
+    socket.end();
+    return;
+  }
+
   // All other methods: PAI tool dispatch
   try {
     const result = await dispatchTool(method, params);
