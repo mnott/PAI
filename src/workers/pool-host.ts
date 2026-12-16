@@ -34,7 +34,7 @@ import { appendSystemPromptArgs } from "./args.js";
 import { repairAndValidateAg2, validateAg2 } from "./agentish.js";
 import { stripContextSuffix } from "../router/router.js";
 import { getProviderOrNative, readWorkersSection, workersConfigStamp, type WorkerProvider, type WorkersConfig } from "./config.js";
-import { buildRunEnv, claudeCommand, claudeSettingsExtra, isLoopbackProvider, loopbackRouterChoice, pinnedSettings } from "./run-env.js";
+import { addSchedulingHeaders, buildRunEnv, claudeCommand, claudeSettingsExtra, isLoopbackProvider, loopbackRouterChoice, pinnedSettings } from "./run-env.js";
 import { probeRouter } from "../router/supervisor.js";
 import { appendLedger } from "./ledger.js";
 import { NOTE_TOKEN_ENV, newNoteToken } from "./note-delivery.js";
@@ -578,6 +578,9 @@ export function createPoolHost(opts: PoolHostOptions = {}): PoolHost {
     // ...but it does have a stable name; the job it serves is in slots/<name>.current (worker-id.ts)
     const slotName = slotNameFor(cwd);
     env[POOL_SLOT_ENV] = slotName;
+    // a slot is its own scheduling tenant at the router: without these headers all pooled traffic
+    // is booked as session "anon" (no per-session fairness, no worker in `pai worker ps`)
+    addSchedulingHeaders(env, { session: slotName, worker: slotName });
     // the sandbox roots $TMPDIR at <CLAUDE_CODE_TMPDIR>/claude-<uid>: fixed at spawn, so per slot (one task at a time keeps concurrent workers apart)
     const slotTmp = applySlotTmpEnv(env, slotName);
     // the note hook delivers only with a token; the slot lives across tasks, so one token per slot process
