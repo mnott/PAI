@@ -568,3 +568,54 @@ describe("the pane audit never stops a run", () => {
     }
   });
 });
+
+describe("auditLaunches: a ps that cannot answer is never a death", () => {
+  const id = "20261216-222805-55701";
+  const rec = { id, kind: "worker", caller: 1, wrapper: 56584, child: 56600, openedMs: T0 - 600_000, startedMs: T0 - 600_000 };
+  const run = async (owns: LaunchAuditDeps["owns"]) => {
+    const logDir = makeLogDir();
+    const kills: Array<[number, string]> = [];
+    const closed: string[] = [];
+    try {
+      const out = await auditWith(logDir, {
+        records: () => [rec],
+        exit: () => null,
+        alive: (pid) => pid === 56584 || pid === 56600,
+        owns,
+        kill: (pid, sig) => void kills.push([pid, sig]),
+        closePane: async (wid) => void closed.push(wid),
+        sessionHeld: () => false,
+      });
+      const ledger = (() => { try { return readFileSync(join(logDir, "ledger.log"), "utf8"); } catch { return ""; } })();
+      return { out, kills, closed, ledger };
+    } finally {
+      rmSync(logDir, { recursive: true, force: true });
+    }
+  };
+
+  it("ps times out for the live wrapper: the child survives, no kill, one PANE-AUDIT-UNKNOWN", async () => {
+    const r = await run((pid) => (pid === 56584 ? "unknown" : "owned"));
+    expect(r.kills).toEqual([]);
+    expect(r.out).toEqual([]);
+    expect(r.ledger).toContain("PANE-AUDIT-UNKNOWN");
+    expect(r.ledger).not.toContain("PANE-ORPHAN");
+  });
+
+  it("ps fails for the live child: the wrapper survives, no kill", async () => {
+    const r = await run((pid) => (pid === 56600 ? "unknown" : "owned"));
+    expect(r.kills).toEqual([]);
+    expect(r.closed).toEqual([]);
+  });
+
+  it("ps answers 'different command' for the wrapper: the orphan-child path still kills the child", async () => {
+    const r = await run((pid) => (pid === 56584 ? "not-owned" : "owned"));
+    expect(r.kills).toEqual([[56600, "SIGKILL"]]);
+    expect(r.out.map((f) => f.kind)).toEqual(["orphan-child"]);
+  });
+
+  it("a wrapper that answers on the re-probe is spared", async () => {
+    let n = 0;
+    const r = await run((pid) => (pid === 56584 ? (n++ === 0 ? "not-owned" : "owned") : "owned"));
+    expect(r.kills).toEqual([]);
+  });
+});

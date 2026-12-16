@@ -556,7 +556,9 @@ export interface LaunchAuditDeps {
   /** Stops an unlaunched worker (default: kill-tree). */
   follow?: (wid: string, why: string) => Promise<unknown>;
   /** Whether the live process `pid` is still the one this launch started (start time and, for the wrapper, its command). */
-  owns?: (pid: number, r: LaunchRecord, side: "wrapper" | "child") => boolean | Promise<boolean>;
+  owns?: (pid: number, r: LaunchRecord, side: "wrapper" | "child") => boolean | OwnVerdict | Promise<boolean | OwnVerdict>;
+  /** Wait before the re-probe of a "gone" side ahead of a kill (default 1000 ms; 0 under an injected liveness). */
+  recheckMs?: number;
   /** Whether the record's iTerm session now belongs to another launch or registered worker. */
   sessionHeld?: (r: LaunchRecord, all: LaunchRecord[]) => boolean;
   /** Liveness of the pane launcher's processes (its wrapper and caller): a live one means its pane is still being opened. Default: process.kill(pid, 0). */
@@ -564,6 +566,9 @@ export interface LaunchAuditDeps {
 }
 
 export const LAUNCH_PID_SLACK_MS = 120_000;
+
+/** Whether a live pid is the launch's own: "unknown" when `ps` itself failed (timeout, error, empty answer) — never a ground for a kill. */
+export type OwnVerdict = "owned" | "not-owned" | "unknown";
 
 /**
  * Whether a process started at `startMs` fits the launch. The wrapper starts when the pane opens (`openedMs`), the child when
@@ -576,14 +581,21 @@ export function launchPidFresh(startMs: number, r: Pick<LaunchRecord, "openedMs"
 }
 
 /** A pid is the launch's own only when it started within two minutes of its side's launch and, for the wrapper, runs `pane exec <id>`. */
-async function ownsLaunchPid(pid: number, r: LaunchRecord, side: "wrapper" | "child"): Promise<boolean> {
+async function ownsLaunchPid(pid: number, r: LaunchRecord, side: "wrapper" | "child"): Promise<OwnVerdict> {
   try {
-    const start = Date.parse((await psField("lstart=", pid)).trim());
-    if (Number.isNaN(start) || !launchPidFresh(start, r, side)) return false;
-    if (side === "wrapper") return (await psField("command=", pid)).includes(r.id);
-    return true;
+    const lstart = (await psField("lstart=", pid)).trim();
+    if (!lstart) return "unknown";
+    const start = Date.parse(lstart);
+    if (Number.isNaN(start)) return "unknown";
+    if (!launchPidFresh(start, r, side)) return "not-owned";
+    if (side === "wrapper") {
+      const cmd = (await psField("command=", pid)).trim();
+      if (!cmd) return "unknown";
+      return cmd.includes(r.id) ? "owned" : "not-owned";
+    }
+    return "owned";
   } catch {
-    return false;
+    return "unknown";
   }
 }
 
@@ -648,8 +660,25 @@ export async function auditLaunches(logDir: string, d: LaunchAuditDeps = {}, now
     const at = injectedClock ? nowMs : freshNowMs(nowMs);
     const ex = exitOf(r.id);
     // a pid is acted on only while it is verifiably this launch's process: a reused pid is someone else's
-    const wrapperUp = alive(r.wrapper) && (await owns(r.wrapper!, r, "wrapper"));
-    const childUp = alive(r.child) && (await owns(r.child!, r, "child"));
+    const probe = async (side: "wrapper" | "child"): Promise<{ up: boolean; unknown: boolean }> => {
+      const pid = side === "wrapper" ? r.wrapper : r.child;
+      if (!alive(pid)) return { up: false, unknown: false };
+      const v = await owns(pid!, r, side);
+      const verdict: OwnVerdict = v === true ? "owned" : v === false ? "not-owned" : v;
+      // ps could not answer: the side counts as up for every decision, and nothing is killed or closed on it
+      if (verdict === "unknown") appendLedger(ledger, "PANE-AUDIT-UNKNOWN", { id: r.id, side }, clock());
+      return { up: verdict !== "not-owned", unknown: verdict === "unknown" };
+    };
+    const w0 = await probe("wrapper");
+    const c0 = await probe("child");
+    const wrapperUp = w0.up;
+    const childUp = c0.up;
+    // before a kill on a side judged gone: look once more after a second; a load spike must not read as death
+    const recheckMs = d.recheckMs ?? (d.alive || d.owns ? 0 : 1000);
+    const stillGone = async (side: "wrapper" | "child"): Promise<boolean> => {
+      if (recheckMs > 0) await new Promise<void>((res) => setTimeout(res, recheckMs));
+      return !(await probe(side)).up;
+    };
     // the pane's session now carries another worker: the old record is dropped, nothing is signalled or closed
     if ((wrapperUp || childUp) && held(r, all)) continue;
     if (ex && !wrapperUp && !childUp) continue;
@@ -657,17 +686,17 @@ export async function auditLaunches(logDir: string, d: LaunchAuditDeps = {}, now
     if (!ex && !wrapperUp && !childUp && r.caller && alive(r.caller) && at - Math.max(r.openedMs ?? 0, r.startedMs) < graceMs) continue;
     // the wrapper writes its exit file the moment the child ends; a grace covers the closing itself
     // the wrapper lingers on its own before it closes the pane: only one past that is an orphan
-    if (ex && wrapperUp && at - ex.endedMs > panePolicy().launchGraceMs + panePolicy().exitLingerSecs * 1000) {
+    if (ex && wrapperUp && !w0.unknown && at - ex.endedMs > panePolicy().launchGraceMs + panePolicy().exitLingerSecs * 1000) {
       kill(r.wrapper!, "SIGKILL", false);
       await (d.closePane ?? defaultClose(logDir))(r.id).catch(() => undefined);
       appendLedger(ledger, "PANE-ORPHAN", { id: r.id, side: "wrapper", why: "child ended, pane still open" }, clock());
       out.push({ id: r.id, kind: "orphan-wrapper", action: "wrapper killed, pane closed" });
-    } else if (!ex && r.child && !childUp && wrapperUp && !(r.hold && alive(r.caller)) && at - r.startedMs > panePolicy().launchGraceMs) {
+    } else if (!ex && r.child && !childUp && wrapperUp && !w0.unknown && !(r.hold && alive(r.caller)) && at - r.startedMs > panePolicy().launchGraceMs && (await stillGone("child"))) {
       kill(r.wrapper!, "SIGKILL", false);
       await (d.closePane ?? defaultClose(logDir))(r.id).catch(() => undefined);
       appendLedger(ledger, "PANE-ORPHAN", { id: r.id, side: "wrapper", why: "child gone without an exit file" }, clock());
       out.push({ id: r.id, kind: "orphan-wrapper", action: "wrapper killed, pane closed" });
-    } else if (!ex && r.wrapper && !wrapperUp && childUp) {
+    } else if (!ex && r.wrapper && !wrapperUp && childUp && !c0.unknown && (await stillGone("wrapper"))) {
       // the runner reads this marker at the end: its report names the pane audit, not a bare rc 137
       const why = "pane audit: wrapper (the pane) is gone, child killed";
       requestKill(logDir, ledger, r.id, "pane audit", true, why);
