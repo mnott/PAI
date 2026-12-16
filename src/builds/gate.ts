@@ -64,6 +64,11 @@ export interface RunBuildOptions {
   /** Heartbeat line interval while waiting. */
   heartbeatMs?: number;
   out?: (line: string) => void;
+  /** Echo the child's raw stdout/stderr chunks (default: this process's stdout/stderr); the daemon's host-side runs relay them to the caller's socket. */
+  echoStdout?: (b: Buffer) => void;
+  echoStderr?: (b: Buffer) => void;
+  /** Called once the ticket exists, before the wait (the daemon ledger-lines host-side runs). */
+  onTicket?: (id: string) => void;
   /** Start the detached watcher for a SIGKILLed gate (the CLI passes one; tests may leave it out). */
   spawnWatcher?: (dir: string, id: string) => void;
   /** Install signal handlers (CLI yes; tests drive abort themselves). */
@@ -202,6 +207,7 @@ export async function runBuild(o: RunBuildOptions): Promise<number> {
     { pid: process.pid, label, session: sessionName(env, cwd), worker: env.PAI_WORKER_ID, key, cmd: o.command.join(" "), mode, kind },
     o.deps
   );
+  o.onTicket?.(ticket.id);
   o.spawnWatcher?.(o.dir, ticket.id);
 
   const paths = jobPaths(o.command, cwd, env);
@@ -367,12 +373,14 @@ function exec(
       log?.write(b);
       for (const p of declaredLogs(b.toString("utf8"))) declare(p);
     };
+    const echoOut = o.echoStdout ?? ((b: Buffer) => process.stdout.write(b));
+    const echoErr = o.echoStderr ?? ((b: Buffer) => process.stderr.write(b));
     child.stdout?.on("data", (b: Buffer) => {
-      process.stdout.write(b);
+      echoOut(b);
       onData(b);
     });
     child.stderr?.on("data", (b: Buffer) => {
-      process.stderr.write(b);
+      echoErr(b);
       onData(b);
     });
     child.on("error", (e) => {

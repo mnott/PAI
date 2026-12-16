@@ -1,0 +1,266 @@
+/**
+ * host-build.ts — run build jobs host-side when the caller is inside a worker sandbox.
+ *
+ * A worker's Bash runs under Claude Code's Seatbelt sandbox: no mDNSResponder
+ * lookup, no raw outbound TCP (only the filtering proxy, which Dart's HttpClient
+ * ignores) and simulator mach services blocked — `pai build run` spawned in-process
+ * inside a worker died "Failed host lookup" on native-asset downloads and
+ * "Destinations incompatible" from xcodebuild (2026-12-16, workers
+ * 20261216-215351-5881 / 20261216-214538-4209). So `pai build run|lock` inside a
+ * worker (PAI_WORKER_ID set, not already inside a build ticket) hands the job to
+ * the PAI daemon over its unix socket; the daemon runs it host-side through the
+ * same queue (runBuild), wrapped in `/usr/bin/sandbox-exec` with a generated
+ * profile that denies every write outside the worker's sandbox write list.
+ * Output streams back over the socket; the caller exits with the job's code; the
+ * host-side tree dies when the caller's connection drops (runBuild's callerGone
+ * poll). Daemon unreachable: a clear error and a non-zero exit — never a silent
+ * in-process run.
+ */
+
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { connect, type Socket } from "node:net";
+
+import { paiSocketPath } from "../runtime-paths.js";
+import { sandboxAllowWrite } from "../workers/sandbox.js";
+import { beginBuildWait, endBuildWait } from "../workers/active-time.js";
+import { workersLogDir, ledgerPath } from "../workers/paths.js";
+import { readWorkersSection } from "../workers/config.js";
+import { appendLedger } from "../workers/ledger.js";
+import { loadStatus } from "../workers/status.js";
+import { buildsDir } from "./queue.js";
+import { lowPriorityWrap, runBuild } from "./gate.js";
+
+/** Env the worker sandbox sets for its filtering proxy, plus the key a host-side job must never see. */
+const SCRUBBED_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "ANTHROPIC_API_KEY"];
+
+/** The caller's env minus the sandbox-proxy vars and ANTHROPIC_API_KEY. */
+export function hostBuildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env };
+  for (const k of SCRUBBED_ENV) delete out[k];
+  return out;
+}
+
+/** True when this `pai build run|lock` must be handed to the daemon: inside a worker, not already inside a build ticket. */
+export function hostBuildWanted(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(env.PAI_WORKER_ID) && !env.PAI_BUILD_TICKET;
+}
+
+/**
+ * The cwd the host-side job runs in: the caller's, which must be inside the worker's
+ * worktree. Throws when it is not (or the worker has no worktree recorded).
+ */
+export function assertInWorktree(cwd: string, worktreeDir: string | null | undefined): string {
+  if (!worktreeDir) throw new Error("the worker has no worktree recorded; a host-side build must run inside it");
+  const abs = resolve(cwd);
+  const rel = relative(resolve(worktreeDir), abs);
+  if (!rel || (!rel.startsWith("..") && !isAbsolute(rel))) return abs;
+  throw new Error(`cwd ${abs} is outside the worker's worktree ${resolve(worktreeDir)}`);
+}
+
+/** The SBPL profile lines: default allow (network, mach-lookup, exec), every write denied except the listed paths. */
+export function buildHostProfile(allowWrites: string[]): string[] {
+  const lines = ['(version 1)', "(allow default)", "(deny file-write*)"];
+  for (const p of [...new Set(allowWrites)]) lines.push(`(allow file-write* (subpath ${JSON.stringify(p)}))`);
+  return lines;
+}
+
+/** The write allowlist for a host-side job: the worktree, the worker's sandbox list, /dev, tmp and the simulator data dirs. */
+export function hostBuildAllowWrites(cwd: string, worktreeDir: string | null | undefined, logDir: string): string[] {
+  const home = homedir();
+  return [
+    ...(worktreeDir ? [worktreeDir] : []),
+    ...sandboxAllowWrite({ cwd, logDir }),
+    "/dev",
+    tmpdir(),
+    join(home, "Library/Developer/CoreSimulator"),
+    join(home, "Library/Developer/Xcode/DerivedData"),
+    join(home, "Library/Caches"),
+  ];
+}
+
+/** The generated SBPL profile text for a job. */
+export function hostBuildProfileText(cwd: string, worktreeDir: string | null | undefined, logDir: string): string {
+  return buildHostProfile(hostBuildAllowWrites(cwd, worktreeDir, logDir)).join("\n") + "\n";
+}
+
+/** One host-side build request, as sent over the daemon socket. */
+export interface HostBuildRequest {
+  worker: string;
+  cwd: string;
+  command: string[];
+  env: NodeJS.ProcessEnv;
+  kind?: "build" | "test";
+  full?: boolean;
+  label?: string;
+  key?: string;
+  slots: number;
+  maxWaitMs?: number;
+}
+
+/** One frame the daemon streams back: output, the exit code, or a fatal refusal. */
+export interface HostBuildFrame {
+  type: "out" | "err" | "exit" | "fatal";
+  data?: string;
+  code?: number;
+  error?: string;
+}
+
+/**
+ * Client side: hand the job to the daemon, relay its output live, resolve with the job's
+ * exit code. Caller death (SIGTERM/SIGINT/SIGHUP) drops the socket — the daemon's
+ * callerGone poll then kills the host-side tree. Rejects when the daemon is
+ * unreachable or refuses; never falls back to running in-process.
+ */
+export async function runBuildRemote(
+  req: HostBuildRequest,
+  socketPath: string = paiSocketPath(),
+  sinks: { out?: (s: string) => void; err?: (s: string) => void } = {}
+): Promise<number> {
+  const emitOut = sinks.out ?? ((s: string) => process.stdout.write(s));
+  const emitErr = sinks.err ?? ((s: string) => process.stderr.write(s));
+  return new Promise((resolveP, rejectP) => {
+    const sock: Socket = connect(socketPath);
+    let settled = false;
+    const sigs: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
+    const onSig = (sig: NodeJS.Signals): void => {
+      sock.destroy();
+      process.exit(128 + (sig === "SIGINT" ? 2 : sig === "SIGHUP" ? 1 : 15));
+    };
+    const done = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      for (const s of sigs) process.off(s, onSig);
+      fn();
+    };
+    const fail = (msg: string): void =>
+      done(() => {
+        sock.destroy();
+        rejectP(new Error(msg));
+      });
+    let buf = "";
+    sock.on("connect", () => {
+      sock.write(JSON.stringify({ id: `bh-${process.pid}-${Date.now()}`, method: "build_run_host", params: req }) + "\n");
+    });
+    sock.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        let frame: HostBuildFrame;
+        try {
+          frame = JSON.parse(line) as HostBuildFrame;
+        } catch {
+          continue;
+        }
+        if (frame.type === "out") emitOut(frame.data ?? "");
+        else if (frame.type === "err") emitErr(frame.data ?? "");
+        else if (frame.type === "exit") done(() => { sock.end(); resolveP(frame.code ?? 1); });
+        else if (frame.type === "fatal") fail(frame.error ?? "the daemon refused the build");
+      }
+    });
+    sock.on("error", (e) => fail(`daemon unreachable at ${socketPath}: ${e.message}`));
+    sock.on("close", () => fail("the daemon closed the connection before the job ended"));
+    for (const s of sigs) process.on(s, onSig);
+  });
+}
+
+/**
+ * Host side (daemon): run the request through the same queue, wrapped in
+ * sandbox-exec with the generated profile. Streams frames through `emit`; when
+ * `isCallerGone` flips (the caller's socket dropped) runBuild kills the job tree.
+ */
+export async function runBuildHostSide(
+  req: HostBuildRequest,
+  emit: (frame: HostBuildFrame) => void,
+  isCallerGone: () => boolean
+): Promise<number> {
+  const logDir = workersLogDir(readWorkersSection().workers);
+  const dir = mkdtempSync(join(tmpdir(), "pai-build-sb-"));
+  const profileFile = join(dir, "build.sb");
+  writeFileSync(profileFile, hostBuildProfileText(req.cwd, req.cwd, logDir));
+  try {
+    return await runBuild({
+      dir: buildsDir(),
+      command: req.command,
+      kind: req.kind,
+      full: req.full,
+      label: req.label,
+      key: req.key,
+      slots: req.slots,
+      maxWaitMs: req.maxWaitMs,
+      cwd: req.cwd,
+      env: req.env,
+      handleSignals: false,
+      callerGone: isCallerGone,
+      out: (l) => emit({ type: "out", data: l + "\n" }),
+      echoStdout: (b) => emit({ type: "out", data: b.toString("utf8") }),
+      echoStderr: (b) => emit({ type: "err", data: b.toString("utf8") }),
+      onTicket: (id) => {
+        try {
+          appendLedger(ledgerPath(logDir), "BUILD-HOST-SIDE", { worker: req.worker, id, cwd: req.cwd });
+        } catch {
+          /* the ledger never stops a build */
+        }
+      },
+      onWait: (waiting) => {
+        try {
+          if (waiting) beginBuildWait(logDir, req.worker);
+          else endBuildWait(logDir, req.worker);
+        } catch {
+          /* best effort */
+        }
+      },
+      lowPriority: (cmd) => ["/usr/bin/sandbox-exec", "-f", profileFile, ...lowPriorityWrap(cmd)],
+    });
+  } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+  }
+}
+
+/** Test seams for the gate's host-routing decision (production leaves them unset). */
+export interface HostRouteDeps {
+  env?: NodeJS.ProcessEnv;
+  logDir?: string;
+  loadStatus?: (logDir: string, id: string) => { cwd?: string; worktreeDir?: string | null } | null;
+  remote?: (req: HostBuildRequest, socketPath: string) => Promise<number>;
+  socketPath?: string;
+}
+
+/**
+ * The gate's host-side routing: resolve the worker's worktree, confine the caller's
+ * cwd to it, scrub the env and hand the job to the daemon client. Throws on a cwd
+ * outside the worktree; rejects when the daemon is unreachable — the caller turns
+ * both into a non-zero exit, never an in-process run.
+ */
+export async function routeHostBuild(
+  o: { cwd: string; command: string[]; kind: "build" | "test"; full?: boolean; label?: string; key?: string; slots: number; maxWaitMs?: number },
+  deps: HostRouteDeps = {}
+): Promise<number> {
+  const env = deps.env ?? process.env;
+  const worker = env.PAI_WORKER_ID;
+  if (!worker) throw new Error("not inside a worker (PAI_WORKER_ID unset)");
+  const logDir = deps.logDir ?? workersLogDir(readWorkersSection().workers);
+  const status = (deps.loadStatus ?? loadStatus)(logDir, worker);
+  const cwd = assertInWorktree(o.cwd, status?.worktreeDir ?? status?.cwd ?? null);
+  const req: HostBuildRequest = {
+    worker,
+    cwd,
+    command: o.command,
+    env: hostBuildEnv(env),
+    kind: o.kind,
+    full: o.full,
+    label: o.label,
+    key: o.key,
+    slots: o.slots,
+    maxWaitMs: o.maxWaitMs,
+  };
+  return (deps.remote ?? runBuildRemote)(req, deps.socketPath ?? paiSocketPath());
+}

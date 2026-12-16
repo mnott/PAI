@@ -13,6 +13,7 @@ import { loadStatus } from "../../workers/status.js";
 import { sessionGroup } from "../../workers/scope.js";
 import { appendLedger } from "../../workers/ledger.js";
 import { runBuild, watchTicket } from "../../builds/gate.js";
+import { hostBuildWanted, routeHostBuild, type HostRouteDeps } from "../../builds/host-build.js";
 import { doctor, hookEventFindings } from "../../builds/doctor.js";
 import { isCi } from "../../utils/ci.js";
 import { checkNpmAuth, publishablePackage } from "../../builds/npm-auth.js";
@@ -53,9 +54,11 @@ export interface BuildGateDeps {
   env?: NodeJS.ProcessEnv;
   /** Opens the pane and runs the build in it (default: runCommandInPane); a test records the call instead. */
   openPane?: (command: string[], label: string) => Promise<number>;
+  /** Host-side routing seams (a worker's `build run|lock` hands the job to the daemon); production leaves them unset. */
+  host?: HostRouteDeps;
 }
 
-async function gateImpl(ctx: RunContext, deps: BuildGateDeps = {}): Promise<number> {
+export async function gateImpl(ctx: RunContext, deps: BuildGateDeps = {}): Promise<number> {
   if (!ctx.rest.length) throw new CliError("no command given", "pai build run -- <command...>");
   const env = deps.env ?? process.env;
   // A pane is opt-in (--pane): the operator reads builds in the build log and their own output, not in a
@@ -79,6 +82,27 @@ async function gateImpl(ctx: RunContext, deps: BuildGateDeps = {}): Promise<numb
   }
   const kind = ctx.opts.kind === undefined ? "build" : ctx.opts.kind;
   if (kind !== "build" && kind !== "test") throw new CliError(`unknown kind "${String(kind)}"`, "pai build run --kind build|test -- <command...>");
+  // Inside a worker the sandbox kills the build (no DNS, no simulators): hand the job
+  // to the daemon, which runs it host-side write-confined. Never an in-process fallback.
+  if (hostBuildWanted(env)) {
+    try {
+      return await routeHostBuild(
+        {
+          cwd: process.cwd(),
+          command: ctx.rest,
+          kind,
+          full: ctx.opts.full === true,
+          label: typeof ctx.opts.label === "string" ? ctx.opts.label : undefined,
+          key: typeof ctx.opts.key === "string" ? ctx.opts.key : undefined,
+          slots: slotsFor(kind),
+          maxWaitMs: maxWaitMinutes() * 60_000,
+        },
+        deps.host ?? {}
+      );
+    } catch (e) {
+      throw new CliError((e as Error).message, "the build must run host-side via the daemon; it never runs inside the worker sandbox");
+    }
+  }
   return runBuild({
     dir: buildsDir(),
     kind,

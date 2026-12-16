@@ -3,6 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runBuild } from "./gate.js";
+import { assertInWorktree, buildHostProfile, hostBuildAllowWrites, hostBuildEnv, hostBuildWanted, routeHostBuild, type HostBuildRequest } from "./host-build.js";
+import { gateImpl } from "../cli/commands/build.js";
+import { CliError, type RunContext } from "../cli/define.js";
 import { enqueue, listBuilds, patchTicket, tryStart } from "./queue.js";
 import { buildStallTick, directAlert, realReleaseDeps, stallTick, type StallDeps, type StallReleaseDeps, type StallState } from "./stall.js";
 
@@ -199,6 +202,109 @@ describe("waiter timeout", () => {
     expect(line).toContain(hold);
     expect(line).toMatch(/for \d+m/);
     expect(line).toMatch(/last output never/);
+  });
+});
+
+describe("host-side build routing (worker sandbox hands builds to the daemon)", () => {
+  // 2026-12-16: `pai build run` inside a worker spawned under Claude Code's Seatbelt sandbox —
+  // no DNS (flutter native-asset download failed), no simulators (xcodebuild "Destinations
+  // incompatible"). Builds inside a worker now go to the daemon, which runs them host-side
+  // write-confined; a cwd outside the worker's worktree is refused.
+
+  const worktree = mkdtempSync(join(tmpdir(), "hostbuild-wt-"));
+  afterEach(() => rmSync(worktree, { recursive: true, force: true }));
+  const ctx = (over: Partial<RunContext> = {}): RunContext => ({ args: {}, opts: {}, dryRun: false, rest: ["sh", "-c", "true"], ...over });
+
+  it("a build run inside a worker is routed to the daemon client, never spawned in-process", async () => {
+    const calls: HostBuildRequest[] = [];
+    const code = await gateImpl(
+      ctx(),
+      {
+        env: { PAI_WORKER_ID: "w-1" },
+        host: {
+          env: { PAI_WORKER_ID: "w-1", HTTPS_PROXY: "http://p:9", ANTHROPIC_API_KEY: "secret" },
+          logDir: dir,
+          loadStatus: () => ({ worktreeDir: process.cwd(), cwd: process.cwd() }), // the caller's cwd is the test process's own
+          socketPath: "/tmp/never-connected.sock",
+          remote: async (req: HostBuildRequest) => {
+            calls.push(req);
+            return 0;
+          },
+        },
+      }
+    );
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].worker).toBe("w-1");
+    expect(calls[0].cwd).toBe(process.cwd());
+    expect(calls[0].command).toEqual(["sh", "-c", "true"]);
+    // the forwarded env carries neither the sandbox proxy vars nor the API key
+    expect(calls[0].env.HTTPS_PROXY).toBeUndefined();
+    expect(calls[0].env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(calls[0].env.PAI_WORKER_ID).toBe("w-1");
+  });
+
+  it("a cwd outside the worker's worktree is refused (CliError, no daemon call)", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "hostbuild-out-"));
+    afterEach(() => rmSync(outside, { recursive: true, force: true }));
+    let remoteCalled = false;
+    await expect(
+      gateImpl(
+        ctx({ rest: ["sh", "-c", "true"] }),
+        {
+          env: { PAI_WORKER_ID: "w-2" },
+          host: {
+            env: { PAI_WORKER_ID: "w-2" },
+            logDir: dir,
+            loadStatus: () => ({ worktreeDir: worktree, cwd: worktree }),
+            remote: async () => {
+              remoteCalled = true;
+              return 0;
+            },
+          },
+        }
+      )
+    ).rejects.toThrow(CliError);
+    expect(remoteCalled).toBe(false);
+    expect(() => assertInWorktree(outside, worktree)).toThrow(/outside the worker's worktree/);
+    expect(() => assertInWorktree(join(worktree, "sub"), worktree)).not.toThrow();
+  });
+
+  it("the generated profile denies writes outside the allowlist and allows the worktree", () => {
+    const lines = buildHostProfile(hostBuildAllowWrites(process.cwd(), worktree, dir));
+    expect(lines).toContain("(version 1)");
+    expect(lines).toContain("(allow default)"); // network + mach-lookup stay open
+    expect(lines).toContain("(deny file-write*)");
+    const allowed = lines.filter((l) => l.startsWith("(allow file-write*"));
+    const has = (p: string) => allowed.includes(`(allow file-write* (subpath ${JSON.stringify(p)}))`);
+    expect(has(worktree)).toBe(true); // the worktree is writable
+    expect(has(dir)).toBe(true); // the build log dir is writable
+    expect(has("/dev")).toBe(true);
+    expect(has(join(process.env.HOME ?? "", "Library/Developer/CoreSimulator"))).toBe(true);
+    // a path outside the list gets no allow line: the deny above covers it
+    const stray = join(worktree, "..", "definitely-not-on-the-list");
+    expect(allowed.some((l) => l.includes(stray))).toBe(false);
+  });
+
+  it("hostBuildWanted: only inside a worker and not already inside a build ticket", () => {
+    expect(hostBuildWanted({ PAI_WORKER_ID: "w" })).toBe(true);
+    expect(hostBuildWanted({ PAI_WORKER_ID: "w", PAI_BUILD_TICKET: "b-1" })).toBe(false);
+    expect(hostBuildWanted({})).toBe(false);
+    expect(hostBuildEnv({ HTTP_PROXY: "x", https_proxy: "y", NO_PROXY: "z", ALL_PROXY: "a", ANTHROPIC_API_KEY: "k", KEEP: "1" })).toEqual({ KEEP: "1" });
+  });
+
+  it("routeHostBuild refuses when the daemon is unreachable — never falls back in-process", async () => {
+    await expect(
+      routeHostBuild(
+        { cwd: worktree, command: ["true"], kind: "build", slots: 1 },
+        {
+          env: { PAI_WORKER_ID: "w-3" },
+          logDir: dir,
+          loadStatus: () => ({ worktreeDir: worktree, cwd: worktree }),
+          socketPath: join(dir, "no-such-socket.sock"),
+        }
+      )
+    ).rejects.toThrow(/daemon unreachable/);
   });
 });
 
