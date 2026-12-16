@@ -69,7 +69,7 @@ export async function spawnClaude(
 
   let plan;
   try {
-    plan = await planLlmSpawn(tier);
+    plan = await planLlmSpawn(tier, undefined, undefined, "kg");
   } catch (e) {
     process.stderr.write(`[kg-extraction] could not plan ${tier} spawn: ${e}\n`);
     return null;

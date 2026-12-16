@@ -225,6 +225,20 @@ ${extra}`;
     const pm = await planSummarySpawn("cloudy/some-model", "sonnet", { probe, resolveLocal: up });
     expect(pm).toMatchObject({ provider: "cloudy", model: "some-model" });
   });
+
+  it("a router-routed plan is booked as pai-daemon/summary at low priority, never anon", async () => {
+    const plan = await planSummarySpawn("loc", "sonnet", { probe: async () => true });
+    const h = plan.env.ANTHROPIC_CUSTOM_HEADERS ?? "";
+    expect(h).toContain("x-pai-provider: loc");
+    expect(h).toContain("x-pai-session: pai-daemon");
+    expect(h).toContain("x-pai-worker: summary");
+    expect(h).toContain("x-pai-priority: low");
+  });
+
+  it("the purpose names the worker: deps.purpose reaches x-pai-worker (kg-extraction passes \"kg\")", async () => {
+    const plan = await planSummarySpawn("loc", "sonnet", { probe: async () => true, purpose: "kg" });
+    expect(plan.env.ANTHROPIC_CUSTOM_HEADERS ?? "").toContain("x-pai-worker: kg");
+  });
 });
 
 describe("daemon-LLM transcript backstop", () => {

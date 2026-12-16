@@ -243,6 +243,24 @@ describe("interactive session priority", () => {
     expect(r("session-local").priority).toBe("normal");
     expect(r("session-local", "high").paused).toBe(false);
   });
+  it("a daemon spawn (x-pai-priority: low, no status file) waits while a normal worker is queued", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sched-low-"));
+    closers.push(() => rmSync(dir, { recursive: true, force: true }));
+    const s = new RequestScheduler(() => DEFAULT_SCHED);
+    s.control = engineControlReader(() => dir);
+    const held = await s.acquire("e", "sA", "wA"); // occupies the engine (a normal worker)
+    const lowp = s.acquire("e", "pai-daemon", "summary", undefined, "low" as Priority); // daemon LLM spawn, enqueued first
+    const wp = s.acquire("e", "sB", "w1"); // the operator's worker, enqueued second
+    await new Promise((r) => setTimeout(r, 5)); // distinct queue timestamps: aging cannot reorder
+    expect(s.snapshot().engines.e!.inflight?.worker).toBe("wA");
+    held.release(); // the engine frees; both waiters are eligible
+    const t1 = await wp; // the normal worker goes first although it enqueued second
+    expect(s.snapshot().engines.e!.inflight?.worker).toBe("w1");
+    t1.release();
+    const low = await lowp; // the low request waits its turn, then runs (anti-starvation still admits it)
+    expect(s.snapshot().engines.e!.inflight?.worker).toBe("summary");
+    low.release();
+  });
 });
 
 describe("interactive session entries", () => {
