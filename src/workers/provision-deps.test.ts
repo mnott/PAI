@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { provisionDeps } from "./worktree.js";
@@ -62,6 +62,19 @@ describe("provisionDeps without deps in the start checkout", () => {
     writeFileSync(join(origin, "node_modules", "marker"), "o");
     provisionDeps(logDir, "w1", start, wt);
     expect(readFileSync(join(wt, "node_modules", "marker"), "utf8")).toBe("o");
+    expect(installed()).toEqual([]);
+  });
+
+  // review 2026-12-16: scanning whole dep dirs made every start read up to 64 MB;
+  // node_modules (no pathFiles) must clone unscanned, whatever its size
+  it("clones a >64MB node_modules without scanning it", () => {
+    setup({ "package.json": "{}", "bun.lock": "" }, "node_modules/\n");
+    mkdirSync(join(origin, "node_modules", "big-pkg"), { recursive: true });
+    const blob = join(origin, "node_modules", "big-pkg", "blob.bin");
+    writeFileSync(blob, "");
+    truncateSync(blob, 70 * 1024 * 1024); // sparse: 70 MiB on disk-cheap
+    provisionDeps(logDir, "w9", start, wt);
+    expect(existsSync(join(wt, "node_modules", "big-pkg", "blob.bin"))).toBe(true);
     expect(installed()).toEqual([]);
   });
 

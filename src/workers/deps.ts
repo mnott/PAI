@@ -4,9 +4,10 @@
  * A table maps a manifest to its restore commands and the dependency directory
  * it needs. For every manifest found at the worktree root and one level down
  * (workspace dirs), the runner either APFS-clones (`cp -cR`) the main
- * checkout's git-ignored dependency directory — only when the clone carries no
- * absolute path pointing into the main checkout (a Python `.venv`, for one) —
- * or runs the restore commands inside the worktree. Time-boxed, best effort:
+ * checkout's git-ignored dependency directory — for dep dirs with files known
+ * to embed absolute paths (`pathFiles`, e.g. `.dart_tool/package_config.json`)
+ * only when those files hold no path into the main checkout — or runs the
+ * restore commands inside the worktree. Time-boxed, best effort:
  * a failure is logged to the ledger, the run goes on. Never a symlink.
  *
  * The worker guard names the detected restore commands in its deny text;
@@ -28,12 +29,14 @@ export interface DepSpec {
   restore: string[][];
   /** Dependency directories the restore produces; APFS-clone candidates. */
   depDirs: string[];
+  /** Files inside a dep dir known to embed absolute paths (relative to the dep dir); the clone is checked against these only. Missing = fine. Without this list the dep dir clones unscanned. */
+  pathFiles?: string[];
 }
 
 export const DEP_SPECS: DepSpec[] = [
   { manifests: ["package.json", "bun.lock"], restore: [["bun", "install", "--frozen-lockfile"]], depDirs: ["node_modules"] },
   { manifests: ["package-lock.json"], restore: [["npm", "ci"]], depDirs: ["node_modules"] },
-  { manifests: ["pubspec.yaml"], restore: [["flutter", "pub", "get", "--offline"], ["flutter", "pub", "get"]], depDirs: [".dart_tool"] },
+  { manifests: ["pubspec.yaml"], restore: [["flutter", "pub", "get", "--offline"], ["flutter", "pub", "get"]], depDirs: [".dart_tool"], pathFiles: ["package_config.json", "package_graph.json"] },
   { manifests: ["Cargo.toml"], restore: [["cargo", "fetch", "--offline"], ["cargo", "fetch"]], depDirs: [] },
   { manifests: ["go.mod"], restore: [["go", "mod", "download"]], depDirs: [] },
   { manifests: ["pyproject.toml", "uv.lock"], restore: [["uv", "sync", "--offline"], ["uv", "sync"]], depDirs: [] },
@@ -109,34 +112,26 @@ export function cloneSourceRoot(root: string, gitRun: (cwd: string, args: string
 }
 
 /**
- * Whether cloning `src` into `dest` is safe: no file inside holds a path into
- * the checkout that produced it (a `.dart_tool/package_config.json` pointing
- * at the main checkout would send the worktree's tools there). Only regular
- * files are read, capped at 2 MiB each and 64 MiB in total; a file too big to
- * check fails closed (restore instead of clone).
+ * Whether cloning `src` into `dest` is safe. Only the files known to embed
+ * absolute paths (`pathFiles`, relative to `src`) are read — a
+ * `.dart_tool/package_config.json` pointing at the main checkout would send
+ * the worktree's tools there; a missing file is fine. A file too big to read
+ * (over 2 MiB) fails closed (restore instead of clone). Without a `pathFiles`
+ * list the dep dir clones unscanned: scanning a whole node_modules would read
+ * tens of megabytes on every worker start (review 2026-12-16).
  */
-export function cloneSafe(src: string, mainRoot: string, budgetBytes = 64 * 1024 * 1024, maxFile = 2 * 1024 * 1024): boolean {
+export function cloneSafe(src: string, mainRoot: string, pathFiles?: string[], maxFile = 2 * 1024 * 1024): boolean {
+  if (!pathFiles?.length) return true; // nothing known to embed paths
   const needle = mainRoot.endsWith("/") ? mainRoot : `${mainRoot}/`;
-  let budget = budgetBytes;
-  const stack = [src];
-  while (stack.length) {
-    const dir = stack.pop()!;
-    let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return false; }
-    for (const e of entries) {
-      const p = join(dir, e.name);
-      if (e.isSymbolicLink()) continue; // followed by the tooling, not part of the clone
-      if (e.isDirectory()) { stack.push(p); continue; }
-      if (!e.isFile()) continue;
-      let size;
-      try { size = lstatSync(p).size; } catch { return false; }
-      if (size > maxFile) return false; // too big to check: fail closed
-      budget -= size;
-      if (budget < 0) return false;
-      let text;
-      try { text = readFileSync(p, "utf8"); } catch { continue; } // binary: no paths to leak
-      if (text.includes(needle) || text.includes(`"${mainRoot}"`)) return false;
-    }
+  for (const f of pathFiles) {
+    const p = join(src, f);
+    if (!existsSync(p)) continue; // missing: fine
+    let size;
+    try { size = lstatSync(p).size; } catch { return false; }
+    if (size > maxFile) return false; // too big to check: fail closed
+    let text;
+    try { text = readFileSync(p, "utf8"); } catch { continue; } // unreadable/binary: no paths to leak
+    if (text.includes(needle) || text.includes(`"${mainRoot}"`)) return false;
   }
   return true;
 }
@@ -188,7 +183,7 @@ export function provisionDeps(logDir: string, id: string, cwd: string, wtDir: st
           try { gitRun(wtDir, ["check-ignore", "-q", igPath]); } catch { continue; }
           const src = main && main !== wtDir ? join(main, rel, dep) : undefined;
           const t0 = Date.now();
-          if (src && realDir(src) && platform() === "darwin" && main && cloneSafe(src, main)) {
+          if (src && realDir(src) && platform() === "darwin" && main && cloneSafe(src, main, spec.pathFiles)) {
             try {
               execFileSync("cp", ["-cR", src, dest], opts);
               note(`${dep} cloned (apfs) in ${Date.now() - t0}ms`);
