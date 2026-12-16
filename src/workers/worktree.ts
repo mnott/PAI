@@ -481,33 +481,6 @@ export function addWorktree(logDir: string, id: string, cwd: string, baseRef?: s
 }
 
 /**
- * node_modules of the local repo a start checkout was cloned from (remote.origin.url
- * or objects/info/alternates), when that is a real directory; undefined otherwise.
- */
-function cloneSourceModules(root: string): string | undefined {
-  const cands: string[] = [];
-  try {
-    const url = git(root, ["config", "--get", "remote.origin.url"]);
-    if (url) cands.push(url.startsWith("file://") ? url.slice(7) : url);
-  } catch { /* no origin */ }
-  try {
-    const alt = join(commonDir(root) ?? join(root, ".git"), "objects", "info", "alternates");
-    for (const l of readFileSync(alt, "utf8").split("\n")) {
-      const o = l.trim();
-      if (o) cands.push(dirname(dirname(o))); // <repo>/.git/objects -> <repo>
-    }
-  } catch { /* none */ }
-  for (const c of cands) {
-    if (!c.startsWith("/")) continue;
-    const nm = join(c, "node_modules");
-    try {
-      if (realpathOr(c) !== realpathOr(root) && existsSync(nm) && !lstatSync(nm).isSymbolicLink()) return nm;
-    } catch { /* next */ }
-  }
-  return undefined;
-}
-
-/**
  * Give the worktree its own dependencies so the worker never has to improvise
  * (symlinking node_modules to the main checkout, building in a /tmp copy).
  * Language-independent (deps.ts): every manifest at the root and one level
