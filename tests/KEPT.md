@@ -150,3 +150,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/daemon/lid-awake.test.ts | a | pure parse of pmset -g and exact sudo command, guards the sudoers rule match |
 | src/workers/pane-exec.test.ts | a | regression: a stray second pane wrapper (code 1, no caller) overwrote the run's exit file 2026-12-16 |
 | src/hooks/ts/lib/activity-feed.test.ts | a | activity classifier + hook pair |
+| src/cli/commands/setup/steps/10-settings.test.ts | a | guards activity-feed matcher narrowing and *-entry migration in setup |
