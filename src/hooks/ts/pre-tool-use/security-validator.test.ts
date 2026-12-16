@@ -91,6 +91,106 @@ describe("security-validator", () => {
     });
   });
 
+  describe("launchd persistence (operator allow, worker deny)", () => {
+    const eventLines = () => (existsSync(securityEventsPath()) ? readFileSync(securityEventsPath(), "utf8").split("\n").filter(Boolean) : []);
+
+    it("allows an operator session loading a launchd agent and logs the allow", () => {
+      const before = eventLines().length;
+      const { status, stdout } = runHook("launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.example.agent.plist");
+      expect(status).toBe(0);
+      expect(stdout).not.toContain("ask");
+      const added = eventLines().slice(before).map((l) => JSON.parse(l));
+      expect(added.some((e) => e.decision === "allow" && e.rule === "launchctl-load-persistence")).toBe(true);
+    });
+
+    it("denies a worker loading a launchd agent", () => {
+      const { status } = runHook("launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.example.agent.plist", { PAI_WORKER: "1" });
+      expect(status).toBe(2);
+    });
+
+    it("allows an operator session writing a LaunchAgents plist and logs the allow", () => {
+      const before = eventLines().length;
+      const { status, stdout } = runHook("cp agent.plist $HOME/Library/LaunchAgents/");
+      expect(status).toBe(0);
+      expect(stdout).not.toContain("ask");
+      const added = eventLines().slice(before).map((l) => JSON.parse(l));
+      expect(added.some((e) => e.decision === "allow" && e.rule === "launchagents-write-persistence")).toBe(true);
+    });
+
+    it("denies a worker writing a LaunchAgents plist", () => {
+      const { status } = runHook("cp agent.plist $HOME/Library/LaunchAgents/", { PAI_WORKER: "1" });
+      expect(status).toBe(2);
+    });
+  });
+
+  describe("ask notifies the operator (fire-and-forget, deduped)", () => {
+    /** decide() with a stub notifier; returns the decision and the texts the stub was asked to send. */
+    function runWithNotifier(command: string, sessionId: string, env: NodeJS.ProcessEnv = {}): { status: number; stdout: string; notified: string[] } {
+      const saved = { ...process.env };
+      delete process.env.PAI_WORKER;
+      delete process.env.ITERM_SESSION_ID;
+      delete process.env.AIBROKER_HOME;
+      Object.assign(process.env, env);
+      const notified: string[] = [];
+      try {
+        const d = decide(
+          { session_id: sessionId, tool_name: "Bash", tool_input: { command }, cwd: process.cwd() },
+          { notifyApproval: async (t) => { notified.push(t); return true; } },
+        );
+        return { status: d.status, stdout: d.stdout, notified };
+      } finally {
+        process.env = saved;
+      }
+    }
+
+    it("asks with the rule's own reason and notifies once", async () => {
+      const { status, stdout, notified } = runWithNotifier("git reset --hard HEAD~1", "notify-test-1");
+      expect(status).toBe(0);
+      expect(stdout).toContain('"permissionDecision":"ask"');
+      expect(stdout).toContain("discards uncommitted changes");
+      expect(stdout).not.toContain("data loss");
+      await new Promise((r) => setImmediate(r));
+      expect(notified).toHaveLength(1);
+      expect(notified[0]).toContain("waits for your approval: git reset --hard HEAD~1");
+    });
+
+    it("does not notify again for the same session and command within 10 minutes", async () => {
+      const { notified } = runWithNotifier("git reset --hard HEAD~1", "notify-test-1");
+      await new Promise((r) => setImmediate(r));
+      expect(notified).toHaveLength(0);
+    });
+
+    it("notifies a different command from the same session", async () => {
+      const { notified } = runWithNotifier("git push --force origin main", "notify-test-1");
+      await new Promise((r) => setImmediate(r));
+      expect(notified).toHaveLength(1);
+      expect(notified[0]).toContain("git push --force origin main");
+    });
+
+    it("names the session in the notice", async () => {
+      const { notified } = runWithNotifier("git reset --hard HEAD~1", "notify-test-2", { PAI_SESSION_NAME: "Rolodex" });
+      await new Promise((r) => setImmediate(r));
+      expect(notified).toHaveLength(1);
+      expect(notified[0].startsWith("Rolodex waits for your approval:")).toBe(true);
+    });
+
+    it("does not notify a worker deny", () => {
+      const saved = process.env.PAI_WORKER;
+      process.env.PAI_WORKER = "1";
+      const notified: string[] = [];
+      try {
+        const d = decide(
+          { session_id: "notify-test-3", tool_name: "Bash", tool_input: { command: "git reset --hard HEAD~1" }, cwd: process.cwd() },
+          { notifyApproval: async (t) => { notified.push(t); return true; } },
+        );
+        expect(d.status).toBe(2);
+        expect(notified).toHaveLength(0);
+      } finally {
+        if (saved === undefined) delete process.env.PAI_WORKER; else process.env.PAI_WORKER = saved;
+      }
+    });
+  });
+
   it("writes the deny reason to stderr with exit code 2", () => {
     const { status, stderr } = runHook("git stash", { PAI_WORKER: "1" });
     expect(status).toBe(2);

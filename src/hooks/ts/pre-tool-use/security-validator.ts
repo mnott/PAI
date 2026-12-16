@@ -19,6 +19,7 @@
 
 import { readStdinToEnd } from '../lib/read-stdin.js';
 import { decide, denyDecision, type HookInput } from './security-decision.js';
+import { runApprovalNotice } from '../lib/confirm-notify.js';
 
 // ============================================================================
 // MAIN HOOK LOGIC
@@ -59,7 +60,13 @@ function emit(d: { status: number; stdout: string; stderr: string }): void {
   if (d.status !== 0) process.exit(d.status);
 }
 
-main().catch(() => {
-  // On any error, fail open
-  console.log(JSON.stringify({ permissionDecision: 'allow' }));
-});
+// Background mode: this process is the detached child spawned by decide() to
+// carry one operator approval notice. Send it and exit before anything else.
+if (process.env.__PAI_CONFIRM_NOTIFY_FILE) {
+  runApprovalNotice().finally(() => process.exit(0));
+} else {
+  main().catch(() => {
+    // On any error, fail open
+    console.log(JSON.stringify({ permissionDecision: 'allow' }));
+  });
+}
