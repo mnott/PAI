@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nativeAnthropicProvider } from "./config.js";
-import { applyBenchGo, applyEnvUnset, buildRunEnv, runSizeEnv, selectWorkerShell, selectWorkerShellUncached, resetWorkerShellCache } from "./run-env.js";
+import { addSchedulingHeaders, applyBenchGo, applyEnvUnset, buildRunEnv, runSizeEnv, selectWorkerShell, selectWorkerShellUncached, resetWorkerShellCache } from "./run-env.js";
 
 /** A fake shell that prints a chosen `--version` line. */
 function fakeShell(dir: string, name: string, versionLine: string): string {
@@ -159,5 +159,21 @@ describe("applyBenchGo: the operator's go flows only down", () => {
     const without: NodeJS.ProcessEnv = { PAI_BENCH_GO: "1" };
     applyBenchGo(without, false);
     expect(without.PAI_BENCH_GO).toBeUndefined();
+  });
+});
+
+describe("scheduling headers on a router run", () => {
+  const local = { baseUrl: "http://127.0.0.1:8080", models: { default: "m" }, env: {} } as unknown as Parameters<typeof buildRunEnv>[0];
+  it("provider + session + worker headers are newline-joined, also for a rerouted continuation (fresh env, same builder)", () => {
+    for (let i = 0; i < 2; i++) {
+      const env = buildRunEnv(local, true, undefined, "qwen4-mlx", true);
+      addSchedulingHeaders(env, { session: "PDFNote", worker: `w-${i}` });
+      expect(env.ANTHROPIC_CUSTOM_HEADERS?.split("\n")).toEqual(["x-pai-provider: qwen4-mlx", "x-pai-session: PDFNote", `x-pai-worker: w-${i}`]);
+    }
+  });
+  it("a pool slot names itself as session and worker", () => {
+    const env = buildRunEnv(local, true, undefined, "qwen4-mlx", true);
+    addSchedulingHeaders(env, { session: "pool-1", worker: "pool-1" });
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toContain("x-pai-session: pool-1\nx-pai-worker: pool-1");
   });
 });
