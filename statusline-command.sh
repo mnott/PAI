@@ -743,17 +743,14 @@ if [ "$session_provider" = "anthropic" ]; then
     fi
 fi
 
-# Rendered even when both windows are unknown: "5h: ? │ 7d: ?" says the
-# instrument is blind, where dropping the section altogether would read as
-# "this session is not on the anthropic plan".
+# Rendered even when the window is unknown: "7d: ?" says the instrument is
+# blind, where dropping the section altogether would read as "this session is
+# not on the anthropic plan". The 5h window is read (advisor/pace) but not shown.
 if [ "$session_provider" = "anthropic" ]; then
     # Format reset times in local time
-    five_reset_fmt=""
     seven_reset_fmt=""
-    [ "$five_reset_epoch" -gt 0 ] 2>/dev/null && five_reset_fmt=$(fmt_epoch "$five_reset_epoch" "%H:%M")
     [ "$seven_reset_epoch" -gt 0 ] 2>/dev/null && seven_reset_fmt=$(fmt_epoch "$seven_reset_epoch" "%a %H:%M")
 
-    five_color=$(_usage_color "$five_hour_int")
     seven_color=$(_usage_color "$seven_day_int")
 
     # Budget pace indicator for 7-day window
@@ -821,17 +818,15 @@ if [ "$session_provider" = "anthropic" ]; then
         fi
     fi
 
-    # Build usage suffix: 5h: 8% → 00:59 │ 1d: ● 29% / 36% │ 7d: 91% → Fr. 08:00
+    # Build usage suffix: 1d: ● 29% / 36% │ 7d: 91% → Fr. 08:00
     # A window we could not read renders "?" — a gauge that admits it cannot
     # tell beats one reading 0% while the tank drains. The advisor mode word is
     # deliberately not rendered here; the whisper hook is where it acts.
-    five_label="5h: ${five_hour_int:-?}%%"
-    [ -n "$five_reset_fmt" ] && five_label="${five_label} → ${five_reset_fmt}"
     seven_label="7d: "
     seven_label="${seven_label}${seven_day_int:-?}%%"
     [ -n "$seven_reset_fmt" ] && seven_label="${seven_label} → ${seven_reset_fmt}"
 
-    usage_suffix=" ${SEPARATOR_COLOR}│${RESET} ${five_color}${five_label}${RESET}"
+    usage_suffix=""
     [ -n "$pace_dot" ] && usage_suffix="${usage_suffix} ${SEPARATOR_COLOR}│${RESET} ${LINE3_PRIMARY}1d:${RESET} ${pace_dot}"
     usage_suffix="${usage_suffix} ${SEPARATOR_COLOR}│${RESET} ${seven_color}${seven_label}${RESET}"
 fi
