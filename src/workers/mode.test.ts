@@ -1,8 +1,10 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyMode, readMode, writeMode } from "./mode.js";
+import { applyMode, applyModeToConfig, readMode, readSpeedChildren, writeMode } from "./mode.js";
+import { routeRun } from "./policy.js";
+import type { WorkersConfig } from "./config.js";
 import { DEFAULT_PACE, currentPace, decidePace, paceOf, readPaceConfig } from "./pace.js";
 import type { TierDef } from "./route-lists.js";
 
@@ -168,5 +170,75 @@ describe("under-pace cloud lead is per class (budget.cloudUnderPace.classes)", (
     expect(readPaceConfig(f).classes).toEqual(["implement", "research"]);
     writeFileSync(f, "enabled: true\n");
     expect(readPaceConfig(f).classes).toEqual(["orchestrate", "plan"]);
+  });
+});
+
+describe("mode speed through routeRun", () => {
+  const prov = (url: string, model: string) => ({ baseUrl: url, enabled: true, models: { default: model, fast: model }, tags: [] });
+  const cfg = () =>
+    ({
+      providers: { "qwen4-mlx": prov("http://127.0.0.1:8036", "q4"), anthropic: prov("https://api.anthropic.com", "sonnet") },
+      classes: {},
+      routing: { policy: "order" },
+      tiers: [{ id: "t2", name: "W", models: ["qwen4-mlx", "anthropic/sonnet"], classes: ["implement"], default: true }],
+    }) as unknown as WorkersConfig;
+
+  it("an L1's child implement run with a local server answering routes to the cloud", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pai-mode-"));
+    const y = join(dir, "workers.yaml");
+    writeFileSync(y, "mode: speed\n");
+    const saved = process.env.PAI_WORKERS_YAML;
+    process.env.PAI_WORKERS_YAML = y;
+    try {
+      const c = cfg();
+      applyModeToConfig(c, { PAI_WORKER_ORCHESTRATOR: "1" } as NodeJS.ProcessEnv);
+      // the session's own route rows are applied after the mode and may lead with the local server again
+      c.tiers = cfg().tiers;
+      const r = await routeRun(c, dir, { className: "implement" }, { ping: async () => true });
+      expect(r?.providerFlag ?? null).toBeNull();
+      expect(r?.route.local ?? false).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.PAI_WORKERS_YAML;
+      else process.env.PAI_WORKERS_YAML = saved;
+    }
+  });
+
+  it("a worker's snapshot (balanced) does not hide the live switch to speed", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pai-live-"));
+    writeFileSync(join(home, "workers.yaml"), "mode: speed\n");
+    const snapDir = mkdtempSync(join(tmpdir(), "pai-worker-config-")); // not under the copy root: build the real one
+    const root = join(tmpdir(), "pai-worker-config");
+    mkdirSync(root, { recursive: true });
+    const snap = join(mkdtempSync(join(root, "w-")), "workers.yaml");
+    writeFileSync(snap, "mode: balanced\n");
+    const saved = { y: process.env.PAI_WORKERS_YAML, h: process.env.PAI_HOME };
+    process.env.PAI_WORKERS_YAML = snap;
+    process.env.PAI_HOME = home;
+    try {
+      const c = cfg();
+      expect(applyModeToConfig(c, { PAI_WORKER_ORCHESTRATOR: "1" } as NodeJS.ProcessEnv)).toBe("speed");
+      c.tiers = cfg().tiers;
+      const r = await routeRun(c, snapDir, { className: "implement" }, { ping: async () => true });
+      expect(r?.route.local ?? false).toBe(false);
+    } finally {
+      for (const [k, v] of [["PAI_WORKERS_YAML", saved.y], ["PAI_HOME", saved.h]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      rmSync(dirname(snap), { recursive: true, force: true });
+    }
+  });
+
+  it("modes.speed.children picks the child model: haiku by default, sonnet when set", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pai-mode-"));
+    const y = join(dir, "workers.yaml");
+    writeFileSync(y, "mode: speed\n");
+    expect(readSpeedChildren(y)).toBe("haiku");
+    writeFileSync(y, "mode: speed\nmodes:\n  speed:\n    children: sonnet\n");
+    expect(readSpeedChildren(y)).toBe("sonnet");
+    expect(models(applyMode(tiers(), "speed", { isLocal, underOrchestrator: true, childModel: "sonnet" }), "t2")[0]).toBe("anthropic/sonnet");
+    expect(models(applyMode(tiers(), "speed", { isLocal, underOrchestrator: true }), "t2")[0]).toBe("anthropic/haiku");
+    writeFileSync(y, "modes:\n  speed:\n    children: gpt\n");
+    expect(() => readSpeedChildren(y)).toThrow(/modes.speed.children/);
   });
 });

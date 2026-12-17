@@ -21,7 +21,7 @@ import { currentPace, paceNotes } from "./pace.js";
 import { readUrgency } from "./urgency.js";
 import { entryProvider, findTier, type TierDef } from "./route-lists.js";
 import { WorkersConfigError, isLocalProvider } from "./config.js";
-import { workersYamlPath, writeWorkersYamlText } from "./workers-config.js";
+import { liveWorkersYamlPath, workersYamlPath, writeWorkersYamlText } from "./workers-config.js";
 
 export const WORK_MODES = ["speed", "balanced", "budget", "local"] as const;
 export type WorkMode = (typeof WORK_MODES)[number];
@@ -29,7 +29,7 @@ export const DEFAULT_WORK_MODE: WorkMode = "balanced";
 
 /** What each mode means, one line each (help text, the MCP tool, `pai worker mode`). */
 export const MODE_SUMMARY: Record<WorkMode, string> = {
-  speed: "t2 = anthropic/sonnet first, L1 children = anthropic/haiku, no local model",
+  speed: "t2 = anthropic/sonnet first, L1 children = anthropic/haiku (modes.speed.children), no local model",
   balanced: "t2 = local first, anthropic/sonnet on takeover; L1 = anthropic/sonnet (default)",
   budget: "t2 = local only; cloud only as L1 and as takeover after a failed retry",
   local: "t1 and t2 = local first, no under-pace cloud lead; cloud only as takeover after a failed local retry",
@@ -37,8 +37,8 @@ export const MODE_SUMMARY: Record<WorkMode, string> = {
 
 export const isWorkMode = (v: unknown): v is WorkMode => typeof v === "string" && (WORK_MODES as readonly string[]).includes(v);
 
-/** The persisted mode of workers.yaml; balanced when unset. A bad value is an error naming the file. */
-export function readMode(yamlPath: string = workersYamlPath()): WorkMode {
+/** The persisted mode of the LIVE workers.yaml (never a worker's snapshot copy); balanced when unset. A bad value is an error naming the file. */
+export function readMode(yamlPath: string = liveWorkersYamlPath()): WorkMode {
   if (!existsSync(yamlPath)) return DEFAULT_WORK_MODE;
   const doc = parseDocument(readFileSync(yamlPath, "utf8"));
   const v = doc.get("mode");
@@ -65,7 +65,25 @@ export function effectiveMode(env: NodeJS.ProcessEnv = process.env, yamlPath?: s
   return { mode: readMode(yamlPath), source: "config" };
 }
 
+/** `modes.speed.children` in workers.yaml: the cloud model an L1's children lead with under speed (haiku unless set). */
+export const SPEED_CHILD_MODELS = ["haiku", "sonnet"] as const;
+export type SpeedChildModel = (typeof SPEED_CHILD_MODELS)[number];
+export function readSpeedChildren(yamlPath: string = liveWorkersYamlPath()): SpeedChildModel {
+  if (!existsSync(yamlPath)) return "haiku";
+  const v = parseDocument(readFileSync(yamlPath, "utf8")).getIn(["modes", "speed", "children"]);
+  if (v === undefined || v === null) return "haiku";
+  if (typeof v !== "string" || !(SPEED_CHILD_MODELS as readonly string[]).includes(v)) {
+    throw new WorkersConfigError(`${yamlPath}: modes.speed.children must be ${SPEED_CHILD_MODELS.join(" or ")} (got "${String(v)}")`);
+  }
+  return v as SpeedChildModel;
+}
+
+/** The mode applyModeToConfig applied to a loaded config; the route decision (policy.ts) reads it. */
+export const appliedMode = new WeakMap<object, WorkMode>();
+
 export interface ModeCtx {
+  /** speed: the model an L1's children lead with (default haiku). */
+  childModel?: SpeedChildModel;
   /** Does this tier entry name a local (loopback) model? */
   isLocal: (entry: string) => boolean;
   /** The run is a child of an L1 (orchestrate) worker. */
@@ -111,7 +129,7 @@ export function applyMode(tiers: TierDef[], mode: WorkMode, ctx: ModeCtx): TierD
     // speed: no local model in any non-session chain; the worker tier leads with sonnet (haiku under an L1)
     const cloud = t.models.filter((e) => !ctx.isLocal(e));
     if (!isWorker) return cloud.length ? { ...t, models: cloud } : t;
-    const first = ctx.underOrchestrator ? HAIKU : SONNET;
+    const first = ctx.underOrchestrator ? (ctx.childModel === "sonnet" ? SONNET : HAIKU) : SONNET;
     return { ...t, models: [first, ...cloud.filter((e) => e !== first)] };
   });
 }
@@ -137,6 +155,8 @@ export function applyModeToConfig(
     paceClasses: pace?.classes,
     isLocal: (e) => isLocalProvider(config.providers[entryProvider(e)]?.baseUrl ?? ""),
     underOrchestrator: env.PAI_WORKER_ORCHESTRATOR === "1",
+    childModel: mode === "speed" ? readSpeedChildren() : undefined,
   });
+  appliedMode.set(config, mode);
   return mode;
 }
