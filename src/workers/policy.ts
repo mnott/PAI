@@ -29,7 +29,6 @@ import {
 import { isBenchmarkRun, isSmokeLabel } from "../daemon/battery-guard.js";
 import { budgetCache } from "./budget.js";
 import { paceNotes } from "./pace.js";
-import { appliedMode } from "./mode.js";
 import { modelFrozen } from "./freeze.js";
 import { httpModelsCheck, isLocalCandidate, isWorkerLocalCandidate, providerHostPort, tierProviderNames } from "./local-provider.js";
 import { providerModelIds } from "../cli/lib/setups.js";
@@ -308,7 +307,6 @@ async function walkList(
   const skipLocal =
     (flags.urgent ? "urgent" : "") ||
     (flags.cloud ? "--cloud" : "") ||
-    (appliedMode.get(config) === "speed" ? "mode speed: no local model" : "") ||
     (policyMode === "auto" && (deps.battery ?? onBattery)() ? "battery" : "");
   const localOkFirst = flags.localOk === true && !flags.cloud;
   const state = readRoutingState(logDir);

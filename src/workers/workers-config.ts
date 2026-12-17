@@ -16,9 +16,9 @@
  */
 
 import { commitHomeChange } from "../config/home-git.js";
-import { existsSync, readFileSync, writeFileSync, chmodSync, realpathSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { Document, Scalar, parseDocument, isScalar, isSeq, isMap, type Node } from "yaml";
 import { readJsonStrict, writeJsonAtomic } from "../config/json-store.js";
 import { cachedParse } from "../config/parse-cache.js";
@@ -89,25 +89,6 @@ export function workersYamlPath(): string {
     [oldWorkersYamlPath(), legacyWorkersYamlPath()],
     "pai worker config migrate"
   );
-}
-
-/**
- * workers.yaml for the operator controls (mode, modes.*): the per-worker snapshot (run-env.ts pins one so a
- * worker cannot rewrite live config) is bypassed, so a `pai worker mode` switch reaches running workers at their
- * next routing decision. Any other PAI_WORKERS_YAML (tests, power users) is honoured as before.
- */
-export function liveWorkersYamlPath(): string {
-  const o = process.env.PAI_WORKERS_YAML;
-  if (!o) return workersYamlPath();
-  const root = join(tmpdir(), "pai-worker-config") + sep;
-  if (!resolve(o).startsWith(root) && !resolve(o).startsWith(join(realpathSafe(tmpdir()), "pai-worker-config") + sep)) return o;
-  const saved = process.env.PAI_WORKERS_YAML;
-  delete process.env.PAI_WORKERS_YAML;
-  try { return workersYamlPath(); } finally { process.env.PAI_WORKERS_YAML = saved; }
-}
-
-function realpathSafe(p: string): string {
-  try { return realpathSync(p); } catch { return p; }
 }
 
 /** Where a fresh write (init, migrate, relocate's destination) always
