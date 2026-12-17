@@ -1876,7 +1876,7 @@ pai worker mode [MODE]
 ```
 
 With no argument shows the mode; with one sets it (persisted as `mode:` in workers.yaml, applied on top of the tiers, which stay as written).
-  speed     t2 = anthropic/sonnet first, L1 children = anthropic/haiku, no local model
+  speed     t2 = anthropic/sonnet first, L1 children = anthropic/haiku (modes.speed.children), no local model
   balanced  t2 = local first, anthropic/sonnet on takeover; L1 = anthropic/sonnet (default)
   budget    t2 = local only; cloud only as L1 and as takeover after a failed retry
   local     t1 and t2 = local first, no under-pace cloud lead; cloud only as takeover after a failed local retry
