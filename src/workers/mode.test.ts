@@ -1,6 +1,6 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyMode, applyModeToConfig, readMode, readSpeedChildren, writeMode } from "./mode.js";
 import { routeRun } from "./policy.js";
@@ -200,6 +200,32 @@ describe("mode speed through routeRun", () => {
     } finally {
       if (saved === undefined) delete process.env.PAI_WORKERS_YAML;
       else process.env.PAI_WORKERS_YAML = saved;
+    }
+  });
+
+  it("a worker's snapshot (balanced) does not hide the live switch to speed", async () => {
+    const home = mkdtempSync(join(tmpdir(), "pai-live-"));
+    writeFileSync(join(home, "workers.yaml"), "mode: speed\n");
+    const snapDir = mkdtempSync(join(tmpdir(), "pai-worker-config-")); // not under the copy root: build the real one
+    const root = join(tmpdir(), "pai-worker-config");
+    mkdirSync(root, { recursive: true });
+    const snap = join(mkdtempSync(join(root, "w-")), "workers.yaml");
+    writeFileSync(snap, "mode: balanced\n");
+    const saved = { y: process.env.PAI_WORKERS_YAML, h: process.env.PAI_HOME };
+    process.env.PAI_WORKERS_YAML = snap;
+    process.env.PAI_HOME = home;
+    try {
+      const c = cfg();
+      expect(applyModeToConfig(c, { PAI_WORKER_ORCHESTRATOR: "1" } as NodeJS.ProcessEnv)).toBe("speed");
+      c.tiers = cfg().tiers;
+      const r = await routeRun(c, snapDir, { className: "implement" }, { ping: async () => true });
+      expect(r?.route.local ?? false).toBe(false);
+    } finally {
+      for (const [k, v] of [["PAI_WORKERS_YAML", saved.y], ["PAI_HOME", saved.h]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      rmSync(dirname(snap), { recursive: true, force: true });
     }
   });
 

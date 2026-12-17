@@ -21,7 +21,7 @@ import { currentPace, paceNotes } from "./pace.js";
 import { readUrgency } from "./urgency.js";
 import { entryProvider, findTier, type TierDef } from "./route-lists.js";
 import { WorkersConfigError, isLocalProvider } from "./config.js";
-import { workersYamlPath, writeWorkersYamlText } from "./workers-config.js";
+import { liveWorkersYamlPath, workersYamlPath, writeWorkersYamlText } from "./workers-config.js";
 
 export const WORK_MODES = ["speed", "balanced", "budget", "local"] as const;
 export type WorkMode = (typeof WORK_MODES)[number];
@@ -37,8 +37,8 @@ export const MODE_SUMMARY: Record<WorkMode, string> = {
 
 export const isWorkMode = (v: unknown): v is WorkMode => typeof v === "string" && (WORK_MODES as readonly string[]).includes(v);
 
-/** The persisted mode of workers.yaml; balanced when unset. A bad value is an error naming the file. */
-export function readMode(yamlPath: string = workersYamlPath()): WorkMode {
+/** The persisted mode of the LIVE workers.yaml (never a worker's snapshot copy); balanced when unset. A bad value is an error naming the file. */
+export function readMode(yamlPath: string = liveWorkersYamlPath()): WorkMode {
   if (!existsSync(yamlPath)) return DEFAULT_WORK_MODE;
   const doc = parseDocument(readFileSync(yamlPath, "utf8"));
   const v = doc.get("mode");
@@ -68,7 +68,7 @@ export function effectiveMode(env: NodeJS.ProcessEnv = process.env, yamlPath?: s
 /** `modes.speed.children` in workers.yaml: the cloud model an L1's children lead with under speed (haiku unless set). */
 export const SPEED_CHILD_MODELS = ["haiku", "sonnet"] as const;
 export type SpeedChildModel = (typeof SPEED_CHILD_MODELS)[number];
-export function readSpeedChildren(yamlPath: string = workersYamlPath()): SpeedChildModel {
+export function readSpeedChildren(yamlPath: string = liveWorkersYamlPath()): SpeedChildModel {
   if (!existsSync(yamlPath)) return "haiku";
   const v = parseDocument(readFileSync(yamlPath, "utf8")).getIn(["modes", "speed", "children"]);
   if (v === undefined || v === null) return "haiku";
