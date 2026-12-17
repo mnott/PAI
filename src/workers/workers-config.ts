@@ -99,8 +99,11 @@ export function workersYamlPath(): string {
 export function liveWorkersYamlPath(): string {
   const o = process.env.PAI_WORKERS_YAML;
   if (!o) return workersYamlPath();
+  // run-env names the snapshot it made (PAI_WORKERS_YAML_SNAPSHOT): the worker's TMPDIR differs from the one the copy was made under, so the path alone cannot be recognised.
+  const named = process.env.PAI_WORKERS_YAML_SNAPSHOT;
+  const isNamed = !!named && resolve(named) === resolve(o);
   const root = join(tmpdir(), "pai-worker-config") + sep;
-  if (!resolve(o).startsWith(root) && !resolve(o).startsWith(join(realpathSafe(tmpdir()), "pai-worker-config") + sep)) return o;
+  if (!isNamed && !resolve(o).startsWith(root) && !resolve(o).startsWith(join(realpathSafe(tmpdir()), "pai-worker-config") + sep)) return o;
   const saved = process.env.PAI_WORKERS_YAML;
   delete process.env.PAI_WORKERS_YAML;
   try { return workersYamlPath(); } finally { process.env.PAI_WORKERS_YAML = saved; }
