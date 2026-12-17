@@ -351,6 +351,8 @@ export interface SpawnSpec {
   provider: string;
   model?: string;
   specFile: string;
+  /** A stalled local L2 restarts as a cloud L1: --class orchestrate with NO --provider/--model (the class map/mode routes the L1 to the cloud). */
+  asL1?: boolean;
 }
 
 export interface RerouteDeps {
@@ -580,7 +582,10 @@ export function defaultSpawn(logDir: string, start: typeof spawnSession = spawnS
   return async (s) => {
     const st = loadStatus(logDir, s.id);
     if (!st) throw new Error(`no worker named "${s.id}" to restart`);
-    const args = ["worker", "run", "--provider", s.provider, ...(st.outputFormat && st.outputFormat !== "text" ? ["--output-format", st.outputFormat] : []), ...(s.model ? ["--model", s.model] : []), "--label", `${st.label} (rerouted)`, "--spec", s.specFile, ...(st.className ? ["--class", st.className] : []), ...(st.topic ? ["--topic", st.topic] : []), ...(st.cwd ? ["--cwd", st.cwd] : []), ...inPlaceArgs(st), ...(st.now ? ["--now"] : [])]; // the continuation keeps the origin's urgency: --now passes a freeze (gate: a.priority front)
+    // a stalled local L2 escalates to a cloud L1 (--class orchestrate, no --provider/--model: the class map routes it to the cloud), never to a cloud L2
+    const args = s.asL1
+      ? ["worker", "run", ...(st.outputFormat && st.outputFormat !== "text" ? ["--output-format", st.outputFormat] : []), "--label", `${st.label} (rerouted)`, "--spec", s.specFile, "--class", "orchestrate", ...(st.topic ? ["--topic", st.topic] : []), ...(st.cwd ? ["--cwd", st.cwd] : []), ...inPlaceArgs(st), ...(st.now ? ["--now"] : [])]
+      : ["worker", "run", "--provider", s.provider, ...(st.outputFormat && st.outputFormat !== "text" ? ["--output-format", st.outputFormat] : []), ...(s.model ? ["--model", s.model] : []), "--label", `${st.label} (rerouted)`, "--spec", s.specFile, ...(st.className ? ["--class", st.className] : []), ...(st.topic ? ["--topic", st.topic] : []), ...(st.cwd ? ["--cwd", st.cwd] : []), ...inPlaceArgs(st), ...(st.now ? ["--now"] : [])]; // the continuation keeps the origin's urgency: --now passes a freeze (gate: a.priority front)
     mkdirSync(join(logDir, "runs"), { recursive: true });
     const idFile = join(logDir, "runs", `rerun-${s.id}.id`);
     try {
@@ -715,6 +720,17 @@ export function receivedNotes(logDir: string, id: string): string {
 }
 
 /**
+ * A no-progress stall: the run made no edit/commit for N turns, its time allowance passed with no progress in it,
+ * or it never converged. These are the reasons a stalled local L2 escalates to a cloud L1 (diagnose + cut
+ * packages), never to a cloud L2 (2026-12-17, PDFNote #924: qwen4-mlx stalled "no edit or commit for 68 turns"
+ * and the continuation restarted the whole task as a cloud L2 on the same class).
+ */
+export function isNoProgressStall(reason: string | undefined): boolean {
+  if (!reason) return false;
+  return /^no edit or commit for \d+ turns$/.test(reason) || reason === "no edit or commit in its time allowance" || reason.startsWith(NO_CONVERGENCE);
+}
+
+/**
  * Move worker `id` to `where` (cloud, local or a provider name). Throws when it is not queued or running,
  * already runs there, or its task is not recoverable; nothing is stopped before those checks pass.
  */
@@ -762,10 +778,14 @@ export async function rerouteWorker(id: string, where: string, d: RerouteDeps): 
   const releaseClaim = (): void => releaseContinuationClaim(d.logDir, id, claim);
   const by = d.by ?? "reroute";
   const reason = d.reason ?? `${by}: ${where}`;
+  // a stalled local L2 (implement class, not read-only, not findings, no parent of its own) escalates to a cloud L1:
+  // the continuation starts as --class orchestrate WITHOUT --provider/--model, reproduces first and cuts the fix into
+  // precise L2 packages (2026-12-17, PDFNote #924). Every other escalation keeps today's args byte-for-byte.
+  const asL1 = old.route?.local === true && old.className === "implement" && !old.readOnly && old.deliverable !== "findings" && !old.parent && isNoProgressStall(d.reason);
   // the marker first: a second tick or command sees it and does not start another reroute. A queued run's own
   // process reads it to tell a hand-over from a kill (follow-reroute.ts); an injected kill that never writes the
   // status (a test fake) still hands the caller over through markHandover below.
-  old.rerouted = `${target.provider}: ${d.reason ?? by}`;
+  old.rerouted = asL1 ? `rerouted as L1 (escalation: ${d.reason ?? by})` : `${target.provider}: ${d.reason ?? by}`;
   saveStatus(d.logDir, old, new Date(), true);
   const unmark = (): void => {
     const st = load(id);
@@ -783,12 +803,13 @@ export async function rerouteWorker(id: string, where: string, d: RerouteDeps): 
   const note = branch ? `${continuedNote(id, branch)}${reviewWhy}${loopWhy}` : "";
   const notes = receivedNotes(d.logDir, id);
   const body = [note, text, notes].filter(Boolean).join("\n\n");
-  writeFileSync(specFile, body, "utf8");
+  const l1Note = asL1 ? `ESCALATED FROM A LOCAL L2: ${reason}. As L1: first reproduce (failing test or concrete check) on your branch, then cut the fix into precise L2 packages (file, function, line, required proof) and run them with --class implement (they follow the worker mode, local first); merge them into your branch and report as usual.` : "";
+  writeFileSync(specFile, [l1Note, body].filter(Boolean).join("\n\n"), "utf8");
   const stop = async (): Promise<void> => {
     markHandover(d.logDir, id, old.rerouted ?? `rerouted to ${target.provider} (${reason})`);
     await (d.kill ?? ((x, r) => defaultKill(d.logDir, x, r, by)))(id, `rerouted to ${target.provider} (${reason})`);
   };
-  const start = async (): Promise<NonNullable<RerouteResult["queuedAtTarget"]> | undefined> => (await (d.spawn ?? defaultSpawn(d.logDir))({ id, why: `rerouted by ${by}${d.reason ? `: ${d.reason}` : ""}`, provider: target.provider, model: target.model, specFile })) ?? undefined;
+  const start = async (): Promise<NonNullable<RerouteResult["queuedAtTarget"]> | undefined> => (await (d.spawn ?? defaultSpawn(d.logDir))({ id, why: `rerouted by ${by}${d.reason ? `: ${d.reason}` : ""}`, provider: target.provider, model: target.model, specFile, ...(asL1 ? { asL1: true } : {}) })) ?? undefined;
   if (old.state === "review" || loopStoppedRestart) {
     // a review-stopped or loop-killed run has no process: nothing to kill. The continuation starts on the target with the branch and the
     // stop reason; the old run stays as the record, marked superseded (rerouted + continuedBy), no longer awaiting review.
