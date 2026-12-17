@@ -579,6 +579,73 @@ describe("rerouteWorker", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// 2026-12-17 (PDFNote #924): a stalled local L2 escalated to a cloud L2 — defaultSpawn restarted the whole task
+// with --provider <cloud> --class implement. It must escalate to a cloud L1 instead: --class orchestrate, no
+// --provider/--model, and the spec tells the L1 to reproduce first and cut precise L2 packages. Every other
+// escalation keeps today's args byte-for-byte.
+// ---------------------------------------------------------------------------
+describe("a stalled local L2 escalates to a cloud L1", () => {
+  const l2 = (over: Partial<WorkerStatus> = {}): WorkerStatus =>
+    queued({ promptFile: join(dir, "spec.txt"), state: "running", cwd: dir, className: "implement", route: { policy: "auto", reason: "x", local: true }, ...over });
+  const rerouteWithArgs = async (argv: string[], reason: string): Promise<void> => {
+    let seen: string[] = [];
+    await rerouteWorker("w1", "cloud", {
+      logDir: dir,
+      by: "escalation",
+      reason,
+      resolve: async () => ({ provider: "fakeB", description: "d" }),
+      kill: async () => [],
+      spawn: (s: SpawnSpec) => defaultSpawn(dir, ((bin: string, a: string[], o: { cwd: string; env: NodeJS.ProcessEnv; outPath: string }) => {
+        seen = a;
+        writeFileSync(o.env[RERUN_ID_FILE_ENV]!, "w2");
+        return process.pid;
+      }) as never, { retryMs: 10 })(s),
+    });
+    argv.push(...seen);
+  };
+
+  it("a local implement no-edit stall without a parent starts the continuation as --class orchestrate, no --provider, spec prefixed", async () => {
+    saveStatus(dir, l2());
+    const argv: string[] = [];
+    await rerouteWithArgs(argv, "no edit or commit for 68 turns");
+    expect(argv).toContain("--class");
+    expect(argv[argv.indexOf("--class") + 1]).toBe("orchestrate");
+    expect(argv).not.toContain("--provider");
+    expect(argv).not.toContain("--model");
+    expect(argv).toContain("--label"); // everything else about the continuation stays: label, spec, cwd
+    expect(argv[argv.indexOf("--label") + 1]).toBe("l (rerouted)");
+    expect(argv[argv.indexOf("--cwd") + 1]).toBe(dir);
+    const spec = readFileSync(join(dir, "w1.reroute.prompt"), "utf8");
+    expect(spec).toContain("ESCALATED FROM A LOCAL L2: no edit or commit for 68 turns. As L1: first reproduce (failing test or concrete check) on your branch, then cut the fix into precise L2 packages (file, function, line, required proof) and run them with --class implement (they follow the worker mode, local first); merge them into your branch and report as usual.");
+    expect(spec.indexOf("do the thing")).toBeGreaterThan(spec.indexOf("ESCALATED FROM A LOCAL L2")); // the original spec follows unchanged
+    expect(loadStatus(dir, "w1")!.rerouted).toBe("rerouted as L1 (escalation: no edit or commit for 68 turns)");
+  });
+
+  it("an L2 of an L1 (parent set) keeps today's args: --provider fakeB, --class implement, no prefix", async () => {
+    saveStatus(dir, l2({ parent: "p1" }));
+    const argv: string[] = [];
+    await rerouteWithArgs(argv, "no edit or commit for 68 turns");
+    expect(argv[argv.indexOf("--provider") + 1]).toBe("fakeB");
+    expect(argv[argv.indexOf("--class") + 1]).toBe("implement");
+    const spec = readFileSync(join(dir, "w1.reroute.prompt"), "utf8");
+    expect(spec).not.toContain("ESCALATED FROM A LOCAL L2");
+    expect(spec).toContain("do the thing");
+    expect(loadStatus(dir, "w1")!.rerouted).toBe("fakeB: no edit or commit for 68 turns");
+  });
+
+  it("a failed-calls escalation of a local implement run keeps today's args: --provider fakeB, --class implement, no prefix", async () => {
+    saveStatus(dir, l2({ consecFails: 6 }));
+    const argv: string[] = [];
+    await rerouteWithArgs(argv, "6 failed tool calls in a row");
+    expect(argv[argv.indexOf("--provider") + 1]).toBe("fakeB");
+    expect(argv[argv.indexOf("--class") + 1]).toBe("implement");
+    const spec = readFileSync(join(dir, "w1.reroute.prompt"), "utf8");
+    expect(spec).not.toContain("ESCALATED FROM A LOCAL L2");
+    expect(loadStatus(dir, "w1")!.rerouted).toBe("fakeB: 6 failed tool calls in a row");
+  });
+});
+
 describe("an escalated child worker (2026-11-22)", () => {
   const child = (over: Partial<WorkerStatus> = {}) => queued({ promptFile: join(dir, "spec.txt"), state: "running", parent: "p1", cwd: dir, ...over });
   const pol0 = { queuedMaxMin: 15, stallCalls: 60, stallFailedCalls: 6 };
