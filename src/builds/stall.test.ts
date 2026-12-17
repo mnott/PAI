@@ -282,6 +282,10 @@ describe("host-side build routing (worker sandbox hands builds to the daemon)", 
     expect(has(dir)).toBe(true); // the build log dir is writable
     expect(has("/dev")).toBe(true);
     expect(has(join(process.env.HOME ?? "", "Library/Developer/CoreSimulator"))).toBe(true);
+    // SwiftPM manifest cache and DerivedData are writable, the blanket Library/Caches is not
+    expect(has(join(process.env.HOME ?? "", "Library/Caches/org.swift.swiftpm"))).toBe(true);
+    expect(has(join(process.env.HOME ?? "", "Library/Developer/Xcode/DerivedData"))).toBe(true);
+    expect(has(join(process.env.HOME ?? "", "Library/Caches"))).toBe(false);
     // a path outside the list gets no allow line: the deny above covers it
     const stray = join(worktree, "..", "definitely-not-on-the-list");
     expect(allowed.some((l) => l.includes(stray))).toBe(false);

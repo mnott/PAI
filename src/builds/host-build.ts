@@ -24,7 +24,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { connect, type Socket } from "node:net";
 
 import { paiSocketPath } from "../runtime-paths.js";
-import { sandboxAllowWrite, type ToolchainResolver } from "../workers/sandbox.js";
+import { SANDBOX_SWIFTPM_CACHE, sandboxAllowWrite, type ToolchainResolver } from "../workers/sandbox.js";
 import { beginBuildWait, endBuildWait } from "../workers/active-time.js";
 import { workersLogDir, ledgerPath } from "../workers/paths.js";
 import { readWorkersSection } from "../workers/config.js";
@@ -184,7 +184,7 @@ export function safeCacheDir(answer: string | undefined, home: string): string |
 
 /**
  * The write allowlist for a host-side job: the worktree, the worker's sandbox list (which already
- * carries the toolchain caches under $HOME), /dev, tmp and the two simulator data dirs. Never the
+ * carries the toolchain caches under $HOME), /dev, tmp and the simulator data dir, DerivedData and the SwiftPM cache. Never the
  * blanket ~/Library/Caches — the toolchain entries sandboxAllowWrite resolves are what a build writes.
  * `toolchains` resolves the toolchains with the caller's PATH (see callerToolchainResolver).
  */
@@ -204,6 +204,7 @@ export function hostBuildAllowWrites(
     tmpdir(),
     join(home, "Library/Developer/CoreSimulator"),
     join(home, "Library/Developer/Xcode/DerivedData"),
+    join(home, SANDBOX_SWIFTPM_CACHE),
   ];
 }
 

@@ -50,6 +50,9 @@ export const SANDBOX_HOME_CACHES = [
   "Library/Developer/Xcode/DerivedData",
 ];
 
+/** SwiftPM's manifest/package cache under ~/Library/Caches: the one blanket-cache subdir a host-side Mac build needs. */
+export const SANDBOX_SWIFTPM_CACHE = "Library/Caches/org.swift.swiftpm";
+
 /** How a toolchain cache is located, injectable for tests. */
 export interface ToolchainResolver {
   /** Resolved (realpath) path of the tool binary on PATH, null when it is not installed. */
