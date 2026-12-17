@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyMode, applyModeToConfig, readMode, readSpeedChildren, writeMode } from "./mode.js";
 import { routeRun } from "./policy.js";
+import { pinWorkersYamlCopy } from "./run-env.js";
 import type { WorkersConfig } from "./config.js";
 import { DEFAULT_PACE, currentPace, decidePace, paceOf, readPaceConfig } from "./pace.js";
 import type { TierDef } from "./route-lists.js";
@@ -226,6 +227,36 @@ describe("mode speed through routeRun", () => {
         else process.env[k] = v;
       }
       rmSync(dirname(snap), { recursive: true, force: true });
+    }
+  });
+
+  it("the snapshot is still recognised after the worker's TMPDIR moves to a scratch subdir", () => {
+    const home = mkdtempSync(join(tmpdir(), "pai-live-"));
+    writeFileSync(join(home, "workers.yaml"), "mode: speed\n");
+    const env: NodeJS.ProcessEnv = {};
+    const root = join(tmpdir(), "pai-worker-config");
+    mkdirSync(root, { recursive: true });
+    const live = join(home, "workers.yaml");
+    const saved = { y: process.env.PAI_WORKERS_YAML, s: process.env.PAI_WORKERS_YAML_SNAPSHOT, h: process.env.PAI_HOME, t: process.env.TMPDIR, c: process.env.PAI_CONFIG_FILE };
+    process.env.PAI_HOME = home;
+    process.env.PAI_CONFIG_FILE = join(home, "config.json");
+    try {
+      pinWorkersYamlCopy(env, root);
+      expect(env.PAI_WORKERS_YAML).toBeTruthy();
+      writeFileSync(env.PAI_WORKERS_YAML!, "mode: balanced\n");
+      process.env.PAI_WORKERS_YAML = env.PAI_WORKERS_YAML;
+      process.env.PAI_WORKERS_YAML_SNAPSHOT = env.PAI_WORKERS_YAML_SNAPSHOT;
+      const scratch = join(mkdtempSync(join(tmpdir(), "pai-scratch-")), "claude");
+      mkdirSync(scratch, { recursive: true });
+      process.env.TMPDIR = scratch; // what run-env does for the worker
+      expect(readMode()).toBe("speed");
+    } finally {
+      for (const [k, v] of [["PAI_WORKERS_YAML", saved.y], ["PAI_WORKERS_YAML_SNAPSHOT", saved.s], ["PAI_HOME", saved.h], ["TMPDIR", saved.t], ["PAI_CONFIG_FILE", saved.c]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      if (env.PAI_WORKERS_YAML) rmSync(dirname(env.PAI_WORKERS_YAML), { recursive: true, force: true });
+      void live;
     }
   });
 

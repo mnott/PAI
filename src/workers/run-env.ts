@@ -181,6 +181,7 @@ export function pinWorkersYamlCopy(env: NodeJS.ProcessEnv, root: string = WORKER
     writeFileSync(copy, readFileSync(live), { mode: 0o600 });
     chmodSync(copy, 0o600);
     env.PAI_WORKERS_YAML = copy;
+    env.PAI_WORKERS_YAML_SNAPSHOT = copy;
   } catch {
     /* no copy: the guard still denies the mutating verbs */
   }
