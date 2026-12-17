@@ -756,12 +756,17 @@ if [ "$session_provider" = "anthropic" ]; then
     # Budget pace indicator for 7-day window
     # Compare actual usage vs linear expected usage based on elapsed time
     pace_dot=""
+    seven_expected=""
     if [ "$seven_reset_epoch" -gt 0 ] 2>/dev/null && [ -n "$seven_day_int" ]; then
         now_epoch=$(date +%s)
         window_secs=$((7 * 86400))
         remaining_secs=$((seven_reset_epoch - now_epoch))
         [ "$remaining_secs" -lt 0 ] && remaining_secs=0
         elapsed_secs=$((window_secs - remaining_secs))
+        # Linear expected usage: share of the 7-day window already elapsed.
+        seven_expected=$((elapsed_secs * 100 / window_secs))
+        [ "$seven_expected" -lt 0 ] && seven_expected=0
+        [ "$seven_expected" -gt 100 ] && seven_expected=100
         # Daily pace: actual spend/day vs the flat weekly share.
         # Budget = static 100/7 (not remaining capacity / remaining days): the
         # user reads "1d" as "what I may spend today", a fixed share of the
@@ -818,12 +823,23 @@ if [ "$session_provider" = "anthropic" ]; then
         fi
     fi
 
-    # Build usage suffix: 1d: ● 29% / 36% │ 7d: 91% → Fr. 08:00
+    # Build usage suffix: 1d: 29% / 14% │ 7d: 39% / 76% → Sa. 07:00
     # A window we could not read renders "?" — a gauge that admits it cannot
     # tell beats one reading 0% while the tank drains. The advisor mode word is
     # deliberately not rendered here; the whisper hook is where it acts.
     seven_label="7d: "
     seven_label="${seven_label}${seven_day_int:-?}%%"
+    if [ -n "$seven_expected" ]; then
+        seven_label="${seven_label} / ${seven_expected}%%"
+        # Colour by pace against the linear expectation (same bands as 1d).
+        if [ "$seven_day_int" -le $((seven_expected - 3)) ]; then
+            seven_color="$BRIGHT_GREEN"
+        elif [ "$seven_day_int" -le $((seven_expected + 2)) ]; then
+            seven_color="$BRIGHT_ORANGE"
+        else
+            seven_color="$BRIGHT_RED"
+        fi
+    fi
     [ -n "$seven_reset_fmt" ] && seven_label="${seven_label} → ${seven_reset_fmt}"
 
     usage_suffix=""
