@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { applyMode, applyModeToConfig, readMode, readSpeedChildren, writeMode } from "./mode.js";
+import { applyMode, applyModeToConfig, modeLine, readMode, readSpeedChildren, writeMode } from "./mode.js";
 import { routeRun } from "./policy.js";
 import { pinWorkersYamlCopy } from "./run-env.js";
 import type { WorkersConfig } from "./config.js";
@@ -271,5 +271,14 @@ describe("mode speed through routeRun", () => {
     expect(models(applyMode(tiers(), "speed", { isLocal, underOrchestrator: true }), "t2")[0]).toBe("anthropic/haiku");
     writeFileSync(y, "modes:\n  speed:\n    children: gpt\n");
     expect(() => readSpeedChildren(y)).toThrow(/modes.speed.children/);
+  });
+
+  it("modeLine names the configured speed child model", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pai-mode-"));
+    const y = join(dir, "workers.yaml");
+    writeFileSync(y, "mode: speed\nmodes:\n  speed:\n    children: sonnet\n");
+    expect(modeLine("speed", "config", y)).toContain("L1 children = anthropic/sonnet");
+    writeFileSync(y, "mode: speed\n");
+    expect(modeLine("speed", "config", y)).toContain("L1 children = anthropic/haiku");
   });
 });

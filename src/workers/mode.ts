@@ -29,7 +29,7 @@ export const DEFAULT_WORK_MODE: WorkMode = "balanced";
 
 /** What each mode means, one line each (help text, the MCP tool, `pai worker mode`). */
 export const MODE_SUMMARY: Record<WorkMode, string> = {
-  speed: "t2 = anthropic/sonnet first, L1 children = anthropic/haiku (modes.speed.children), no local model",
+  speed: "t2 = anthropic/sonnet first, L1 children = anthropic/haiku unless modes.speed.children says sonnet, no local model",
   balanced: "t2 = local first, anthropic/sonnet on takeover; L1 = anthropic/sonnet (default)",
   budget: "t2 = local only; cloud only as L1 and as takeover after a failed retry",
   local: "t1 and t2 = local first, no under-pace cloud lead; cloud only as takeover after a failed local retry",
@@ -135,8 +135,12 @@ export function applyMode(tiers: TierDef[], mode: WorkMode, ctx: ModeCtx): TierD
 }
 
 /** `pai worker mode` / status-line text: "mode: balanced (t2 = …)". */
-export function modeLine(mode: WorkMode, source: "urgency" | "config" = "config"): string {
-  return `mode: ${mode}${source === "urgency" ? " (urgency window)" : ""} — ${MODE_SUMMARY[mode]}`;
+export function modeLine(mode: WorkMode, source: "urgency" | "config" = "config", yamlPath?: string): string {
+  const summary =
+    mode === "speed"
+      ? `t2 = anthropic/sonnet first, L1 children = anthropic/${readSpeedChildren(yamlPath)} (modes.speed.children), no local model`
+      : MODE_SUMMARY[mode];
+  return `mode: ${mode}${source === "urgency" ? " (urgency window)" : ""} — ${summary}`;
 }
 
 /**
