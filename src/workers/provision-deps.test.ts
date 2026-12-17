@@ -166,4 +166,16 @@ describe("deps table", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("uv restore is frozen when uv.lock exists, today's commands without it", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "uvlock-"));
+    try {
+      writeFileSync(join(tmp, "pyproject.toml"), "[project]");
+      expect(restoreCommandsText(tmp)).toBe("uv sync --offline; uv sync");
+      writeFileSync(join(tmp, "uv.lock"), "");
+      expect(restoreCommandsText(tmp)).toBe("uv sync --offline --frozen; uv sync --frozen");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

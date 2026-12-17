@@ -27,7 +27,7 @@ import { probeRouter } from "../../router/supervisor.js";
 import { appendLedger } from "../ledger.js";
 import { ensureNoMcpConfig, ledgerPath } from "../paths.js";
 import { sandboxShimPath, slimProfileArgs, WORKER_BRIEF } from "../slim-profile.js";
-import { newWorkerId } from "../status.js";
+import { loadStatus, newWorkerId } from "../status.js";
 import { itermUuid, resolveSession, resolveSpawnerSession } from "../scope.js";
 import { applySessionProviderEnv } from "../session-provider.js";
 import { detectSessionName } from "../session-name.js";
@@ -223,6 +223,12 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
 
   // a resume takes over the old id's tree and runs against its repo
   const adopted = a.resumeOf ? adoptTree(logDir, a.resumeOf) : null;
+  if (a.resumeOf && !adopted) {
+    const o = loadStatus(logDir, a.resumeOf);
+    if (o && (o.resumedBy || o.branch || o.worktreeDir)) {
+      throw new Error(`worker ${a.resumeOf} once owned a worktree that cannot be adopted (${o.resumedBy ? `continued by ${o.resumedBy}` : "directory gone"}); refusing to start from the repo checkout. Resume the chain end instead`);
+    }
+  }
   const cont = adopted ? null : continuationStart(logDir, a.fallThroughOf);
   const cwd = adopted?.cwd ?? cont?.cwd ?? a.cwd ?? process.cwd();
   const term = await runTerm(a.opts?._hostTerm);

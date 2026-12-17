@@ -31,6 +31,13 @@ export interface DepSpec {
   depDirs: string[];
   /** Files inside a dep dir known to embed absolute paths (relative to the dep dir); the clone is checked against these only. Missing = fine. Without this list the dep dir clones unscanned. */
   pathFiles?: string[];
+  /** Lock file + commands used instead of `restore` when the lock exists: a restore must never rewrite a committed lock. */
+  locked?: { file: string; restore: string[][] };
+}
+
+/** The restore commands of `spec` for `dir`: the lock-preserving set when its lock file exists. */
+export function specRestore(spec: DepSpec, dir: string): string[][] {
+  return spec.locked && existsSync(join(dir, spec.locked.file)) ? spec.locked.restore : spec.restore;
 }
 
 export const DEP_SPECS: DepSpec[] = [
@@ -39,7 +46,7 @@ export const DEP_SPECS: DepSpec[] = [
   { manifests: ["pubspec.yaml"], restore: [["flutter", "pub", "get", "--offline"], ["flutter", "pub", "get"]], depDirs: [".dart_tool"], pathFiles: ["package_config.json", "package_graph.json"] },
   { manifests: ["Cargo.toml"], restore: [["cargo", "fetch", "--offline"], ["cargo", "fetch"]], depDirs: [] },
   { manifests: ["go.mod"], restore: [["go", "mod", "download"]], depDirs: [] },
-  { manifests: ["pyproject.toml", "uv.lock"], restore: [["uv", "sync", "--offline"], ["uv", "sync"]], depDirs: [] },
+  { manifests: ["pyproject.toml", "uv.lock"], restore: [["uv", "sync", "--offline"], ["uv", "sync"]], depDirs: [], locked: { file: "uv.lock", restore: [["uv", "sync", "--offline", "--frozen"], ["uv", "sync", "--frozen"]] } },
   { manifests: ["Gemfile"], restore: [["bundle", "install", "--local"], ["bundle", "install"]], depDirs: ["vendor"] },
   { manifests: ["Package.swift"], restore: [["swift", "package", "resolve"]], depDirs: [] },
 ];
@@ -51,7 +58,7 @@ const NEVER_CLONE_DIRS = [".venv"];
 export function restoreCommandsFor(dir: string): string[][] {
   const out: string[][] = [];
   for (const spec of DEP_SPECS) {
-    if (spec.manifests.some((m) => existsSync(join(dir, m)))) out.push(...spec.restore);
+    if (spec.manifests.some((m) => existsSync(join(dir, m)))) out.push(...specRestore(spec, dir));
   }
   return out;
 }
@@ -164,7 +171,7 @@ export function provisionDeps(logDir: string, id: string, cwd: string, wtDir: st
         const cloneable = spec.depDirs.filter((d) => !NEVER_CLONE_DIRS.includes(d));
         if (!cloneable.length) {
           const t0 = Date.now();
-          for (const cmd of spec.restore) {
+          for (const cmd of specRestore(spec, dir)) {
             try {
               execFileSync(cmd[0], cmd.slice(1), opts);
               note(`${spec.manifests[0]} deps restored via ${cmd.join(" ")} in ${Date.now() - t0}ms`);
@@ -192,7 +199,7 @@ export function provisionDeps(logDir: string, id: string, cwd: string, wtDir: st
               rmSync(dest, { recursive: true, force: true }); // half-copied
             }
           }
-          for (const cmd of spec.restore) {
+          for (const cmd of specRestore(spec, dir)) {
             try {
               execFileSync(cmd[0], cmd.slice(1), opts);
               note(`${dep} restored via ${cmd.join(" ")} in ${Date.now() - t0}ms`);

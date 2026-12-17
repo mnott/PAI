@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
-import { followSupersedeChain, mergeWorker, markResumed, worktreePath, WorkerRunningError } from "./worktree.js";
+import { adoptTree, followSupersedeChain, mergeWorker, markResumed, worktreePath, WorkerRunningError } from "./worktree.js";
 
 /** A sleep alive for the whole suite: its pid is the fake chain-end worker's live pid. */
 const LIVE_PID = Number(spawnSync("/bin/sh", ["-c", "sleep 600 >/dev/null 2>&1 & echo $!"], { encoding: "utf8" }).stdout.trim());
@@ -184,5 +184,16 @@ describe("merge follows the supersede chain", () => {
     markResumed(logDir, "src", "dst");
     expect(loadStatus(logDir, "src")?.resumedBy).toBe("dst");
     expect(loadStatus(logDir, "src")?.worktreeDir).toBeNull();
+  });
+
+  it("resuming an id whose tree moved resolves to the finished chain end and adopts its tree", () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "old");
+    makeWorker(repo, logDir, "end", { from: "worker/old" });
+    markResumed(logDir, "old", "end");
+    expect(adoptTree(logDir, "old")).toBeNull(); // the bug: the stale id owns nothing
+    const endId = followSupersedeChain(logDir, "old").id;
+    expect(endId).toBe("end");
+    expect(adoptTree(logDir, endId)?.branch).toBe("worker/end");
   });
 });
