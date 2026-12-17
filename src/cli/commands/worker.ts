@@ -634,9 +634,21 @@ const resumeCommand: CommandDef = {
   seeAlso: ["pai worker ps", "pai worker run"],
   run: (ctx) =>
     guard("pai worker ps   (lists worker ids)", async () => {
-      const id = ctx.args.ID as string;
+      let id = ctx.args.ID as string;
       const text = ctx.args.TEXT as string | undefined;
       const dir = logDir();
+      if (text !== undefined) {
+        const end = followSupersedeChain(dir, id).id;
+        if (end !== id) {
+          const st = loadStatus(dir, end);
+          if (st && (st.state === "running" || st.state === "queued")) {
+            process.stderr.write(`pai worker: ${end} is still running; use \`pai worker say ${end} …\`\n`);
+            return 1;
+          }
+          process.stderr.write(`pai worker: ${id} was continued by ${end}; resuming ${end}\n`);
+          id = end;
+        }
+      }
       if (text === undefined && loadStatus(dir, id)?.state === "deepfrozen") {
         // a deep-frozen worker (pai stop) continues through the same path as `pai resume <id>`
         const { deepResumeRun } = await import("./freeze.js");
