@@ -44,7 +44,7 @@ import { startDaemonRestartWatch } from "../daemon/daemon-restart.js";
 import { latestMergeGateLog, parseGateFailure, saveMergeGateLog } from "./gate-log.js";
 import { summarizeGateFailure } from "./helper-uses.js";
 import type { SmokeStartResult } from "./smoke-start.js";
-import { acquireMergeLock } from "./merge-lock.js";
+import { acquireMergeLock, mergeLockHeldBy } from "./merge-lock.js";
 import { asMergeReverted, mergeRevertedLine, MergeRevertedError } from "./merge-reverted.js";
 import { recordGitIdentity, restoreGitIdentity } from "./git-identity.js";
 import { parseKept } from "../testgov/kept.js";
@@ -2128,6 +2128,7 @@ function configuredMergeVerify(): string | undefined {
 }
 
 const MERGE_KEEP = "merge in progress:";
+const UNMERGED_KEEP_DAYS = 14;
 
 /**
  * The recorded start branch of a worker started inside an L1's worktree is that L1's branch (worker/<id>).
@@ -3634,6 +3635,8 @@ function archiveOrphanBranch(repo: string, branch: string, dryRun: boolean): { a
     return { kept: "branch is gone" };
   }
   let archive = archiveRefAt(repo, tip);
+  // a worktree archive (gc of an old unmerged run) leaves the branch: it keeps the commits
+  if (archive && !landedOnMain(repo, tip)) return { kept: "kept: commits not on main" };
   if (!archive) {
     let inMain = false;
     try {
@@ -3723,6 +3726,8 @@ export interface GcEntry {
   knowledge?: Knowledge;
   /** one line per file copied into the main checkout */
   salvaged?: string[];
+  /** dry run with report: bytes the worktree frees */
+  bytes?: number;
   /** sha of a detached HEAD fast-forwarded onto the branch before archiving */
   adopted?: string;
 }
@@ -3837,7 +3842,7 @@ export function showArchivedFiles(logDir: string, id: string, path?: string, out
  * checkout, then remove worktree and branch.
  * Throws, with the worktree untouched, when anything cannot be salvaged.
  */
-export function archiveWorktree(logDir: string, id: string, dir: string, branch: string): ArchiveResult {
+export function archiveWorktree(logDir: string, id: string, dir: string, branch: string, keepBranch = false): ArchiveResult {
   const target = `refs/pai-archive/${id}`;
   // The shared object store and refs live in the main repo; the recorded cwd
   // may be another worker's worktree that gc already removed.
@@ -3934,7 +3939,7 @@ export function archiveWorktree(logDir: string, id: string, dir: string, branch:
     // best effort
   }
   git(repo, ["worktree", "remove", "--force", dir]);
-  if (hasBranch) git(repo, ["branch", "-D", branch]);
+  if (hasBranch && !keepBranch) git(repo, ["branch", "-D", branch]);
   removeScratch(id);
   return { archive: target, knowledge, salvaged: notes };
 }
@@ -4099,12 +4104,38 @@ export function setKeep(logDir: string, target: string, reason: string | null): 
 }
 
 /**
+ * A `merge in progress: <id>` marker is stale when no live process holds the merge lock for <id>
+ * and that run's merge ended (merged, failed, discarded) or the marker is older than 24 h.
+ * Any other marker text stays authoritative.
+ */
+export function staleMergeMarker(logDir: string, dir: string, marker: string, now = Date.now()): boolean {
+  if (!marker.startsWith(MERGE_KEEP)) return false;
+  const mid = marker.slice(MERGE_KEEP.length).trim();
+  if (mid && mergeLockHeldBy(dir, mid)) return false;
+  const st = mid ? loadStatus(logDir, mid) : null;
+  if (st && (st.merged || st.state === "failed" || st.state === "discarded")) return true;
+  try {
+    return now - statSync(join(dir, KEEP_FILE)).mtimeMs > STALE_HOURS * 3_600_000;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Why gc must leave `dir` alone: a `.pai-keep` marker, or a running process with its cwd inside.
  * The one check every gc path calls; logs WORKER-GC-KEEP unless `dryRun`.
  */
 export function gcKeepReason(logDir: string, id: string, dir: string, dryRun: boolean): string | null {
   let reason: string | null = null;
-  const marker = keepMarker(dir);
+  let marker = keepMarker(dir);
+  if (marker !== null && staleMergeMarker(logDir, dir, marker)) {
+    if (!dryRun) {
+      rmSync(join(dir, KEEP_FILE), { force: true });
+      appendLedger(ledgerPath(logDir), "WORKER-GC-STALE-MARKER", { id, marker });
+      console.error(`stale merge marker removed: ${id} (${marker})`);
+    }
+    marker = null;
+  }
   if (marker !== null) reason = `kept: .pai-keep: ${marker}`;
   else {
     const pid = busyPid(dir);
@@ -4393,6 +4424,16 @@ export function gcWorktrees(
   const statuses = loadStatuses(logDir);
   const owned = new Set(statuses.map((s) => ownedTree(s)?.dir).filter((d): d is string => !!d).map((d) => resolve(d)));
   let gcWhy = "gc";
+  const endOf = (st: WorkerStatus): number => {
+    try { return Math.floor(statSync(statusPath(logDir, st.id)).mtimeMs); } catch { return now; }
+  };
+  const unmergedBranch = (dir: string, branch: string, st: WorkerStatus): boolean => {
+    try {
+      const repo = owningRepo(dir, st.cwd);
+      git(repo, ["rev-parse", "--verify", `refs/heads/${branch}`]);
+      return !landedOnMain(repo, git(repo, ["rev-parse", `refs/heads/${branch}`]));
+    } catch { return false; }
+  };
   const archive = (id: string, dir: string, branch: string, st: WorkerStatus | null): void => {
     // `pai clean --apply`: exactly the trees its dry run listed, nothing else
     if (only && !only.has(id)) return;
@@ -4400,10 +4441,12 @@ export function gcWorktrees(
     if (!isRealWorktree(dir)) return void out.push({ id, skipped: "not a worktree" });
     const why = gcKeepReason(logDir, id, dir, dryRun);
     if (why) return void out.push({ id, skipped: why });
-    if (dryRun) return void out.push(report ? { id, archive: target, knowledge: worktreeKnowledge(logDir, id, dir) } : { id, archive: target });
+    if (dryRun) return void out.push(report ? { id, archive: target, knowledge: worktreeKnowledge(logDir, id, dir), bytes: dirBytes(dir) } : { id, archive: target });
     try {
       const adopted = adoptDetachedHead(dir, branch);
-      const res = archiveWorktree(logDir, id, dir, branch);
+      // finished > 14 d with commits not on main: the branch keeps the work, only the worktree goes
+      const keepBranch = !!st && !st.merged && now - endOf(st) > UNMERGED_KEEP_DAYS * 86_400_000 && unmergedBranch(dir, branch, st);
+      const res = archiveWorktree(logDir, id, dir, branch, keepBranch);
       if (st) saveStatus(logDir, { ...st, branch: null, worktreeDir: null, archived: target });
       appendLedger(ledgerPath(logDir), "WORKER-GC", { id, archive: target, why: gcWhy });
       out.push({ id, archive: target, ...(res.salvaged.length ? { salvaged: res.salvaged } : {}), ...(adopted ? { adopted } : {}) });

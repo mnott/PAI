@@ -76,3 +76,14 @@ export async function acquireMergeLock(cwd: string, id: string, opts: MergeLockO
     await new Promise((r) => setTimeout(r, opts.pollMs ?? 500));
   }
 }
+
+/** True when a live process holds the merge lock of `dir`'s repo for worker `id`. */
+export function mergeLockHeldBy(dir: string, id: string, alive: (pid: number) => boolean = (p) => pidAlive(p)): boolean {
+  try {
+    const common = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", timeout: 30_000 }).trim();
+    const l = readLock(join(common, MERGE_LOCK_FILE));
+    return !!l && l.id === id && alive(l.pid);
+  } catch {
+    return false;
+  }
+}
