@@ -407,3 +407,75 @@ describe("assertNotScratchCwd", () => {
     expect(() => assertNotScratchCwd(root, ["Edit"])).not.toThrow();
   });
 });
+
+describe("worktree gc stale markers and old trees", () => {
+  const commit = (dir: string, f: string): void => {
+    writeFileSync(join(dir, f), "x");
+    git(dir, "add", f);
+    git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "work");
+  };
+
+  it("stale merge marker (merge ended) + dirty tree: marker removed, work salvaged, tree removed", async () => {
+    const { logDir, repo, tree } = fixture();
+    const dir = tree("w-stale");
+    commit(dir, "a.txt");
+    writeFileSync(join(dir, "dirty.txt"), "d");
+    writeFileSync(join(dir, ".pai-keep"), "merge in progress: w-other\n");
+    status(logDir, "w-stale", { cwd: repo, worktreeDir: dir, branch: "worker/w-stale" }, 20);
+    status(logDir, "w-other", { cwd: repo, merged: true }, 20);
+    const { gcWorktrees } = await import("./worktree.js");
+    const dry = gcWorktrees(logDir, 24, true, NOW, true);
+    expect(dry.find((r) => r.id === "w-stale")?.archive).toBeTruthy();
+    expect(existsSync(join(dir, ".pai-keep"))).toBe(true);
+    const res = gcWorktrees(logDir, 24, false, NOW, true);
+    expect(res.find((r) => r.id === "w-stale")?.archive).toBeTruthy();
+    expect(existsSync(dir)).toBe(false);
+    expect(git(repo, "show", "refs/pai-archive/w-stale:dirty.txt")).toBe("d");
+  });
+
+  it("a marker older than 24 h is stale even when the merge status is unknown", async () => {
+    const { logDir, repo, tree } = fixture();
+    const dir = tree("w-old");
+    writeFileSync(join(dir, ".pai-keep"), "merge in progress: w-gone\n");
+    age(join(dir, ".pai-keep"), 3);
+    status(logDir, "w-old", { cwd: repo, worktreeDir: dir, branch: "worker/w-old" }, 20);
+    const { gcWorktrees } = await import("./worktree.js");
+    gcWorktrees(logDir, 24, false, NOW, true);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("a live merge (lock held by a live pid for that id) keeps the tree", async () => {
+    const { logDir, repo, tree } = fixture();
+    const dir = tree("w-live");
+    writeFileSync(join(dir, ".pai-keep"), "merge in progress: w-live\n");
+    age(join(dir, ".pai-keep"), 3);
+    writeFileSync(join(repo, ".git", "pai-merge.lock"), JSON.stringify({ pid: process.pid, id: "w-live", started: NOW }));
+    status(logDir, "w-live", { cwd: repo, worktreeDir: dir, branch: "worker/w-live" }, 20);
+    const { gcWorktrees } = await import("./worktree.js");
+    const res = gcWorktrees(logDir, 24, false, NOW, true);
+    expect(existsSync(dir)).toBe(true);
+    expect(res.some((r) => r.id === "w-live" && /merge in progress/.test(r.skipped ?? ""))).toBe(true);
+  });
+
+  it("a non-merge marker stays authoritative", async () => {
+    const { logDir, repo, tree } = fixture();
+    const dir = tree("w-hand");
+    writeFileSync(join(dir, ".pai-keep"), "Metal kernel source tree\n");
+    age(join(dir, ".pai-keep"), 30);
+    status(logDir, "w-hand", { cwd: repo, worktreeDir: dir, branch: "worker/w-hand" }, 20);
+    const { gcWorktrees } = await import("./worktree.js");
+    gcWorktrees(logDir, 24, false, NOW, true);
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it("old tree with unmerged commits: worktree removed, branch kept", async () => {
+    const { logDir, repo, tree } = fixture();
+    const dir = tree("w-unm");
+    commit(dir, "u.txt");
+    status(logDir, "w-unm", { cwd: repo, worktreeDir: dir, branch: "worker/w-unm" }, 20);
+    const { gcWorktrees } = await import("./worktree.js");
+    gcWorktrees(logDir, 24, false, NOW, true);
+    expect(existsSync(dir)).toBe(false);
+    expect(git(repo, "rev-parse", "--verify", "refs/heads/worker/w-unm")).toMatch(/^[0-9a-f]{40}$/);
+  });
+});

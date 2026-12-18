@@ -91,6 +91,10 @@ export async function runWorkerGc(logDir: string, o: WorkerGcOptions, out: (s: s
   const done = res.filter((r) => r.archive);
   const kept = res.filter((r) => r.skipped);
   const files = done.reduce((n, r) => n + (r.salvaged?.filter((l) => l.startsWith("salvaged ")).length ?? 0), 0);
+  if (dryRun) {
+    const bytes = done.reduce((n, r) => n + (r.bytes ?? 0), 0);
+    out(`would free ${done.length} worktree(s), ${(bytes / 1024 ** 3).toFixed(1)} GB`);
+  }
   out(
     `${done.length} ${dryRun ? "would be archived" : "archived"}, salvaged ${files} file(s), kept ${kept.length}` +
       (kept.length ? ` (${kept.map((r) => `${r.id}${r.repoName ? ` [${r.repoName}]` : ""}: ${r.skipped}`).join("; ")})` : "")
