@@ -129,7 +129,7 @@ const hhmm = (s: string | undefined): string => {
 };
 
 /** The block message for a claim the live state does not back, or null (no claim, or the claim holds). */
-export function claimedRunningMessage(text: string, workers: WorkerStatus[], panes: { worker: string }[], tickets: Set<string> = new Set(), now: number = Date.now()): string | null {
+export function claimedRunningMessage(text: string, workers: WorkerStatus[], panes: { worker: string }[], tickets: Set<string> = new Set(), now: number = Date.now(), all?: WorkerStatus[]): string | null {
   if (!claimsRunning(text)) return null;
   const p = params();
   // queued = waiting for a slot: state "queued", or running with a queue ticket (the "in line" row of pai worker ps)
@@ -137,7 +137,8 @@ export function claimedRunningMessage(text: string, workers: WorkerStatus[], pan
   const isQueued = (w: WorkerStatus): boolean => !startingNow(w, now) && (w.state === "queued" || inLineForSlot(w, tickets));
   const running = workers.filter((w) => (w.state === "running" || startingNow(w, now)) && !isQueued(w));
   const queued = workers.filter(isQueued);
-  const named = (text.match(new RegExp(p.worker_id, "g")) ?? []).map((id) => workers.find((w) => w.id === id)).find((w) => w);
+  // a named id resolves against ALL worker statuses: a worker of another session named by id is running work too
+  const named = (text.match(new RegExp(p.worker_id, "g")) ?? []).map((id) => (all ?? workers).find((w) => w.id === id) ?? workers.find((w) => w.id === id)).find((w) => w);
   const tail = "Say that exactly, or start what you claimed.";
   if (named) {
     if (isQueued(named)) {
@@ -171,16 +172,17 @@ export function workersOfSession(logDir: string, term: string, all: WorkerStatus
 }
 
 /** This session's worker statuses and open panes; null when they cannot be read (the hook then passes). */
-export function liveStateForSession(logDir: string, term: string, claudeSession = ""): { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string> } | null {
+export function liveStateForSession(logDir: string, term: string, claudeSession = ""): { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string>; all?: WorkerStatus[] } | null {
   try {
-    const workers = workersOfSession(logDir, term, loadStatuses(logDir), claudeSession);
+    const statuses = loadStatuses(logDir);
+    const workers = workersOfSession(logDir, term, statuses, claudeSession);
     const panes: { worker: string }[] = [...loadRegistry(logDir, scopeKey(term))];
     const tickets = new Set(queueRows(logDir, {}, undefined, workers).map((q) => q.id));
     // a live `pai pane run` job of this session is running work too
     for (const r of livePaneRuns(logDir, term, claudeSession)) panes.push({ worker: r.id });
     // a `pai worker run` of this session that has not written its status file yet is starting, not absent
-    for (const pid of startingLaunchers(loadStatuses(logDir), claudePidOf())) panes.push({ worker: `pane-launch-${pid}` });
-    return { workers, panes, tickets };
+    for (const pid of startingLaunchers(statuses, claudePidOf())) panes.push({ worker: `pane-launch-${pid}` });
+    return { workers, panes, tickets, all: statuses };
   } catch {
     return null;
   }
@@ -210,7 +212,7 @@ export function stopDecision(
   logDir: string,
   stopHookActive: boolean,
   env: NodeJS.ProcessEnv = process.env,
-  live: (logDir: string, term: string, claudeSession?: string) => { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string> } | null = liveStateForSession,
+  live: (logDir: string, term: string, claudeSession?: string) => { workers: WorkerStatus[]; panes: { worker: string }[]; tickets?: Set<string>; all?: WorkerStatus[] } | null = liveStateForSession,
   claudeSession = "",
 ): { decision: "block"; reason: string } | null {
   if (stopHookActive || isWorkerSession(env)) return null;
@@ -221,7 +223,7 @@ export function stopDecision(
     if (dispositionOf(ap, text, env) !== "enforce") return null;
     const state = live(logDir, term, claudeSession);
     if (!state) return null;
-    const reason = claimedRunningMessage(text, state.workers, state.panes, state.tickets);
+    const reason = claimedRunningMessage(text, state.workers, state.panes, state.tickets, Date.now(), state.all);
     return reason ? { decision: "block", reason } : null;
   } catch {
     return null;

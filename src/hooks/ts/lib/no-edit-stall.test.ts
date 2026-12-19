@@ -781,8 +781,8 @@ describe("claimed-running Stop check", () => {
   const W = (id: string, o: Partial<WorkerStatus> = {}): WorkerStatus => ({ id, pid: 1, label: "x", state: "running", turns: 3, started: "2026-12-07 10:00:00", updated: "2026-12-07 10:05:00", ...o }) as WorkerStatus;
   const say = (t: string): string[] => [JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: t }] } })];
   const CLAIM = "The fix is now running as a worker.";
-  const dec = (text: string, workers: WorkerStatus[], tickets: string[] = [], active = false, env: NodeJS.ProcessEnv = {}) =>
-    stopDecision(say(text), "t", "/nonexistent", active, env, () => ({ workers, panes: [], tickets: new Set(tickets) }));
+  const dec = (text: string, workers: WorkerStatus[], tickets: string[] = [], active = false, env: NodeJS.ProcessEnv = {}, all?: WorkerStatus[]) =>
+    stopDecision(say(text), "t", "/nonexistent", active, env, () => ({ workers, panes: [], tickets: new Set(tickets), all }));
 
   it("claim and nothing live blocks", () => {
     expect(dec(CLAIM, [])?.reason).toContain("nothing of this session runs");
@@ -799,6 +799,14 @@ describe("claimed-running Stop check", () => {
   it("claim naming a worker that failed blocks naming the rc", () => {
     const id = "20261207-100000-2";
     expect(dec(`${CLAIM} ${id}`, [W(id, { state: "failed", rc: 1 })])?.reason).toContain("rc=1");
+  });
+  it("claim naming a running worker of another session passes", () => {
+    const id = "20261219-113152-51898";
+    expect(dec(`${CLAIM} ${id}`, [], [], false, {}, [W(id)])).toBeNull();
+  });
+  it("claim naming a worker of another session that ended blocks naming the rc", () => {
+    const id = "20261219-113152-51898";
+    expect(dec(`${CLAIM} ${id}`, [], [], false, {}, [W(id, { state: "done", rc: 0 })])?.reason).toContain("ended rc=0");
   });
   it("no claim passes", () => {
     expect(dec("The build finished and all tests pass.", [])).toBeNull();
