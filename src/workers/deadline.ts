@@ -105,14 +105,27 @@ export function deadlinePromptLine(limit: RunLimit): string {
   );
 }
 
+/**
+ * The deadline a budget implies: the run's start + budgetMin active minutes (build-gate waits slide it).
+ * null when the status has no budget or no parsable start. Low Power stretch lives only in the armed timer's
+ * deadlineAt, so callers take the larger of this and the stored deadline.
+ */
+export function budgetDeadline(s: Pick<WorkerStatus, "started" | "budgetMin" | "blockedMs">, minutes: number | null | undefined = s.budgetMin): number | null {
+  if (!minutes) return null;
+  const t = Date.parse((s.started ?? "").replace(" ", "T"));
+  return Number.isFinite(t) ? t + minutes * 60_000 + (s.blockedMs ?? 0) : null;
+}
+
 /** ps column: "36s left", "12m left", "1h05m left" for running; "OVERDUE ..." for overdue; "timed out" for stopped; null otherwise. */
 export function deadlineLabel(
-  s: Pick<WorkerStatus, "state" | "deadlineAt" | "timedOut">,
+  s: Pick<WorkerStatus, "state" | "deadlineAt" | "timedOut"> & Partial<Pick<WorkerStatus, "started" | "budgetMin" | "blockedMs">>,
   now: number = Date.now()
 ): string | null {
   if (s.timedOut) return "timed out";
   if (s.state !== "running" || !s.deadlineAt) return null;
-  const secs = Math.abs(s.deadlineAt - now) / 1_000;
+  // repair on read: a deadline stuck below the budget's own (a stale checkpoint) is never shown as overdue
+  const deadlineAt = Math.max(s.deadlineAt, budgetDeadline({ started: s.started ?? "", budgetMin: s.budgetMin, blockedMs: s.blockedMs }) ?? 0);
+  const secs = Math.abs(deadlineAt - now) / 1_000;
   let label: string;
   if (secs < 60) {
     label = `${Math.floor(secs)}s`;
@@ -123,7 +136,7 @@ export function deadlineLabel(
     const mins = Math.floor((secs % 3600) / 60);
     label = `${hours}h${String(mins).padStart(2, "0")}m`;
   }
-  return s.deadlineAt >= now ? `${label} left` : `OVERDUE ${label}`;
+  return deadlineAt >= now ? `${label} left` : `OVERDUE ${label}`;
 }
 
 /** Grace between SIGTERM and SIGKILL. */

@@ -19,7 +19,7 @@
 import { cpus, loadavg } from "node:os";
 import { appendLedger } from "./ledger.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
-import type { RunLimit } from "./deadline.js";
+import { budgetDeadline, type RunLimit } from "./deadline.js";
 import { parseDuration } from "./policy.js";
 
 /** workers.timeBudget: the opening allowance, the doubling factor, the ceiling. */
@@ -181,7 +181,7 @@ export function fireBudget(
 
 /**
  * `pai worker extend` on a live run: the allowance and the hard wall both rise to the new minutes (capped at
- * workers.timeBudget.cap); the deadline moves by the added minutes, so waits already slid into it are kept.
+ * workers.timeBudget.cap); the deadline is recomputed from the run's start + the new budget (never old deadline + delta).
  */
 export function applyHandExtend(st: WorkerStatus, minutes: number, cap: number): { minutes: number; capped: boolean } {
   // an explicit hand extend may pass the cap up to the run's own hard limit (max-minutes)
@@ -189,13 +189,11 @@ export function applyHandExtend(st: WorkerStatus, minutes: number, cap: number):
   const m = Math.min(minutes, ceil);
   const prev = st.budgetMin ?? 0;
   st.budgetMin = m;
-  if (st.maxMinutes && m > st.maxMinutes && st.deadlineAt) {
-    st.deadlineAt += (m - st.maxMinutes) * 60_000;
-    st.maxMinutes = m;
-  } else if (prev && m > prev && st.deadlineAt) {
-    // the wall already allows it, but ps' deadline is the budget checkpoint's: it moves by the added minutes
-    st.deadlineAt += (m - prev) * 60_000;
-  }
+  const bd = budgetDeadline(st);
+  const raised = !!st.deadlineAt && ((!!st.maxMinutes && m > st.maxMinutes) || (!!prev && m >= prev));
+  if (st.maxMinutes && m > st.maxMinutes) st.maxMinutes = m;
+  // the deadline comes from the budget itself (start + minutes), never old deadline + delta
+  if (raised) st.deadlineAt = Math.max(st.deadlineAt!, bd ?? 0) || st.deadlineAt;
   return { minutes: m, capped: m < minutes };
 }
 

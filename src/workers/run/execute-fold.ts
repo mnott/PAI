@@ -55,7 +55,7 @@ import { repairAndValidateAg2, validateAg2 } from "../agentish.js";
 import { preambleLine } from "../preamble.js";
 import { armResultGrace, leftoverNote } from "../result-grace.js";
 import { createResultFold } from "./event-fold.js";
-import { armDeadline } from "../deadline.js";
+import { armDeadline, budgetDeadline } from "../deadline.js";
 import { speedProbe } from "../speed-scale.js";
 import { fireHandoff, handoffLimit } from "./handoff.js";
 import { budgetCheck, budgetLimit, distinctTestRuns, fireBudget, pollWall, type BudgetSnapshot } from "../time-budget.js";
@@ -514,8 +514,8 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
         fireBudget(status, ledger, { ...d, minutes: "minutes" in d ? d.minutes : budgetMin! });
         if (d.action === "extend") {
           budgetMin = d.minutes;
-          // ps counts the allowance from its start like a minutes-based limit
-          status.deadlineAt = Date.now() + d.minutes * 60_000;
+          // ps counts the allowance from the run's start (active time) like a minutes-based limit
+          status.deadlineAt = budgetDeadline(status, d.minutes) ?? Date.now() + d.minutes * 60_000;
           budgetPrev = cur;
           budgetPrevAt = Date.now();
           reanchorBudget();
