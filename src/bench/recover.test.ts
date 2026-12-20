@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 
 let dir: string;
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "bench-recover-")); });
+beforeEach(() => { dir = mkdtempSync(join(existsSync("/tmp") ? "/tmp" : tmpdir(), "br-")); });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 /** run recover_real_rep exactly like run.ts does: argv + env only, no interpolation (bash >=5.3 array quirks are part of what this pins) */
@@ -80,7 +80,7 @@ describe("recover_real_rep grades a stopped real rep from the work dir", () => {
     const res = spawnSync("npx", ["tsx", "-e", `
       import { writeStoppedResult } from "file://${join(process.cwd(), "src", "bench", "run.ts")}";
       writeStoppedResult({ dir: "${dir}", key: "gyro-s2" }, "${join(process.cwd(), "bench")}", "real", 1, { reason: "IDLE", detail: "900s without worker activity" }, 7925);
-    `], { stdio: "ignore" });
+    `], { stdio: "ignore", env: { ...process.env, TMPDIR: dir } });
     expect(res.status).toBe(0);
     const r = JSON.parse(readFileSync(join(dir, "results", "real", "gyro-s2", "rep1.json"), "utf8"));
     expect(r.status).toBe("stopped");
@@ -102,7 +102,7 @@ describe("recover_real_rep grades a stopped real rep from the work dir", () => {
     const res = spawnSync("npx", ["tsx", "-e", `
       import { writeStoppedResult } from "file://${join(process.cwd(), "src", "bench", "run.ts")}";
       writeStoppedResult({ dir: "${dir}", key: "inj" }, "${join(process.cwd(), "bench")}", "real", 1, { reason: "IDLE", detail: ${JSON.stringify(detail)} }, 60);
-    `], { stdio: "ignore", env: { ...process.env, TASKS: 'a $(touch "' + marker + '")' } });
+    `], { stdio: "ignore", env: { ...process.env, TMPDIR: dir, TASKS: 'a $(touch "' + marker + '")' } });
     expect(res.status).toBe(0);
     const r = JSON.parse(readFileSync(join(dir, "results", "real", "inj", "rep1.json"), "utf8"));
     expect(r.error).toBe(`watchdog-stopped: IDLE ${detail}`); // stored verbatim
