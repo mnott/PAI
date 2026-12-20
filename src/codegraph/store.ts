@@ -10,6 +10,12 @@ export type SymbolKind =
   | "function" | "method" | "class" | "struct" | "protocol"
   | "interface" | "enum" | "type" | "variable" | "route";
 
+/** Where an edge came from: every edge carries its origin so inferred facts stay distinguishable. */
+export type RefSource = "parser" | "lsp" | "model-inferred" | "runtime-trace";
+
+/** Withdrawn edges older than this are pruned at swap time. */
+export const WITHDRAWN_RETENTION_MS = 30 * 24 * 3600 * 1000;
+
 export type RefKind = "call" | "import" | "extends" | "implements" | "references";
 
 /** A file row plus its freshly extracted symbols and refs, written atomically. */
@@ -20,6 +26,8 @@ export interface FileRecord {
   contentHash: string;
   mtime: number;
   size: number;
+  /** git HEAD at index time ('' when not a git repo); stamped on the file's edges */
+  commit?: string;
   symbols: SymbolRecord[];
   refs: RefRecord[];
 }
@@ -42,6 +50,8 @@ export interface RefRecord {
   toName: string;
   kind: RefKind;
   line: number;
+  /** default 'parser' */
+  source?: RefSource;
 }
 
 export interface CodeFileRow {
@@ -79,6 +89,46 @@ export interface RefRow {
   fromFile: string;
   /** name of the symbol the ref sits in, null for file-level refs */
   fromSymbol: string | null;
+  source: RefSource;
+  /** 0..1: 1.0 = resolved uniquely, lower = bare name or ambiguous */
+  confidence: number;
+  /** epoch ms */
+  firstSeen: number;
+  lastSeen: number;
+  seenCommit: string;
+}
+
+/** An edge that disappeared from the graph (kept 30 days, never deleted at once). */
+export interface WithdrawnRef {
+  fromFile: string;
+  fromSymbol: string | null;
+  toName: string;
+  kind: string;
+  line: number;
+  source: RefSource;
+  confidence: number;
+  firstSeen: number;
+  lastSeen: number;
+  withdrawnAt: number;
+  withdrawnCommit: string;
+}
+
+/** Time-bound activity, kept apart from the lasting structure in code_refs. */
+export interface ActivityRecord {
+  kind: "worker_run" | "session_edit";
+  actorId: string;
+  file: string;
+  /** qualified name, null for file-level activity */
+  symbol: string | null;
+  commitSha: string;
+  /** epoch ms */
+  at: number;
+}
+
+/** What one staged build applied at swap time. */
+export interface BuildResult {
+  brokenRefIds: number[];
+  withdrawn: number;
 }
 
 export interface CodeGraphStats {
@@ -124,7 +174,28 @@ export interface CodeGraphStore extends CodeSummaryStore {
    *  Takes the paths in batches so a whole-repo wipe is a handful of set-based
    *  statements, not one delete per file. Returns the ids of refs that pointed
    *  at deleted symbols and must be re-resolved. */
-  deleteFiles(repoRoot: string, paths: string[]): Promise<{ brokenRefIds: number[] }>;
+  deleteFiles(repoRoot: string, paths: string[], commit?: string): Promise<{ brokenRefIds: number[] }>;
+
+  /** Start a staged build: discards stale staging rows of the repo, returns the build id.
+   *  Nothing staged is visible to any live query until commitBuild. */
+  beginBuild(repoRoot: string, commit: string): Promise<string>;
+  /** Stage a file (replaces any earlier staged version of the same path). */
+  stageFile(buildId: string, file: FileRecord): Promise<void>;
+  stageDeletes(buildId: string, paths: string[]): Promise<void>;
+  /** Stage a whole-repo wipe (--force); the rebuilt files keep first_seen of matching edges. */
+  stageClear(buildId: string): Promise<void>;
+  /** Swap: apply every staged op to the live tables in ONE transaction, move edges absent from
+   *  the new build to code_refs_withdrawn, prune old withdrawn rows, bump last_seen of the rest. */
+  commitBuild(buildId: string): Promise<BuildResult>;
+  /** Drop the staged rows of a build; the live graph is untouched. */
+  abortBuild(buildId: string): Promise<void>;
+  /** Withdrawn edges, newest first. */
+  listWithdrawn(repoRoot: string, opts?: { file?: string; limit?: number }): Promise<WithdrawnRef[]>;
+
+  /** Append activity rows (worker runs, session edits). */
+  recordActivity(repoRoot: string, rows: ActivityRecord[]): Promise<void>;
+  /** Who changed this when: newest first, by file and/or symbol. */
+  activityFor(repoRoot: string, opts?: { file?: string; symbol?: string; limit?: number }): Promise<ActivityRecord[]>;
 
   /** Wipe every row of a repo (files + their symbols/refs) in one set-based
    *  transaction — the --force path. No brokenRefIds: every ref of the repo is
@@ -167,7 +238,7 @@ export interface CodeGraphStore extends CodeSummaryStore {
   setRefTarget(refId: number, symbolId: number | null): Promise<void>;
 
   /** Batched setRefTarget: one statement per chunk, not one per ref. */
-  setRefTargets(pairs: Array<{ refId: number; symbolId: number }>): Promise<void>;
+  setRefTargets(pairs: Array<{ refId: number; symbolId: number; confidence?: number }>): Promise<void>;
 
   /** Ids of refs with no resolved target (bare to_name kept). */
   unresolvedRefIds(repoRoot: string): Promise<number[]>;

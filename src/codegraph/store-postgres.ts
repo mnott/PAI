@@ -7,13 +7,17 @@
  * uses (storage/postgres/helpers.ts buildPgTsQuery).
  */
 
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { ensureCodeGraphSchemaPostgres } from "./schema-postgres.js";
 import { symbolFtsText, splitIdentifierWords } from "./fts.js";
 import { sanitize } from "./sanitize.js";
+import { randomUUID } from "node:crypto";
+import { EdgeCarry, type OldEdge } from "./edges.js";
+import { WITHDRAWN_RETENTION_MS } from "./store.js";
 import type {
   CodeGraphStore, CodeFileRow, CodeGraphStats, FileRecord, RefRow,
   ResolvedRefRow, SymbolRow, TripleSpec, TripleRow, SummaryRow,
+  ActivityRecord, BuildResult, WithdrawnRef, RefSource,
 } from "./store.js";
 
 /** Sanitize one query parameter: strings lose NUL/lone surrogates, the rest pass through. */
@@ -33,6 +37,7 @@ interface SymDbRow {
 interface RefDbRow {
   id: number; kind: string; line: number; to_name: string; to_symbol_id: number | null;
   from_file: string; from_symbol: string | null;
+  source?: string; confidence?: number; first_seen?: string | number; last_seen?: string | number; seen_commit?: string;
   t_name: string | null; t_qualified_name: string | null; t_kind: string | null;
   t_file: string | null; t_file_id: number | null; t_start_line: number | null;
   t_end_line: number | null; t_signature: string | null; t_exported: boolean | null;
@@ -66,11 +71,14 @@ function mapRef(r: RefDbRow): ResolvedRefRow {
   return {
     id: r.id, kind: r.kind, line: r.line, toName: r.to_name, toSymbolId: r.to_symbol_id,
     fromFile: r.from_file, fromSymbol: r.from_symbol, target,
+    source: (r.source ?? "parser") as RefSource, confidence: r.confidence ?? 0.5,
+    firstSeen: Number(r.first_seen ?? 0), lastSeen: Number(r.last_seen ?? 0), seenCommit: r.seen_commit ?? "",
   };
 }
 
 const REF_SELECT = `
   SELECT cr.id, cr.kind, cr.line, cr.to_name, cr.to_symbol_id,
+         cr.source, cr.confidence, cr.first_seen, cr.last_seen, cr.seen_commit,
          cf.path AS from_file, fs.qualified_name AS from_symbol,
          ts.name AS t_name, ts.qualified_name AS t_qualified_name, ts.kind AS t_kind,
          tf.path AS t_file, tf.id AS t_file_id, ts.start_line AS t_start_line,
@@ -106,9 +114,54 @@ export class PostgresCodeGraphStore implements CodeGraphStore {
 
   async upsertFile(repoRoot: string, file: FileRecord): Promise<{ fileId: number; brokenRefIds: number[] }> {
     await this.ensure();
+    return this.tx((client) => this.writeFile(client, repoRoot, file, undefined));
+  }
+
+  /** run `fn` in one transaction on its own connection */
+  private async tx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      const out = await fn(client);
+      await client.query("COMMIT");
+      return out;
+    } catch (e) {
+      try { await client.query("ROLLBACK"); } catch { /* dead connection */ }
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async edgesWhere(client: PoolClient, where: string, params: unknown[]): Promise<OldEdge[]> {
+    const r = await client.query(
+      `SELECT cf.path AS "fromFile", fs.qualified_name AS "fromSymbol", cr.to_name AS "toName", cr.kind, cr.line, cr.source,
+              cr.confidence, cr.first_seen AS "firstSeen", cr.last_seen AS "lastSeen"
+       FROM code_refs cr JOIN code_files cf ON cf.id = cr.from_file_id
+       LEFT JOIN code_symbols fs ON fs.id = cr.from_symbol_id WHERE ${where} ORDER BY cr.id`, params);
+    return r.rows.map((x) => ({ ...x, firstSeen: Number(x.firstSeen), lastSeen: Number(x.lastSeen) }));
+  }
+
+  private async withdraw(client: PoolClient, repoRoot: string, edges: OldEdge[], commit: string, now: number): Promise<void> {
+    for (let i = 0; i < edges.length; i += 500) {
+      const chunk = edges.slice(i, i + 500);
+      const params: unknown[] = [];
+      const rows = chunk.map((e, j) => {
+        const o = j * 12;
+        params.push(sanitize(repoRoot), sanitize(e.fromFile), e.fromSymbol == null ? null : sanitize(e.fromSymbol), sanitize(e.toName), sanitize(e.kind), e.line, e.source, e.confidence, e.firstSeen, e.lastSeen, now, sanitize(commit));
+        return `(${Array.from({ length: 12 }, (_, k) => `$${o + k + 1}`).join(",")})`;
+      });
+      await client.query(
+        `INSERT INTO code_refs_withdrawn (repo_root, from_file, from_symbol, to_name, kind, line, source, confidence, first_seen, last_seen, withdrawn_at, withdrawn_commit) VALUES ${rows.join(",")}`, params);
+    }
+  }
+
+  /** The file write inside an open transaction: carries first_seen of surviving edges, withdraws the rest. */
+  private async writeFile(client: PoolClient, repoRoot: string, file: FileRecord, preOld: OldEdge[] | undefined): Promise<{ fileId: number; brokenRefIds: number[] }> {
+    {
+      const commit = file.commit ?? "";
+      const now = Date.now();
+      let old: OldEdge[] = preOld ?? [];
       const existing = await client.query<{ id: number }>(
         "SELECT id FROM code_files WHERE repo_root = $1 AND path = $2",
         [sanitize(repoRoot), sanitize(file.path)],
@@ -121,6 +174,7 @@ export class PostgresCodeGraphStore implements CodeGraphStore {
           [fileId],
         );
         brokenRefIds = broken.rows.map((r) => r.id);
+        old = await this.edgesWhere(client, "cr.from_file_id = $1", [fileId]);
         await client.query("DELETE FROM code_files WHERE id = $1", [fileId]);
       }
 
@@ -151,28 +205,25 @@ export class PostgresCodeGraphStore implements CodeGraphStore {
         for (const row of r.rows) symbolIds.push(row.id);
       }
 
+      const carry = new EdgeCarry(old);
       for (let i = 0; i < file.refs.length; i += 1000) {
         const chunk = file.refs.slice(i, i + 1000);
         const params: unknown[] = [];
         const rows = chunk.map((ref, j) => {
-          const o = j * 6;
+          const o = j * 10;
           const fromSymbolId = ref.fromSymbolIndex != null ? symbolIds[ref.fromSymbolIndex] ?? null : null;
-          params.push(sanitize(repoRoot), fileId, fromSymbolId, sanitize(ref.toName), sanitize(ref.kind), ref.line);
-          return `($${o + 1},$${o + 2},$${o + 3},$${o + 4},$${o + 5},$${o + 6})`;
+          const prev = carry.take(ref.fromSymbolIndex != null ? file.symbols[ref.fromSymbolIndex]?.qualifiedName ?? null : null, ref.toName, ref.kind);
+          params.push(sanitize(repoRoot), fileId, fromSymbolId, sanitize(ref.toName), sanitize(ref.kind), ref.line, ref.source ?? "parser", prev?.firstSeen ?? now, now, sanitize(commit));
+          return `($${o + 1},$${o + 2},$${o + 3},$${o + 4},$${o + 5},$${o + 6},$${o + 7},0.5,$${o + 8},$${o + 9},$${o + 10})`;
         });
         await client.query(
-          `INSERT INTO code_refs (repo_root, from_file_id, from_symbol_id, to_name, kind, line) VALUES ${rows.join(",")}`,
+          `INSERT INTO code_refs (repo_root, from_file_id, from_symbol_id, to_name, kind, line, source, confidence, first_seen, last_seen, seen_commit) VALUES ${rows.join(",")}`,
           params,
         );
       }
-
-      await client.query("COMMIT");
+      if (brokenRefIds.length) await client.query("UPDATE code_refs SET confidence = 0.5 WHERE id = ANY($1::int[]) AND to_symbol_id IS NULL", [brokenRefIds]);
+      await this.withdraw(client, repoRoot, carry.leftover(), commit, now);
       return { fileId, brokenRefIds };
-    } catch (e) {
-      try { await client.query("ROLLBACK"); } catch { /* dead connection */ }
-      throw e;
-    } finally {
-      client.release();
     }
   }
 
@@ -183,12 +234,15 @@ export class PostgresCodeGraphStore implements CodeGraphStore {
    * code_symbols/code_refs plus GIN fts_vector maintenance once per call, and
    * on --force that ran 1393 times (11 min at 0.6% CPU — Postgres-bound).
    */
-  async deleteFiles(repoRoot: string, paths: string[]): Promise<{ brokenRefIds: number[] }> {
+  async deleteFiles(repoRoot: string, paths: string[], commit = ""): Promise<{ brokenRefIds: number[] }> {
     await this.ensure();
     if (paths.length === 0) return { brokenRefIds: [] };
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
+    return this.tx((client) => this.deleteTx(client, repoRoot, paths, commit));
+  }
+
+  private async deleteTx(client: PoolClient, repoRoot: string, paths: string[], commit: string): Promise<{ brokenRefIds: number[] }> {
+    {
+      const now = Date.now();
       const brokenRefIds: number[] = [];
       for (let i = 0; i < paths.length; i += DELETE_BATCH) {
         const batch = paths.slice(i, i + DELETE_BATCH);
@@ -199,16 +253,111 @@ export class PostgresCodeGraphStore implements CodeGraphStore {
           [sanitize(repoRoot), av(batch)],
         );
         for (const r of broken.rows) brokenRefIds.push(r.id);
+        await this.withdraw(client, repoRoot, await this.edgesWhere(client, "cf.repo_root = $1 AND cf.path = ANY($2::text[])", [sanitize(repoRoot), av(batch)]), commit, now);
         await client.query("DELETE FROM code_files WHERE repo_root = $1 AND path = ANY($2::text[])", [sanitize(repoRoot), av(batch)]);
       }
-      await client.query("COMMIT");
+      if (brokenRefIds.length) await client.query("UPDATE code_refs SET confidence = 0.5 WHERE id = ANY($1::int[]) AND to_symbol_id IS NULL", [brokenRefIds]);
       return { brokenRefIds };
-    } catch (e) {
-      try { await client.query("ROLLBACK"); } catch { /* dead connection */ }
-      throw e;
-    } finally {
-      client.release();
     }
+  }
+
+  async beginBuild(repoRoot: string, commit: string): Promise<string> {
+    await this.ensure();
+    // stale staging of an interrupted earlier run is discarded here
+    await this.pool.query("DELETE FROM code_build_stage WHERE repo_root = $1", [sanitize(repoRoot)]);
+    const id = randomUUID();
+    await this.pool.query("INSERT INTO code_build_stage (build_id, repo_root, seq, op, commit_sha) VALUES ($1, $2, 0, 'begin', $3)", [id, sanitize(repoRoot), sanitize(commit)]);
+    return id;
+  }
+
+  private async stage(buildId: string, op: string, path: string, payload: string): Promise<void> {
+    await this.ensure();
+    const r = await this.pool.query(
+      `INSERT INTO code_build_stage (build_id, repo_root, seq, op, path, payload, commit_sha)
+       SELECT $1, repo_root, (SELECT COALESCE(MAX(seq), 0) + 1 FROM code_build_stage WHERE build_id = $1), $2, $3, $4, commit_sha
+       FROM code_build_stage WHERE build_id = $1 AND seq = 0`, [buildId, op, sanitize(path), sanitize(payload)]);
+    if (!r.rowCount) throw new Error(`unknown build ${buildId}`);
+  }
+  async stageFile(buildId: string, file: FileRecord): Promise<void> { await this.stage(buildId, "file", file.path, JSON.stringify(file)); }
+  async stageDeletes(buildId: string, paths: string[]): Promise<void> { if (paths.length) await this.stage(buildId, "delete", "", JSON.stringify(paths)); }
+  async stageClear(buildId: string): Promise<void> { await this.stage(buildId, "clear", "", ""); }
+  async abortBuild(buildId: string): Promise<void> {
+    await this.ensure();
+    await this.pool.query("DELETE FROM code_build_stage WHERE build_id = $1", [buildId]);
+  }
+
+  async commitBuild(buildId: string): Promise<BuildResult> {
+    await this.ensure();
+    return this.tx(async (client) => {
+      const ops = (await client.query<{ op: string; payload: string; repo_root: string; commit_sha: string }>(
+        "SELECT op, payload, repo_root, commit_sha FROM code_build_stage WHERE build_id = $1 ORDER BY seq", [buildId])).rows;
+      if (ops.length === 0) throw new Error(`unknown build ${buildId}`);
+      const repoRoot = ops[0].repo_root;
+      const commit = ops[0].commit_sha;
+      const now = Date.now();
+      const count = async () => Number((await client.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM code_refs_withdrawn WHERE repo_root = $1", [repoRoot])).rows[0].n);
+      const before = await count();
+      const broken: number[] = [];
+      let cleared: Map<string, OldEdge[]> | null = null;
+      for (const o of ops) {
+        if (o.op === "clear") {
+          cleared = new Map();
+          for (const e of await this.edgesWhere(client, "cr.repo_root = $1", [repoRoot])) {
+            const l = cleared.get(e.fromFile); if (l) l.push(e); else cleared.set(e.fromFile, [e]);
+          }
+          await client.query("DELETE FROM code_refs WHERE repo_root = $1", [repoRoot]);
+          await client.query("DELETE FROM code_symbols WHERE repo_root = $1", [repoRoot]);
+          await client.query("DELETE FROM code_files WHERE repo_root = $1", [repoRoot]);
+        } else if (o.op === "delete") {
+          broken.push(...(await this.deleteTx(client, repoRoot, JSON.parse(o.payload) as string[], commit)).brokenRefIds);
+        } else if (o.op === "file") {
+          const file = { ...(JSON.parse(o.payload) as FileRecord), commit };
+          const pre = cleared?.get(file.path);
+          cleared?.delete(file.path);
+          broken.push(...(await this.writeFile(client, repoRoot, file, pre)).brokenRefIds);
+        }
+      }
+      if (cleared) for (const edges of cleared.values()) await this.withdraw(client, repoRoot, edges, commit, now);
+      await client.query("UPDATE code_refs SET last_seen = $1, seen_commit = $2 WHERE repo_root = $3 AND last_seen < $1", [now, commit, repoRoot]);
+      await client.query("DELETE FROM code_refs_withdrawn WHERE withdrawn_at < $1", [now - WITHDRAWN_RETENTION_MS]);
+      await client.query("DELETE FROM code_build_stage WHERE build_id = $1", [buildId]);
+      return { brokenRefIds: broken, withdrawn: Math.max(0, (await count()) - before) };
+    });
+  }
+
+  async listWithdrawn(repoRoot: string, opts: { file?: string; limit?: number } = {}): Promise<WithdrawnRef[]> {
+    await this.ensure();
+    const params: unknown[] = [sanitize(repoRoot)];
+    let sql = "SELECT * FROM code_refs_withdrawn WHERE repo_root = $1";
+    if (opts.file) { params.push(sanitize(opts.file)); sql += ` AND from_file = $${params.length}`; }
+    params.push(opts.limit ?? 100);
+    const r = await this.pool.query(`${sql} ORDER BY withdrawn_at DESC, id DESC LIMIT $${params.length}`, params);
+    return r.rows.map((x) => ({
+      fromFile: x.from_file, fromSymbol: x.from_symbol ?? null, toName: x.to_name, kind: x.kind, line: x.line,
+      source: x.source as RefSource, confidence: x.confidence, firstSeen: Number(x.first_seen), lastSeen: Number(x.last_seen),
+      withdrawnAt: Number(x.withdrawn_at), withdrawnCommit: x.withdrawn_commit,
+    }));
+  }
+
+  async recordActivity(repoRoot: string, rows: ActivityRecord[]): Promise<void> {
+    await this.ensure();
+    for (const r of rows) {
+      await this.pool.query(
+        `INSERT INTO code_activity (repo_root, kind, actor_id, file, symbol, commit_sha, at) VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (repo_root, kind, actor_id, file, symbol, commit_sha) DO NOTHING`,
+        [sanitize(repoRoot), r.kind, sanitize(r.actorId), sanitize(r.file), sanitize(r.symbol ?? ""), sanitize(r.commitSha), r.at]);
+    }
+  }
+
+  async activityFor(repoRoot: string, opts: { file?: string; symbol?: string; limit?: number } = {}): Promise<ActivityRecord[]> {
+    await this.ensure();
+    const params: unknown[] = [sanitize(repoRoot)];
+    let sql = "SELECT kind, actor_id, file, symbol, commit_sha, at FROM code_activity WHERE repo_root = $1";
+    if (opts.file) { params.push(sanitize(opts.file)); sql += ` AND file = $${params.length}`; }
+    if (opts.symbol) { params.push(sanitize(opts.symbol)); sql += ` AND symbol = $${params.length}`; }
+    params.push(opts.limit ?? 50);
+    const r = await this.pool.query(`${sql} ORDER BY at DESC, id DESC LIMIT $${params.length}`, params);
+    return r.rows.map((x) => ({ kind: x.kind, actorId: x.actor_id, file: x.file, symbol: x.symbol || null, commitSha: x.commit_sha, at: Number(x.at) }));
   }
 
   /** One transaction, three set-based deletes — refs first so inbound
@@ -355,17 +504,17 @@ export class PostgresCodeGraphStore implements CodeGraphStore {
 
   async setRefTarget(refId: number, symbolId: number | null): Promise<void> {
     await this.ensure();
-    await this.pool.query("UPDATE code_refs SET to_symbol_id = $1 WHERE id = $2", [symbolId, refId]);
+    await this.pool.query("UPDATE code_refs SET to_symbol_id = $1, confidence = $3 WHERE id = $2", [symbolId, refId, symbolId == null ? 0.5 : 1.0]);
   }
 
-  async setRefTargets(pairs: Array<{ refId: number; symbolId: number }>): Promise<void> {
+  async setRefTargets(pairs: Array<{ refId: number; symbolId: number; confidence?: number }>): Promise<void> {
     if (pairs.length === 0) return;
     await this.ensure();
     for (let i = 0; i < pairs.length; i += 5000) {
       const chunk = pairs.slice(i, i + 5000);
       await this.pool.query(
-        "UPDATE code_refs SET to_symbol_id = v.sid FROM (SELECT unnest($1::int[]) AS rid, unnest($2::int[]) AS sid) v WHERE code_refs.id = v.rid",
-        [chunk.map((x) => x.refId), chunk.map((x) => x.symbolId)],
+        "UPDATE code_refs SET to_symbol_id = v.sid, confidence = v.conf FROM (SELECT unnest($1::int[]) AS rid, unnest($2::int[]) AS sid, unnest($3::real[]) AS conf) v WHERE code_refs.id = v.rid",
+        [chunk.map((x) => x.refId), chunk.map((x) => x.symbolId), chunk.map((x) => x.confidence ?? 1.0)],
       );
     }
   }

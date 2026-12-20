@@ -11,12 +11,16 @@ import type { Database } from "better-sqlite3";
 import { CODEGRAPH_SQLITE_SQL, CODE_SUMMARIES_SQLITE_SQL } from "./schema-sqlite.js";
 import { symbolFtsText } from "./fts.js";
 import { debugUnit } from "./yield.js";
+import { WITHDRAWN_RETENTION_MS } from "./store.js";
+import { randomUUID } from "node:crypto";
+import { EdgeCarry, type OldEdge } from "./edges.js";
 
 /** rows (symbols + refs) per SQLite write transaction of a large file; ~10-30 ms each */
 const WRITE_CHUNK_ROWS = 150;
 import type {
   CodeGraphStore, CodeFileRow, CodeGraphStats, FileRecord, RefRecord, RefRow, SymbolRecord,
   ResolvedRefRow, SymbolRow, TripleSpec, TripleRow, SummaryRow,
+  ActivityRecord, BuildResult, WithdrawnRef, RefSource,
 } from "./store.js";
 
 /** Paths per delete statement in deleteFiles (same bound as the Postgres store). */
@@ -34,6 +38,7 @@ interface FileDbRow {
 interface RefDbRow {
   id: number; kind: string; line: number; to_name: string; to_symbol_id: number | null;
   from_file: string; from_symbol: string | null;
+  source?: string; confidence?: number; first_seen?: number; last_seen?: number; seen_commit?: string;
   t_name?: string; t_qualified_name?: string; t_kind?: string;
   t_file?: string; t_file_id?: number; t_start_line?: number; t_end_line?: number;
   t_signature?: string; t_exported?: number;
@@ -65,11 +70,14 @@ function mapRef(r: RefDbRow): ResolvedRefRow {
   return {
     id: r.id, kind: r.kind, line: r.line, toName: r.to_name, toSymbolId: r.to_symbol_id,
     fromFile: r.from_file, fromSymbol: r.from_symbol, target,
+    source: (r.source ?? "parser") as RefSource, confidence: r.confidence ?? 0.5,
+    firstSeen: Number(r.first_seen ?? 0), lastSeen: Number(r.last_seen ?? 0), seenCommit: r.seen_commit ?? "",
   };
 }
 
 const REF_SELECT = `
   SELECT cr.id, cr.kind, cr.line, cr.to_name, cr.to_symbol_id,
+         cr.source, cr.confidence, cr.first_seen, cr.last_seen, cr.seen_commit,
          cf.path AS from_file, fs.qualified_name AS from_symbol,
          ts.name AS t_name, ts.qualified_name AS t_qualified_name, ts.kind AS t_kind,
          tf.path AS t_file, tf.id AS t_file_id, ts.start_line AS t_start_line,
@@ -115,6 +123,16 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
     if (!this.db.prepare("SELECT 1 FROM pragma_table_info('code_symbols') WHERE name='doc'").get()) {
       this.db.exec("ALTER TABLE code_symbols ADD COLUMN doc TEXT NOT NULL DEFAULT ''");
     }
+    // edge provenance columns (guarded: SQLite has no ADD COLUMN IF NOT EXISTS)
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('code_refs') WHERE name='first_seen'").get()) {
+      this.db.exec(`ALTER TABLE code_refs ADD COLUMN source TEXT NOT NULL DEFAULT 'parser';
+        ALTER TABLE code_refs ADD COLUMN confidence REAL NOT NULL DEFAULT 0.5;
+        ALTER TABLE code_refs ADD COLUMN first_seen INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE code_refs ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE code_refs ADD COLUMN seen_commit TEXT NOT NULL DEFAULT '';`);
+      const now = Date.now();
+      this.db.prepare("UPDATE code_refs SET confidence = CASE WHEN to_symbol_id IS NOT NULL THEN 1.0 ELSE 0.5 END, first_seen = ?, last_seen = ?").run(now, now);
+    }
     for (const [name, sql] of [
       ["code_symbols_ai", `CREATE TRIGGER code_symbols_ai AFTER INSERT ON code_symbols BEGIN
         INSERT INTO code_symbols_fts (rowid, search_text) VALUES (new.id, new.search_text); END`],
@@ -136,13 +154,14 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
     // a small file is one atomic transaction; a large one is written in bounded
     // transactions with a yield between, so no single commit holds the daemon loop
     if (file.symbols.length + file.refs.length <= WRITE_CHUNK_ROWS) {
-      return debugUnit(`write ${file.path}`, file.symbols.length + file.refs.length, () => this.writeFile(repoRoot, file, file.symbols, file.refs).result);
+      return debugUnit(`write ${file.path}`, file.symbols.length + file.refs.length, () => this.writeFile(repoRoot, file, file.symbols, file.refs, undefined, true).result);
     }
     const first = debugUnit(`write ${file.path} chunk`, WRITE_CHUNK_ROWS, () =>
       // placeholder hash/mtime: a crash between chunks leaves a row the next
       // index run sees as changed, and the re-upsert replaces it whole
-      this.writeFile(repoRoot, { ...file, contentHash: "", mtime: 0 }, file.symbols.slice(0, WRITE_CHUNK_ROWS), []));
+      this.writeFile(repoRoot, { ...file, contentHash: "", mtime: 0 }, file.symbols.slice(0, WRITE_CHUNK_ROWS), [], undefined, false));
     const { fileId } = first.result;
+    const now = Date.now();
     const symbolIds = first.symbolIds;
     for (let i = WRITE_CHUNK_ROWS; i < file.symbols.length; i += WRITE_CHUNK_ROWS) {
       await new Promise<void>((r) => setImmediate(r));
@@ -152,16 +171,20 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
     for (let i = 0; i < file.refs.length; i += WRITE_CHUNK_ROWS) {
       await new Promise<void>((r) => setImmediate(r));
       const chunk = file.refs.slice(i, i + WRITE_CHUNK_ROWS);
-      debugUnit(`write ${file.path} chunk`, chunk.length, () => this.insertRefs(repoRoot, fileId, chunk, symbolIds));
+      debugUnit(`write ${file.path} chunk`, chunk.length, () => this.insertRefs(repoRoot, fileId, chunk, symbolIds, file.symbols, first.carry, file.commit ?? "", now));
     }
+    this.withdraw(repoRoot, first.carry.leftover(), file.commit ?? "", now);
     this.db.prepare("UPDATE code_files SET content_hash = ?, mtime = ? WHERE id = ?").run(file.contentHash, file.mtime, fileId);
     return first.result;
   }
 
   /** One transaction: replace the file row and insert the given rows. */
-  private writeFile(repoRoot: string, file: FileRecord, symbols: SymbolRecord[], refs: RefRecord[]): { result: { fileId: number; brokenRefIds: number[] }; symbolIds: number[] } {
+  private writeFile(repoRoot: string, file: FileRecord, symbols: SymbolRecord[], refs: RefRecord[], preOld: OldEdge[] | undefined, finalize: boolean): { result: { fileId: number; brokenRefIds: number[] }; symbolIds: number[]; carry: EdgeCarry } {
     const db = this.db;
+    const commit = file.commit ?? "";
+    const now = Date.now();
     return db.transaction(() => {
+      let old: OldEdge[] = preOld ?? [];
       const existing = db
         .prepare("SELECT id FROM code_files WHERE repo_root = ? AND path = ?")
         .get(repoRoot, file.path) as { id: number } | undefined;
@@ -176,6 +199,7 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
              WHERE s.file_id = ?`
           )
           .all(existing.id) as Array<{ id: number }>).map((r) => r.id);
+        old = this.edgesOfFile(existing.id);
         // deleting the file row cascades to its symbols and outgoing refs;
         // inbound refs keep their rows with to_symbol_id NULL'd (FK SET NULL)
         db.prepare("DELETE FROM code_files WHERE id = ?").run(existing.id);
@@ -189,8 +213,11 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
         .run(repoRoot, file.path, file.language, file.contentHash, file.mtime, file.size, Date.now());
       const fileId = Number(info.lastInsertRowid);
       const symbolIds = this.insertSymbols(repoRoot, fileId, symbols);
-      this.insertRefs(repoRoot, fileId, refs, symbolIds);
-      return { result: { fileId, brokenRefIds }, symbolIds };
+      const carry = new EdgeCarry(old);
+      this.insertRefs(repoRoot, fileId, refs, symbolIds, file.symbols, carry, commit, now);
+      if (brokenRefIds.length) this.demote(brokenRefIds);
+      if (finalize) this.withdraw(repoRoot, carry.leftover(), commit, now);
+      return { result: { fileId, brokenRefIds }, symbolIds, carry };
     })();
   }
 
@@ -207,25 +234,68 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
     ).lastInsertRowid)))();
   }
 
-  private insertRefs(repoRoot: string, fileId: number, refs: RefRecord[], symbolIds: number[]): void {
+  private insertRefs(repoRoot: string, fileId: number, refs: RefRecord[], symbolIds: number[], symbols: SymbolRecord[], carry: EdgeCarry, commit: string, now: number): void {
     const db = this.db;
     const insertRef = db.prepare(
-      `INSERT INTO code_refs (repo_root, from_file_id, from_symbol_id, to_name, kind, line)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT INTO code_refs (repo_root, from_file_id, from_symbol_id, to_name, kind, line, source, confidence, first_seen, last_seen, seen_commit)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0.5, ?, ?, ?)`
     );
     db.transaction(() => {
       for (const ref of refs) {
         const fromSymbolId = ref.fromSymbolIndex != null ? symbolIds[ref.fromSymbolIndex] ?? null : null;
-        insertRef.run(repoRoot, fileId, fromSymbolId, ref.toName, ref.kind, ref.line);
+        const prev = carry.take(ref.fromSymbolIndex != null ? symbols[ref.fromSymbolIndex]?.qualifiedName ?? null : null, ref.toName, ref.kind);
+        insertRef.run(repoRoot, fileId, fromSymbolId, ref.toName, ref.kind, ref.line, ref.source ?? "parser", prev?.firstSeen ?? now, now, commit);
       }
     })();
   }
 
+  /** outgoing edges of one file row, for carry-over / withdrawal */
+  private edgesOfFile(fileId: number): OldEdge[] {
+    return (this.db.prepare(
+      `SELECT cf.path AS fromFile, fs.qualified_name AS fromSymbol, cr.to_name AS toName, cr.kind, cr.line, cr.source,
+              cr.confidence, cr.first_seen AS firstSeen, cr.last_seen AS lastSeen
+       FROM code_refs cr JOIN code_files cf ON cf.id = cr.from_file_id
+       LEFT JOIN code_symbols fs ON fs.id = cr.from_symbol_id WHERE cr.from_file_id = ? ORDER BY cr.id`,
+    ).all(fileId) as OldEdge[]);
+  }
+
+  /** every edge of a repo grouped by source file (the --force snapshot) */
+  private edgesOfRepo(repoRoot: string): Map<string, OldEdge[]> {
+    const rows = this.db.prepare(
+      `SELECT cf.path AS fromFile, fs.qualified_name AS fromSymbol, cr.to_name AS toName, cr.kind, cr.line, cr.source,
+              cr.confidence, cr.first_seen AS firstSeen, cr.last_seen AS lastSeen
+       FROM code_refs cr JOIN code_files cf ON cf.id = cr.from_file_id
+       LEFT JOIN code_symbols fs ON fs.id = cr.from_symbol_id WHERE cr.repo_root = ? ORDER BY cr.id`,
+    ).all(repoRoot) as OldEdge[];
+    const m = new Map<string, OldEdge[]>();
+    for (const r of rows) { const l = m.get(r.fromFile); if (l) l.push(r); else m.set(r.fromFile, [r]); }
+    return m;
+  }
+
+  private withdraw(repoRoot: string, edges: OldEdge[], commit: string, now: number): void {
+    if (edges.length === 0) return;
+    const ins = this.db.prepare(
+      `INSERT INTO code_refs_withdrawn (repo_root, from_file, from_symbol, to_name, kind, line, source, confidence, first_seen, last_seen, withdrawn_at, withdrawn_commit)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const e of edges) ins.run(repoRoot, e.fromFile, e.fromSymbol, e.toName, e.kind, e.line, e.source, e.confidence, e.firstSeen, e.lastSeen, now, commit);
+  }
+
+  /** refs whose target was just removed: no longer resolved, confidence back to the bare-name level */
+  private demote(ids: number[]): void {
+    const st = this.db.prepare("UPDATE code_refs SET confidence = 0.5 WHERE id = ? AND to_symbol_id IS NULL");
+    for (const id of ids) st.run(id);
+  }
+
   /** Batched like the Postgres store's: one statement per DELETE_BATCH paths. */
-  async deleteFiles(repoRoot: string, paths: string[]): Promise<{ brokenRefIds: number[] }> {
+  async deleteFiles(repoRoot: string, paths: string[], commit = ""): Promise<{ brokenRefIds: number[] }> {
     this.ensure();
+    return this.deleteFilesTx(repoRoot, paths, commit);
+  }
+
+  private deleteFilesTx(repoRoot: string, paths: string[], commit: string): { brokenRefIds: number[] } {
     if (paths.length === 0) return { brokenRefIds: [] };
     const db = this.db;
+    const now = Date.now();
     return db.transaction(() => {
       const broken: number[] = [];
       for (let i = 0; i < paths.length; i += DELETE_BATCH) {
@@ -239,10 +309,126 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
           )
           .all(repoRoot, ...batch) as Array<{ id: number }>;
         for (const r of rows) broken.push(r.id);
+        const gone = db.prepare(`SELECT id FROM code_files WHERE repo_root = ? AND path IN (${placeholders})`).all(repoRoot, ...batch) as Array<{ id: number }>;
+        for (const g of gone) this.withdraw(repoRoot, this.edgesOfFile(g.id), commit, now);
         db.prepare(`DELETE FROM code_files WHERE repo_root = ? AND path IN (${placeholders})`).run(repoRoot, ...batch);
       }
+      this.demote(broken);
       return { brokenRefIds: broken };
     })();
+  }
+
+  async beginBuild(repoRoot: string, commit: string): Promise<string> {
+    this.ensure();
+    // stale staging of an interrupted earlier run is discarded here
+    this.db.prepare("DELETE FROM code_build_stage WHERE repo_root = ?").run(repoRoot);
+    const id = randomUUID();
+    this.db.prepare("INSERT INTO code_build_stage (build_id, repo_root, seq, op, commit_sha) VALUES (?, ?, 0, 'begin', ?)").run(id, repoRoot, commit);
+    return id;
+  }
+
+  private stage(buildId: string, op: string, path: string, payload: string): void {
+    const head = this.db.prepare("SELECT repo_root, commit_sha FROM code_build_stage WHERE build_id = ? AND seq = 0").get(buildId) as { repo_root: string; commit_sha: string } | undefined;
+    if (!head) throw new Error(`unknown build ${buildId}`);
+    this.db.prepare(
+      `INSERT INTO code_build_stage (build_id, repo_root, seq, op, path, payload, commit_sha)
+       VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM code_build_stage WHERE build_id = ?), ?, ?, ?, ?)`,
+    ).run(buildId, head.repo_root, buildId, op, path, payload, head.commit_sha);
+  }
+
+  async stageFile(buildId: string, file: FileRecord): Promise<void> {
+    this.ensure();
+    this.stage(buildId, "file", file.path, JSON.stringify(file));
+  }
+
+  async stageDeletes(buildId: string, paths: string[]): Promise<void> {
+    this.ensure();
+    if (paths.length) this.stage(buildId, "delete", "", JSON.stringify(paths));
+  }
+
+  async stageClear(buildId: string): Promise<void> {
+    this.ensure();
+    this.stage(buildId, "clear", "", "");
+  }
+
+  async abortBuild(buildId: string): Promise<void> {
+    this.ensure();
+    this.db.prepare("DELETE FROM code_build_stage WHERE build_id = ?").run(buildId);
+  }
+
+  async commitBuild(buildId: string): Promise<BuildResult> {
+    this.ensure();
+    const db = this.db;
+    // One explicit transaction, but the loop yields between ops (a 7k-symbol swap held the
+    // daemon loop 2 s as one synchronous block). Other connections (WAL) see nothing until COMMIT.
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const ops = db.prepare("SELECT seq, op, path, payload, repo_root, commit_sha FROM code_build_stage WHERE build_id = ? ORDER BY seq").all(buildId) as Array<{ seq: number; op: string; path: string; payload: string; repo_root: string; commit_sha: string }>;
+      if (ops.length === 0) throw new Error(`unknown build ${buildId}`);
+      const repoRoot = ops[0].repo_root;
+      const commit = ops[0].commit_sha;
+      const now = Date.now();
+      const broken: number[] = [];
+      let cleared: Map<string, OldEdge[]> | null = null;
+      const withdrawnBefore = (db.prepare("SELECT COUNT(*) AS n FROM code_refs_withdrawn WHERE repo_root = ?").get(repoRoot) as { n: number }).n;
+      let sliceStart = Date.now();
+      for (const o of ops) {
+        if (Date.now() - sliceStart > 25) { await new Promise<void>((r) => setImmediate(r)); sliceStart = Date.now(); }
+        if (o.op === "clear") {
+          cleared = this.edgesOfRepo(repoRoot);
+          db.prepare("DELETE FROM code_refs WHERE repo_root = ?").run(repoRoot);
+          db.prepare("DELETE FROM code_symbols WHERE repo_root = ?").run(repoRoot);
+          db.prepare("DELETE FROM code_files WHERE repo_root = ?").run(repoRoot);
+        } else if (o.op === "delete") {
+          const paths = JSON.parse(o.payload) as string[];
+          broken.push(...this.deleteFilesTx(repoRoot, paths, commit).brokenRefIds);
+        } else if (o.op === "file") {
+          const file = { ...(JSON.parse(o.payload) as FileRecord), commit };
+          const pre = cleared?.get(file.path);
+          cleared?.delete(file.path);
+          broken.push(...this.writeFile(repoRoot, file, file.symbols, file.refs, pre, true).result.brokenRefIds);
+        }
+      }
+      if (cleared) for (const edges of cleared.values()) this.withdraw(repoRoot, edges, commit, now);
+      db.prepare("UPDATE code_refs SET last_seen = ?, seen_commit = ? WHERE repo_root = ? AND last_seen < ?").run(now, commit, repoRoot, now);
+      db.prepare("DELETE FROM code_refs_withdrawn WHERE withdrawn_at < ?").run(now - WITHDRAWN_RETENTION_MS);
+      db.prepare("DELETE FROM code_build_stage WHERE build_id = ?").run(buildId);
+      const after = (db.prepare("SELECT COUNT(*) AS n FROM code_refs_withdrawn WHERE repo_root = ?").get(repoRoot) as { n: number }).n;
+      db.exec("COMMIT");
+      return { brokenRefIds: broken, withdrawn: Math.max(0, after - withdrawnBefore) };
+    } catch (e) {
+      if (db.inTransaction) db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
+  async listWithdrawn(repoRoot: string, opts: { file?: string; limit?: number } = {}): Promise<WithdrawnRef[]> {
+    this.ensure();
+    const rows = this.db.prepare(
+      `SELECT * FROM code_refs_withdrawn WHERE repo_root = ? ${opts.file ? "AND from_file = ?" : ""} ORDER BY withdrawn_at DESC, id DESC LIMIT ?`,
+    ).all(...(opts.file ? [repoRoot, opts.file, opts.limit ?? 100] : [repoRoot, opts.limit ?? 100])) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      fromFile: r.from_file as string, fromSymbol: (r.from_symbol as string | null) ?? null, toName: r.to_name as string,
+      kind: r.kind as string, line: r.line as number, source: r.source as RefSource, confidence: r.confidence as number,
+      firstSeen: Number(r.first_seen), lastSeen: Number(r.last_seen), withdrawnAt: Number(r.withdrawn_at), withdrawnCommit: r.withdrawn_commit as string,
+    }));
+  }
+
+  async recordActivity(repoRoot: string, rows: ActivityRecord[]): Promise<void> {
+    this.ensure();
+    const ins = this.db.prepare(
+      `INSERT OR IGNORE INTO code_activity (repo_root, kind, actor_id, file, symbol, commit_sha, at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    this.db.transaction(() => { for (const r of rows) ins.run(repoRoot, r.kind, r.actorId, r.file, r.symbol ?? "", r.commitSha, r.at); })();
+  }
+
+  async activityFor(repoRoot: string, opts: { file?: string; symbol?: string; limit?: number } = {}): Promise<ActivityRecord[]> {
+    this.ensure();
+    const where = ["repo_root = ?"]; const params: (string | number)[] = [repoRoot];
+    if (opts.file) { where.push("file = ?"); params.push(opts.file); }
+    if (opts.symbol) { where.push("symbol = ?"); params.push(opts.symbol); }
+    params.push(opts.limit ?? 50);
+    const rows = this.db.prepare(`SELECT kind, actor_id, file, symbol, commit_sha, at FROM code_activity WHERE ${where.join(" AND ")} ORDER BY at DESC, id DESC LIMIT ?`).all(...params) as Array<{ kind: string; actor_id: string; file: string; symbol: string; commit_sha: string; at: number }>;
+    return rows.map((r) => ({ kind: r.kind as ActivityRecord["kind"], actorId: r.actor_id, file: r.file, symbol: r.symbol || null, commitSha: r.commit_sha, at: Number(r.at) }));
   }
 
   /** Three set-based deletes in one transaction; the cascade + FTS triggers do
@@ -397,13 +583,13 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
 
   async setRefTarget(refId: number, symbolId: number | null): Promise<void> {
     this.ensure();
-    this.db.prepare("UPDATE code_refs SET to_symbol_id = ? WHERE id = ?").run(symbolId, refId);
+    this.db.prepare("UPDATE code_refs SET to_symbol_id = ?, confidence = ? WHERE id = ?").run(symbolId, symbolId == null ? 0.5 : 1.0, refId);
   }
 
-  async setRefTargets(pairs: Array<{ refId: number; symbolId: number }>): Promise<void> {
+  async setRefTargets(pairs: Array<{ refId: number; symbolId: number; confidence?: number }>): Promise<void> {
     this.ensure();
-    const stmt = this.db.prepare("UPDATE code_refs SET to_symbol_id = ? WHERE id = ?");
-    debugUnit("setRefTargets", pairs.length, () => this.db.transaction(() => { for (const p of pairs) stmt.run(p.symbolId, p.refId); })());
+    const stmt = this.db.prepare("UPDATE code_refs SET to_symbol_id = ?, confidence = ? WHERE id = ?");
+    debugUnit("setRefTargets", pairs.length, () => this.db.transaction(() => { for (const p of pairs) stmt.run(p.symbolId, p.confidence ?? 1.0, p.refId); })());
   }
 
   async unresolvedRefIds(repoRoot: string): Promise<number[]> {

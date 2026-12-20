@@ -147,7 +147,7 @@ export async function resolveRefs(store: CodeGraphStore, root: string, refs: Res
     moduleByLine.set(ref.fromFile, lines);
   }
 
-  const links: Array<{ refId: number; symbolId: number }> = [];
+  const links: Array<{ refId: number; symbolId: number; confidence: number }> = [];
   for (const ref of pending) {
     await yieldLoop();
     const lang = langFromPath(ref.fromFile);
@@ -174,7 +174,8 @@ export async function resolveRefs(store: CodeGraphStore, root: string, refs: Res
       candidates.find((c) => c.file === ref.fromFile) ??
       candidates.find((c) => c.exported) ??
       candidates[0];
-    links.push({ refId: ref.id, symbolId: best.id });
+    // unique target = full confidence; several candidates = a guess among them
+    links.push({ refId: ref.id, symbolId: best.id, confidence: new Set(candidates.map((c) => c.id)).size === 1 ? 1.0 : 0.5 });
   }
   // bounded write batches: one transaction of every link held the loop ~180 ms per 6.6k links
   for (let i = 0; i < links.length; i += LINK_BATCH) {

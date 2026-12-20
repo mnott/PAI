@@ -75,6 +75,58 @@ CREATE INDEX IF NOT EXISTS idx_code_symbols_fts ON code_symbols USING GIN (fts_v
 
 -- doc comments became a searchable column after the first release.
 ALTER TABLE code_symbols ADD COLUMN IF NOT EXISTS doc TEXT NOT NULL DEFAULT '';
+
+-- edge provenance (guarded by IF NOT EXISTS, idempotent)
+ALTER TABLE code_refs ADD COLUMN IF NOT EXISTS source      TEXT NOT NULL DEFAULT 'parser';
+ALTER TABLE code_refs ADD COLUMN IF NOT EXISTS confidence  REAL NOT NULL DEFAULT 0.5;
+ALTER TABLE code_refs ADD COLUMN IF NOT EXISTS first_seen  BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE code_refs ADD COLUMN IF NOT EXISTS last_seen   BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE code_refs ADD COLUMN IF NOT EXISTS seen_commit TEXT NOT NULL DEFAULT '';
+-- legacy rows (first_seen = 0) get their provenance once
+UPDATE code_refs SET confidence = CASE WHEN to_symbol_id IS NOT NULL THEN 1.0 ELSE 0.5 END,
+  first_seen = (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT, last_seen = (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+  WHERE first_seen = 0;
+
+CREATE TABLE IF NOT EXISTS code_refs_withdrawn (
+  id               SERIAL PRIMARY KEY,
+  repo_root        TEXT NOT NULL,
+  from_file        TEXT NOT NULL,
+  from_symbol      TEXT,
+  to_name          TEXT NOT NULL,
+  kind             TEXT NOT NULL,
+  line             INTEGER NOT NULL,
+  source           TEXT NOT NULL,
+  confidence       REAL NOT NULL,
+  first_seen       BIGINT NOT NULL,
+  last_seen        BIGINT NOT NULL,
+  withdrawn_at     BIGINT NOT NULL,
+  withdrawn_commit TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_code_refs_withdrawn ON code_refs_withdrawn (repo_root, withdrawn_at);
+
+CREATE TABLE IF NOT EXISTS code_build_stage (
+  build_id   TEXT NOT NULL,
+  repo_root  TEXT NOT NULL,
+  seq        INTEGER NOT NULL,
+  op         TEXT NOT NULL,
+  path       TEXT NOT NULL DEFAULT '',
+  payload    TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (build_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS code_activity (
+  id         SERIAL PRIMARY KEY,
+  repo_root  TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  actor_id   TEXT NOT NULL,
+  file       TEXT NOT NULL,
+  symbol     TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  at         BIGINT NOT NULL,
+  UNIQUE (repo_root, kind, actor_id, file, symbol, commit_sha)
+);
+CREATE INDEX IF NOT EXISTS idx_code_activity_file ON code_activity (repo_root, file, at);
 `;
 
 /** Apply the code-graph schema to a Postgres database. Idempotent. */
