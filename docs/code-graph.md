@@ -26,6 +26,7 @@ All take `--root <dir>` (default: the repo around the current directory), `--jso
 - `code_search` — `query`, optional `root`, `limit`.
 - `code_callers` — `name`, optional `root`, `limit`.
 
+- `code_activity` — `file` and/or `symbol`, optional `root`, `limit`. Returns the worker runs that touched it (actor, commit, time), newest first. `code_callers` hits carry `source` and `confidence`.
 - `code_summary` — `target` (a key `code:<slug>:<path>`, a directory or a file path; `.` is the repo), optional `root`. Returns the stored module or repo summary.
 
 Headless workers (local and cloud) do not get the MCP tools: their tool surface is the harness's own (Read/Edit/Write/Bash/Grep/Glob). They reach the graph through Bash — `pai code explore <symbol>`, `pai code search <words>`, `pai code callers <name>` — and their brief tells them to use it before grepping an unfamiliar repo. Interactive sessions with the `pai` MCP server loaded get the tools above.

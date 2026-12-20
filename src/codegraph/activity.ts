@@ -71,15 +71,28 @@ export interface WorkerRunRef {
   updated?: string;
 }
 
-/** Record one worker run from its branch diff in `repoCheckout`. Returns rows written (0 when the branch is gone). */
-export async function recordWorkerRun(store: CodeGraphStore, repoRoot: string, repoCheckout: string, st: WorkerRunRef): Promise<number> {
-  if (!st.branch || !st.worktreeBase) return 0;
+export interface WorkerRunDiff { sha: string; diff: string; at: number }
+
+/** Read a worker branch's diff against its base while the branch still exists; null when it is gone. */
+export function readWorkerRunDiff(repoCheckout: string, st: WorkerRunRef): WorkerRunDiff | null {
+  if (!st.branch || !st.worktreeBase) return null;
   try {
     const sha = git(repoCheckout, ["rev-parse", "--verify", st.branch]).trim();
     const diff = git(repoCheckout, ["diff", "-U0", "--no-color", `${st.worktreeBase}...${st.branch}`]);
     const at = st.updated ? Date.parse(st.updated) : NaN;
-    return await recordDiffActivity(store, repoRoot, { actorId: st.id, commitSha: sha, at: Number.isFinite(at) ? at : Date.now(), diff });
-  } catch { return 0; } // branch deleted after merge, base unreachable: nothing to read
+    return { sha, diff, at: Number.isFinite(at) ? at : Date.now() };
+  } catch { return null; } // branch deleted after merge, base unreachable: nothing to read
+}
+
+/** Record an already-read run diff (a merge deletes the branch, so callers read it before). */
+export async function recordWorkerRunDiff(store: CodeGraphStore, repoRoot: string, id: string, d: WorkerRunDiff): Promise<number> {
+  return recordDiffActivity(store, repoRoot, { actorId: id, commitSha: d.sha, at: d.at, diff: d.diff });
+}
+
+/** Record one worker run from its branch diff in `repoCheckout`. Returns rows written (0 when the branch is gone). */
+export async function recordWorkerRun(store: CodeGraphStore, repoRoot: string, repoCheckout: string, st: WorkerRunRef): Promise<number> {
+  const d = readWorkerRunDiff(repoCheckout, st);
+  return d ? recordWorkerRunDiff(store, repoRoot, st.id, d) : 0;
 }
 
 /** Backfill from existing worker status files whose branch still exists. */

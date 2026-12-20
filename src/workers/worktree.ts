@@ -50,6 +50,7 @@ import { recordGitIdentity, restoreGitIdentity } from "./git-identity.js";
 import { parseKept } from "../testgov/kept.js";
 import { appendJournalLine } from "../session/journal.js";
 import { growWorldAfterMerge, growWorldAfterRevert } from "./world-grow.js";
+import { readWorkerRunDiff } from "../codegraph/activity.js";
 
 /** The smoke start of a freshly built CLI (injectable; the live one starts a real worker on an offline stub model). */
 export type SmokeRunner = (cwd: string) => Promise<SmokeStartResult>;
@@ -2483,6 +2484,29 @@ export class RelatedTestsFailedError extends Error {}
  * its tests, build and restart run, so no gc (daemon or chain sibling) reclaims it once the
  * merge commit makes its branch look landed. The marker goes before the worktree is removed.
  */
+/** Read the worker's branch diff before the merge deletes the branch; never throws. */
+function readRunDiffForActivity(st: WorkerStatus | null | undefined): import("../codegraph/activity.js").WorkerRunDiff | null {
+  try {
+    if (!st?.cwd) return null;
+    const d = readWorkerRunDiff(repoCheckoutOf(st.cwd), st);
+    return d;
+  } catch { return null; }
+}
+
+/** Record the merged run in the code graph activity layer. Best effort: a failure is logged, never fails the merge. */
+async function recordActivityAfterMerge(id: string, st: WorkerStatus | null | undefined, d: import("../codegraph/activity.js").WorkerRunDiff | null): Promise<void> {
+  try {
+    if (!st?.cwd || !d) return;
+    const [{ recordWorkerRunDiff }, { getStorageBackend }, { graphRoot }] = await Promise.all([
+      import("../codegraph/activity.js"), import("../storage/factory.js"), import("../codegraph/api.js"),
+    ]);
+    const store = (await getStorageBackend()).codeGraph();
+    await recordWorkerRunDiff(store, graphRoot(st.cwd), id, d);
+  } catch (e) {
+    console.error(`code activity for ${id} not recorded: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 export async function mergeWorker(logDir: string, id: string, opts: Parameters<typeof mergeWorkerInner>[2] = {}): Promise<string> {
   // a resumed-away id no longer owns anything: follow the resume chain to the id that does.
   // The operator/L0 naturally uses the id it started with; refusing it here only made it retry by hand.
@@ -2510,11 +2534,13 @@ export async function mergeWorker(logDir: string, id: string, opts: Parameters<t
     ? await acquireMergeLock(lockCwd, id, { timeoutMs: opts.lockTimeoutMs ?? ((opts.merge ?? mergeSettings()).verifyTimeoutSec + 300) * 1000, pollMs: opts.lockPollMs })
     : () => {};
   try {
+    const runDiff = readRunDiffForActivity(st0);
     const merged = await mergeWorkerInner(logDir, id, opts);
     // the merge landed: one journal line for the month (never fails the merge it records)
     if (!merged.includes("already merged")) {
       appendJournalLine({ repo: st0?.cwd ? basename(st0.cwd) : "repo", what: `worker ${id} merged`, id }, { dir: opts.journalDir });
       growWorldAfterMerge(logDir, id, st0);
+      await recordActivityAfterMerge(id, st0, runDiff);
     }
     return followLine ? `${followLine}\n${merged}` : merged;
   } catch (e) {

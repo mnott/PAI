@@ -1,5 +1,5 @@
 /**
- * MCP tool handlers: code_explore, code_search, code_callers, code_summary
+ * MCP tool handlers: code_explore, code_search, code_callers, code_activity, code_summary
  *
  * Code graph surface: one-call repo mapping (definitions, source, callers,
  * blast radius) backed by the PAI database. The repo is indexed on first use
@@ -10,7 +10,7 @@ import type { StorageBackend } from "../../storage/interface.js";
 import type { ToolResult } from "./types.js";
 import { registeredProjects } from "../../codegraph/projects.js";
 import { related, formatRelated, type Domain } from "../../codegraph/graph.js";
-import { explore, searchSymbols, callers } from "../../codegraph/api.js";
+import { explore, searchSymbols, callers, activityFor } from "../../codegraph/api.js";
 import { findSummary } from "../../codegraph/summaries.js";
 
 function ok(text: string): ToolResult {
@@ -74,9 +74,30 @@ export async function toolCodeCallers(backend: StorageBackend, params: CodeCalle
   try {
     const root = params.root ?? process.cwd();
     const hits = await callers(backend, root, params.name, params.limit);
+    // source (parser | lsp | model-inferred | runtime-trace) and confidence (0..1) stay in each hit
     return ok(JSON.stringify(hits, null, 2));
   } catch (e) {
     return fail("code_callers", e);
+  }
+}
+
+export interface CodeActivityParams {
+  /** A file path relative to the repo root. */
+  file?: string;
+  /** A qualified symbol name. */
+  symbol?: string;
+  root?: string;
+  limit?: number;
+}
+
+export async function toolCodeActivity(backend: StorageBackend, params: CodeActivityParams): Promise<ToolResult> {
+  try {
+    if (!params.file && !params.symbol) return fail("code_activity", "pass file or symbol");
+    const rows = await activityFor(backend, params.root ?? process.cwd(), { file: params.file, symbol: params.symbol, limit: params.limit });
+    if (rows.length === 0) return ok("No recorded activity.");
+    return ok(JSON.stringify(rows.map((r) => ({ ...r, at: new Date(r.at).toISOString() })), null, 2));
+  } catch (e) {
+    return fail("code_activity", e);
   }
 }
 
