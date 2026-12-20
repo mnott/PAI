@@ -22,6 +22,19 @@ const cfg = { enabled: true, factor: 2, cap: 120, minutes: 20 } as never;
 const gateTicket = (worker: string) =>
   enqueue(dir, { pid: process.pid, label: "flutter build apk", session: `worker ${worker}`, worker, key: "pailot-android", cmd: "flutter build apk", mode: "full", kind: "build" });
 
+describe("worker budget checkpoint sees its child worker", () => {
+  const base: BudgetSnapshot = { progressAtMs: 0, testsPassed: 0, toolsOk: 0, commits: 0 };
+  const atCap = { minutes: 120, cfg, maxMinutes: 600 };
+  it("a running child at the cap keeps the run, even with new edits", () => {
+    expect(budgetCheck(base, { ...base, childActive: true }, atCap).action).toBe("extend");
+    expect(budgetCheck(base, { ...base, progressAtMs: 5, childActive: true }, atCap).action).toBe("extend");
+  });
+  it("no child, no job at the cap: review as before", () => {
+    expect(budgetCheck(base, { ...base, progressAtMs: 5 }, atCap).action).toBe("review");
+    expect(budgetCheck(base, base, atCap).action).toBe("review");
+  });
+});
+
 describe("worker budget checkpoint sees its build job", () => {
   it("counts a real running ticket of the worker, not another worker's", async () => {
     const t = await gateTicket("w1");
@@ -113,6 +126,14 @@ describe("a hand extend (pai worker extend) on a live run", () => {
     const smaller = mk();
     applyHandExtend(smaller, 30, 120);
     expect([smaller.maxMinutes, smaller.deadlineAt]).toEqual([60, 1_000_000]); // never lowers the wall
+  });
+
+  it("an explicit extend above the cap is accepted up to the run's max-minutes", () => {
+    const st = { ...mk(), maxMinutes: 600, deadlineAt: 1_000_000 + 60 * 60_000 } as WorkerStatus;
+    expect(applyHandExtend(st, 240, 120)).toEqual({ minutes: 240, capped: false });
+    expect(st.budgetMin).toBe(240);
+    const over = { ...mk(), maxMinutes: 200 } as WorkerStatus;
+    expect(applyHandExtend(over, 400, 120)).toEqual({ minutes: 200, capped: true });
   });
 
   it("the wall poll re-arms on a raised maxMinutes (fake timers)", () => {

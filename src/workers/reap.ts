@@ -175,6 +175,12 @@ export function liveDescendantWorkerIds(statuses: WorkerStatus[], id: string): S
   const out = new Set<string>();
   let frontier = [id];
   const seen = new Set<string>([id]);
+  // children already handed over (parent rewritten away by handOverAndRecord) stay recorded on the parent's childrenRunning
+  const byId = new Map(statuses.map((s) => [s.id, s]));
+  for (const cid of byId.get(id)?.childrenRunning ?? []) {
+    const c = byId.get(cid);
+    if (c && isLive(c) && !seen.has(cid)) (seen.add(cid), out.add(cid), frontier.push(cid));
+  }
   while (frontier.length) {
     const next: string[] = [];
     for (const p of frontier) {

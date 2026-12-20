@@ -1655,7 +1655,7 @@ const extendCommand: CommandDef = {
   name: "extend",
   summary: "Give a worker more time (its progress-based budget)",
   description:
-    "DUR is the new total allowance (30m, 1h): a running worker's checkpoint timer reads it from its status; a worker a budget checkpoint stopped as \"needs review\" restarts detached on its saved task with DUR as its flat allowance (never doubled further), continuing on its branch. The ceiling is workers.timeBudget.cap.",
+    "DUR is the new total allowance (30m, 1h): a running worker's checkpoint timer reads it from its status; a worker a budget checkpoint stopped as \"needs review\" restarts detached on its saved task with DUR as its flat allowance (never doubled further), continuing on its branch. The ceiling is workers.timeBudget.cap; an explicit extend on a running worker may pass it up to the run's own --max-minutes.",
   args: [
     { name: "ID", required: true, summary: "Worker id (see `pai worker ps`)" },
     { name: "DUR", required: true, summary: "New allowance: 30m, 90, 1h" },
