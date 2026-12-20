@@ -398,7 +398,7 @@ describe("ensureNoSpotlightIndex", () => {
 describe("assertNotScratchCwd", () => {
   it("refuses a write-capable run from a non-repo pai-scratch dir, allows read-only", async () => {
     const { assertNotScratchCwd } = await import("./worktree.js");
-    const root = mkdtempSync(join(tmpdir(), "scratchguard-"));
+    const root = mkdtempSync(join(existsSync("/tmp") ? "/tmp" : tmpdir(), "scratchguard-")); // not under a TMPDIR that itself contains pai-scratch
     roots.push(root);
     const dir = join(root, "pai-scratch", "x");
     mkdirSync(dir, { recursive: true });
