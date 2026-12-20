@@ -44,6 +44,8 @@ export interface BudgetSnapshot {
   commits: number;
   /** A build/test job the worker owns is running or waiting in the build queue (its time is the job's, not idleness). */
   jobActive?: boolean;
+  /** A child worker of this run (parent = this id, running/starting) is live: the run waits on it, which is not idleness. */
+  childActive?: boolean;
   /** A tool call that started and has not returned (e.g. `tools/build.sh --wait`): first 60 chars of its description. */
   inFlight?: string | null;
 }
@@ -105,14 +107,17 @@ export function budgetCheck(
 ): { action: "extend"; minutes: number; why: string } | { action: "review"; why: string } {
   let progress = budgetProgress(prev, cur, o.readOnly === true);
   if (!progress && cur.jobActive) progress = "build/test job running";
+  if (!progress && cur.childActive) progress = "child worker running";
   if (!progress && cur.inFlight) progress = `tool call running: ${cur.inFlight.slice(0, 60)}`;
   const load = o.load ?? 0; // callers pass os.loadavg; unset = unscaled (deterministic tests)
   const lf = loadFactor(load, o.cores);
-  const jobLike = !!cur.jobActive || !!cur.inFlight;
+  const jobLike = !!cur.jobActive || !!cur.inFlight || !!cur.childActive;
   if (progress) {
     const next = nextBudgetMinutes(o.minutes, o.cfg, o.maxMinutes);
     if (next !== null) return { action: "extend", minutes: next, why: `extended to ${next} min: ${progress}` };
     // at the ceiling an owned running job still is not idleness; the run's own limit ends it
+    // a live child worker is kept even when the run itself also edited: its own --max-minutes / hard limit ends it
+    if (cur.childActive) return { action: "extend", minutes: o.minutes, why: `kept at ${o.minutes} min: child worker running` };
     if (jobLike && !budgetProgress(prev, cur, o.readOnly === true)) return { action: "extend", minutes: o.minutes, why: `kept at ${o.minutes} min: ${progress}` };
   }
   // a slow host is not idleness: at load above the core count the no-progress window is stretched by load/cores (max 4x)
@@ -179,7 +184,9 @@ export function fireBudget(
  * workers.timeBudget.cap); the deadline moves by the added minutes, so waits already slid into it are kept.
  */
 export function applyHandExtend(st: WorkerStatus, minutes: number, cap: number): { minutes: number; capped: boolean } {
-  const m = Math.min(minutes, cap);
+  // an explicit hand extend may pass the cap up to the run's own hard limit (max-minutes)
+  const ceil = Math.max(cap, st.maxMinutes ?? 0);
+  const m = Math.min(minutes, ceil);
   st.budgetMin = m;
   if (st.maxMinutes && m > st.maxMinutes && st.deadlineAt) {
     st.deadlineAt += (m - st.maxMinutes) * 60_000;

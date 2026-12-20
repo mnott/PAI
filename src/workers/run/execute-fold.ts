@@ -113,6 +113,7 @@ import {
 } from "./finalise.js";
 import { CLOUD, noEscalateRun, continuedLocally, fallThroughTarget, tryEscalate, rerunOn, ranLocal } from "./escalate.js";
 import { isTerminal } from "../status.js";
+import { runningChildren } from "../tree.js";
 import { runWorker } from "./worker-ref.js";
 import { runGates } from "./gate.js";
 import { readSchedFile } from "../../router/scheduler.js";
@@ -488,6 +489,7 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     toolsOk,
     commits: worktree ? commitLines(worktree.dir, worktree.base).length : (status.commits ?? 0),
     jobActive: jobWatch.activeSince(budgetPrevAt),
+    childActive: runningChildren(loadStatuses(logDir), wid).length > 0,
     inFlight: [...inFlightTools.values()][0] ?? null,
   });
   let budgetPrev = snapBudget();

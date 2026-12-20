@@ -75,6 +75,13 @@ describe("parent end and deadline never stop children", () => {
     expect(selectReapable.length).toBeGreaterThanOrEqual(1);
   });
 
+  it("a child handed over by a budget stop is still spared (parent recorded in childrenRunning)", () => {
+    const dir = logDirWith("hp");
+    statusFile(dir, "hc", { parent: "hp" });
+    handOverAndRecord(dir, "hp");
+    expect([...liveDescendantWorkerIds(loadStatuses(dir), "hp")]).toEqual(["hc"]);
+  });
+
   it("handoff of a parent with one running + one queued child: both stay alive and are re-parented to the continuation", () => {
     const dir = logDirWith("l1");
     statusFile(dir, "run-child", { parent: "l1" });
