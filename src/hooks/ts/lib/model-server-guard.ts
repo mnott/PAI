@@ -48,6 +48,8 @@ function startsServer(words: string[], depth: number): boolean {
   const w = words.slice(i);
   if (!w.length) return false;
   const bin = basename(w[0]);
+  if (bin === "which" || bin === "type" || bin === "whereis") return false;
+  if (SERVER_BINARIES.has(bin) && w.slice(1).every((a) => /^(--version|-V|--help|-h)$/.test(a)) && w.length > 1) return false;
   if (SERVER_BINARIES.has(bin)) return true;
   if (bin === "ollama" && w[1] === "serve") return true;
   if ((bin === "lms" || bin === "lmstudio") && w[1] === "server") return true;
@@ -77,11 +79,17 @@ function startsServer(words: string[], depth: number): boolean {
 }
 
 export function modelServerReason(command: string, env: Record<string, string | undefined>, answer: string): string | null {
-  if (env.PAI_ALLOW_MODEL_SERVER === "1") return null;
-  const starts = parseCommand(command).some((s) => !allowsServer(s.words) && startsServer(s.words, 0));
+  if (env.PAI_ALLOW_MODEL_SERVER === "1" || env.PAI_BENCH_GO === "1") return null;
+  let exported = false;
+  const starts = parseCommand(command).some((s) => {
+    // `export PAI_ALLOW_MODEL_SERVER=1; ...` earlier on the same line opts in for the rest
+    if (s.words[0] === "export" && s.words.slice(1).some((w) => /^PAI_ALLOW_MODEL_SERVER=["']?1["']?$/.test(w))) exported = true;
+    return !exported && !allowsServer(s.words) && startsServer(s.words, 0);
+  });
   if (!starts) return null;
   return (
     "Local model servers are not started by sessions unless asked for: add PAI_ALLOW_MODEL_SERVER=1 in front of the command to start it on purpose. " +
-    `Running now: ${answer}. Use \`pai worker run --local\`.`
+    (answer ? `Running now: ${answer}. ` : "No local model serves right now (frozen or down). ") +
+    "Use `pai worker run --local`."
   );
 }

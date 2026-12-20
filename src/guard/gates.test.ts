@@ -361,6 +361,22 @@ describe("model-server guard matches only commands that start a server", () => {
     expect(r("PAI_ALLOW_MODEL_SERVER=1 mtplx serve --port 8042")).toBeNull();
     expect(r("mtplx serve --port 8042", { PAI_ALLOW_MODEL_SERVER: "1" })).toBeNull();
   });
+  it("does not block which / --version / --help of a server binary", () => {
+    expect(r("ls /m/engine; which llama-server")).toBeNull();
+    expect(r("/opt/bin/llama-server --version")).toBeNull();
+    expect(r("llama-server --help")).toBeNull();
+    expect(r("llama-server --port 8035")).toContain("Local model servers");
+  });
+  it("honours export on the same line and the worker environment", () => {
+    expect(r("cd $TMPDIR; export PAI_ALLOW_MODEL_SERVER=1; llama-server --port 8035")).toBeNull();
+    expect(r("llama-server --port 8035; export PAI_ALLOW_MODEL_SERVER=1")).toContain("Local model servers");
+    expect(r("llama-server --port 8035", { PAI_BENCH_GO: "1" })).toBeNull();
+  });
+  it("omits Running now when the answer is empty (all frozen)", () => {
+    const m = modelServerReason("mtplx serve", {}, "") as string;
+    expect(m).not.toContain("Running now");
+    expect(m).toContain("frozen");
+  });
 });
 
 describe("build gate routes plain builds through the queue", () => {
