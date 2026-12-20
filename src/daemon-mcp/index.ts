@@ -107,7 +107,8 @@ import {
 import { testProvider } from "../workers/run.js";
 import { startDetachedWorker } from "../workers/reroute.js";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve as pathResolve } from "node:path";
+import { execFileSync } from "node:child_process";
 import { probeLoopback } from "../workers/local-provider.js";
 import { resolveTarget, withTarget } from "../workers/target.js";
 import { CONFIG_FILE } from "../daemon/config.js";
@@ -157,6 +158,32 @@ function getClient(): PaiClient {
 // ---------------------------------------------------------------------------
 // Helper: proxy a tool call to daemon, returning MCP-compatible content
 // ---------------------------------------------------------------------------
+
+/** Project root of this MCP process (git toplevel of its cwd); null when cwd is no work tree. */
+export function callerProjectRoot(cwd: string = process.cwd()): string | null {
+  try {
+    const out = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+/** code_* tools: the daemon (cwd "/") never guesses a root, so always send an absolute one. */
+async function proxyCodeTool(
+  method: string,
+  params: Record<string, unknown>
+): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
+  const given = typeof params.root === "string" && params.root ? pathResolve(params.root) : null;
+  const root = given ?? callerProjectRoot();
+  if (!root) {
+    return {
+      content: [{ type: "text" as const, text: `${method} error: could not determine the repository root (current directory is not in a git work tree). Pass an absolute \`root\`.` }],
+      isError: true,
+    };
+  }
+  return proxyTool(method, { ...params, root });
+}
 
 async function proxyTool(
   method: string,
@@ -963,7 +990,7 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
       budget_tokens: z.number().int().min(200).max(32000).optional().describe("Output budget in tokens. Default: 4000."),
       depth: z.number().int().min(0).max(5).optional().describe("How far to follow calls. Default: server choice."),
     },
-    async (args) => proxyTool("code_explore", args)
+    async (args) => proxyCodeTool("code_explore", args)
   );
 
   server.tool(
@@ -974,7 +1001,7 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
       root: z.string().optional().describe("Repository root. Default: the repo around the current directory."),
       limit: z.number().int().min(1).max(100).optional().describe("Maximum results. Default: 20."),
     },
-    async (args) => proxyTool("code_search", args)
+    async (args) => proxyCodeTool("code_search", args)
   );
 
   server.tool(
@@ -985,7 +1012,7 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
       root: z.string().optional().describe("Repository root. Default: the repo around the current directory."),
       limit: z.number().int().min(1).max(100).optional().describe("Maximum results. Default: 20."),
     },
-    async (args) => proxyTool("code_callers", args)
+    async (args) => proxyCodeTool("code_callers", args)
   );
 
   server.tool(
@@ -997,7 +1024,7 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
       root: z.string().optional().describe("Repository root. Default: the repo around the current directory."),
       limit: z.number().int().min(1).max(100).optional().describe("Maximum results. Default: 20."),
     },
-    async (args) => proxyTool("code_activity", args)
+    async (args) => proxyCodeTool("code_activity", args)
   );
 
   server.tool(
@@ -1007,7 +1034,7 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
       target: z.string().min(1).describe("A summary key, a directory or a file path. Use '.' for the repo."),
       root: z.string().optional().describe("Repository root. Default: the repo around the current directory."),
     },
-    async (args) => proxyTool("code_summary", args)
+    async (args) => proxyCodeTool("code_summary", args)
   );
 
   server.tool(

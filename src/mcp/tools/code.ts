@@ -11,6 +11,7 @@ import type { ToolResult } from "./types.js";
 import { registeredProjects } from "../../codegraph/projects.js";
 import { related, formatRelated, type Domain } from "../../codegraph/graph.js";
 import { explore, searchSymbols, callers, activityFor } from "../../codegraph/api.js";
+import { requireRoot } from "../../codegraph/root-guard.js";
 import { findSummary } from "../../codegraph/summaries.js";
 
 function ok(text: string): ToolResult {
@@ -36,7 +37,7 @@ export async function toolCodeExplore(backend: StorageBackend, params: CodeExplo
   try {
     // cwd as-is: the graph API resolves it to the index root (a worker worktree
     // moves to its parent repo's rows) and reads fresh source from this tree
-    const root = params.root ?? process.cwd();
+    const root = await requireRoot(params.root);
     const r = await explore(backend, root, params.query, {
       budgetTokens: params.budget_tokens ?? 4000,
       depth: params.depth,
@@ -56,7 +57,7 @@ export interface CodeSearchParams {
 
 export async function toolCodeSearch(backend: StorageBackend, params: CodeSearchParams): Promise<ToolResult> {
   try {
-    const root = params.root ?? process.cwd();
+    const root = await requireRoot(params.root);
     const hits = await searchSymbols(backend, root, params.query, params.limit);
     return ok(JSON.stringify(hits, null, 2));
   } catch (e) {
@@ -72,7 +73,7 @@ export interface CodeCallersParams {
 
 export async function toolCodeCallers(backend: StorageBackend, params: CodeCallersParams): Promise<ToolResult> {
   try {
-    const root = params.root ?? process.cwd();
+    const root = await requireRoot(params.root);
     const hits = await callers(backend, root, params.name, params.limit);
     // source (parser | lsp | model-inferred | runtime-trace) and confidence (0..1) stay in each hit
     return ok(JSON.stringify(hits, null, 2));
@@ -93,7 +94,7 @@ export interface CodeActivityParams {
 export async function toolCodeActivity(backend: StorageBackend, params: CodeActivityParams): Promise<ToolResult> {
   try {
     if (!params.file && !params.symbol) return fail("code_activity", "pass file or symbol");
-    const rows = await activityFor(backend, params.root ?? process.cwd(), { file: params.file, symbol: params.symbol, limit: params.limit });
+    const rows = await activityFor(backend, await requireRoot(params.root), { file: params.file, symbol: params.symbol, limit: params.limit });
     if (rows.length === 0) return ok("No recorded activity.");
     return ok(JSON.stringify(rows.map((r) => ({ ...r, at: new Date(r.at).toISOString() })), null, 2));
   } catch (e) {
@@ -110,7 +111,7 @@ export interface CodeSummaryParams {
 export async function toolCodeSummary(backend: StorageBackend, params: CodeSummaryParams): Promise<ToolResult> {
   try {
     // findSummary resolves the index root itself (a worktree reads the parent repo's)
-    const row = await findSummary(backend.codeGraph(), params.root ?? process.cwd(), params.target);
+    const row = await findSummary(backend.codeGraph(), await requireRoot(params.root), params.target);
     if (!row) return ok(`No summary stored for ${params.target}. Run: pai code summarize`);
     return ok(`${row.key}\n${row.summary}\n\n(model ${row.model}, generated ${new Date(row.generatedAt).toISOString()})`);
   } catch (e) {

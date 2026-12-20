@@ -624,3 +624,48 @@ describe("edge provenance, staged build, withdrawal, activity (SQLite)", () => {
     }, 60000);
   });
 });
+
+describe("root guard (daemon hang 2026-12-20)", () => {
+  it("refuses / , home and ancestors of home without walking", async () => {
+    const { assertIndexableRoot, listFiles } = await import("./indexer.js");
+    const { homedir } = await import("node:os");
+    expect(() => listFiles("/")).toThrow(/refusing/);
+    expect(() => listFiles(homedir())).toThrow(/refusing/);
+    expect(() => assertIndexableRoot("/Users", "/Users/x")).toThrow(/refusing/);
+    expect(() => assertIndexableRoot("/Users/x/proj", "/Users/x")).not.toThrow();
+  });
+
+  it("requireRoot: no root, relative, unsafe or non-project roots are errors", async () => {
+    const { requireRoot } = await import("./root-guard.js");
+    await expect(requireRoot(undefined)).rejects.toThrow(/no repository root/);
+    await expect(requireRoot("rel/dir")).rejects.toThrow(/absolute/);
+    await expect(requireRoot("/")).rejects.toThrow(/refusing/);
+    await expect(requireRoot(tmp())).rejects.toThrow(/neither a git work tree/);
+    const g = tmp();
+    execFileSync("git", ["init", "-q"], { cwd: g });
+    await expect(requireRoot(g)).resolves.toBe(resolve(g));
+  });
+
+  it("the non-git walk does not cross into another device", async () => {
+    const fs = await import("node:fs");
+    const root = tmp();
+    mkdirSync(join(root, "mnt"));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "mnt", "x.ts"), "export const x = 1;");
+    writeFileSync(join(root, "src", "a.ts"), "export const a = 1;");
+    const { vi } = await import("vitest");
+    vi.resetModules();
+    vi.doMock("node:fs", async () => {
+      const real = await vi.importActual<typeof import("node:fs")>("node:fs");
+      return { ...real, statSync: (p: string, ...r: unknown[]) => {
+        const st = (real.statSync as (...a: unknown[]) => import("node:fs").Stats)(p, ...r);
+        return String(p).endsWith(`${join(root, "mnt")}`) ? Object.assign(Object.create(st), { dev: st.dev + 1 }) : st;
+      } };
+    });
+    const { listFiles } = await import("./indexer.js");
+    expect(listFiles(root)).toEqual(["src/a.ts"]);
+    vi.doUnmock("node:fs");
+    vi.resetModules();
+    void fs;
+  });
+});
