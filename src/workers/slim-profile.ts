@@ -97,11 +97,22 @@ const PROVIDER_KEYS = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_
 type HookGroup = { matcher?: string; hooks?: Array<{ type?: string; command?: string }> };
 
 /**
+ * Whether a run through this provider sends `thinking` + an effort level.
+ * Explicit `thinking: on|off` wins; unset is on for a loopback provider (a
+ * local server reads an absent effort as "none" — Splash logs "effort none" —
+ * and answers without reasoning: Qwen4 hard set 24/40 without vs 37/40 with)
+ * and off for every other non-native provider.
+ */
+export function providerThinks(provider: WorkerProvider): boolean {
+  return provider.thinking ?? isLoopbackUrl(provider.baseUrl);
+}
+
+/**
  * Settings env outranks the process env, so the user's global tuning for the
  * first-party API must not shadow a non-anthropic provider: its own output
  * cap wins (none set: the user's is dropped), the first-party-base-url flag
  * goes, and thinking is switched off (no `thinking`, no effort in the request)
- * unless the provider asks for it.
+ * unless the provider asks for it (a loopback provider defaults to on, see providerThinks).
  */
 function applyProviderEnv(e: Record<string, unknown>, provider: WorkerProvider, procEnv: NodeJS.ProcessEnv = {}, compactCap?: number): void {
   const cap = provider.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS;
@@ -124,7 +135,7 @@ function applyProviderEnv(e: Record<string, unknown>, provider: WorkerProvider, 
   else delete e.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
   delete e.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE;
   delete e._CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL;
-  if (!provider.thinking) {
+  if (!providerThinks(provider)) {
     e.CLAUDE_CODE_DISABLE_THINKING = "1";
     e.CLAUDE_CODE_EFFORT_LEVEL = "unset";
   }

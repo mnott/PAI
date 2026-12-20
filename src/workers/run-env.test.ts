@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nativeAnthropicProvider } from "./config.js";
+import { providerThinks, slimSettings } from "./slim-profile.js";
 import { addSchedulingHeaders, applyBenchGo, applyEnvUnset, buildRunEnv, runSizeEnv, selectWorkerShell, selectWorkerShellUncached, resetWorkerShellCache } from "./run-env.js";
 
 /** A fake shell that prints a chosen `--version` line. */

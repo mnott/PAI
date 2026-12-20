@@ -57,7 +57,7 @@ pai worker config inline-keys      # rewrite every key_file as an inline, quoted
 | `role` | `main` (default), `helper` or `eval`. Any role other than `main` keeps the provider out of local worker routing (`--local`). |
 | `note`, `context_window`, `usage`, `quota_probe`, `quota_skip_at` | Display note, window size, budget endpoint, and quota probe URL with its skip percentage. |
 | `worker_model` | `default` or `fast`: model a worker gets here when the request names none. |
-| `thinking` | `on` or `off` (default off for non-Anthropic providers: no thinking or effort fields are sent). |
+| `thinking` | `on` or `off` (default on for loopback providers, off for other non-Anthropic ones: off sends no thinking or effort fields, so a local server sees effort "none"). |
 | `model_tiers` | See the next paragraph. |
 
 Full semantics: `src/workers/config.ts`.
