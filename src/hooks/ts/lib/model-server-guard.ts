@@ -68,6 +68,7 @@ function startsServer(words: string[], depth: number): boolean {
     const script = w.slice(1).find((a) => !a.startsWith("-"));
     if (script && LAUNCHER_SCRIPT.test(script)) return true;
   }
+  if (bin === "pai" && w[1] === "bench" && w[2] === "serve") return true;
   if (bin === "pai" && w[1] === "worker" && w[2] === "local") {
     const verb = w.slice(3).find((a) => !a.startsWith("-"));
     return verb !== undefined && !READ_ONLY_LOCAL.has(verb);
@@ -87,7 +88,9 @@ export function modelServerReason(command: string, env: Record<string, string | 
     return !exported && !allowsServer(s.words) && startsServer(s.words, 0);
   });
   if (!starts) return null;
-  return (
+  const bare = /\bnohup\b|&\s*(?:disown\s*)?(?:;|$)/.test(command) && !/\bpai\s+bench\s+serve\b/.test(command);
+  const hint = bare ? "Servers started from a tool call die with its pane: use `pai bench serve --label N --port P --log F -- <server command>` (launchd-detached). " : "";
+  return hint + (
     "Local model servers are not started by sessions unless asked for: add PAI_ALLOW_MODEL_SERVER=1 in front of the command to start it on purpose. " +
     (answer ? `Running now: ${answer}. ` : "No local model serves right now (frozen or down). ") +
     "Use `pai worker run --local`."

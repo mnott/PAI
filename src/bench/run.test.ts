@@ -193,3 +193,15 @@ describe("--code-graph reaches the workers and the records (2026-11-25)", () => 
     }
   });
 });
+
+describe("pai bench ls parses launchctl list", () => {
+  it("keeps only pai.bench.* jobs with pid and port", async () => {
+    const { listBenchJobs } = await import("./serve.js");
+    const out = "PID\tStatus\tLabel\n123\t0\tpai.bench.mlx8036\n-\t1\tpai.bench.dead\n99\t0\tcom.apple.x\n";
+    const jobs = listBenchJobs(() => ({ code: 0, out }), (l) => (l.endsWith("mlx8036") ? 8036 : null));
+    expect(jobs).toEqual([
+      { label: "pai.bench.mlx8036", name: "mlx8036", pid: 123, status: "0", port: 8036 },
+      { label: "pai.bench.dead", name: "dead", pid: null, status: "1", port: null },
+    ]);
+  });
+});

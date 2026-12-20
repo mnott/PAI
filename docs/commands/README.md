@@ -128,7 +128,10 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai audit tokens usage` | Exact token totals per model for one session transcript |
 | `pai backup` | Back up the registry, config and Postgres database |
 | `pai bench` | Local-model quality check: run the eval sets and real tasks, print the comparison table |
+| `pai bench ls` | List pai.bench.* server jobs with pid and port |
 | `pai bench run` | Run the sets for one provider under a watchdog |
+| `pai bench serve` | Start a bench model server detached under launchd (survives the pane that started it) |
+| `pai bench stop` | Remove a bench server job (launchctl remove pai.bench.<name>) |
 | `pai bench table` | Print the comparison table (markdown) from the results |
 | `pai brainstorm` | Round table: a moderator and N cloud participants discuss a goal on a shared board |
 | `pai brainstorm ls` | List brainstorm boards, newest first |

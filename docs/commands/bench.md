@@ -44,6 +44,59 @@ pai bench run --provider gyro-m
 pai bench run --provider gyro-m --sets easy,hard --reps 3 --real 2 --key gyro-m-night
 ```
 
+### pai bench serve
+
+Start a bench model server detached under launchd (survives the pane that started it)
+
+```
+pai bench serve [options]
+```
+
+Servers started from a tool call die with its pane. This submits the command after -- with `launchctl submit` (label pai.bench.<name>, PAI_ALLOW_MODEL_SERVER=1), waits until http://127.0.0.1:<port>/v1/models answers, and prints label and pid. If the job exits first, the log tail is printed. Stop with `pai bench stop <name>`.
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--label NAME` | string | — | Job name (label pai.bench.NAME) |
+| `--port P` | number | — | Port the server listens on |
+| `--log FILE` | string | — | Log file for stdout and stderr |
+| `--timeout SEC` | number | 300 | Seconds to wait for /v1/models |
+
+```sh
+pai bench serve --label mlx8036 --port 8036 --log /tmp/mlx8036.log -- mlx-serve --port 8036 --model M
+```
+
+### pai bench stop
+
+Remove a bench server job (launchctl remove pai.bench.<name>)
+
+```
+pai bench stop NAME
+```
+
+Runs `launchctl remove pai.bench.<name>`, which stops the server and unregisters the job.
+
+| Argument | Required | Description |
+|---|---|---|
+| `NAME` | yes | Job name given to serve --label |
+
+```sh
+pai bench stop mlx8036
+```
+
+### pai bench ls
+
+List pai.bench.* server jobs with pid and port
+
+```
+pai bench ls
+```
+
+Lists the launchd jobs started by `pai bench serve` (pid, port, last exit status).
+
+```sh
+pai bench ls
+```
+
 ### pai bench table
 
 Print the comparison table (markdown) from the results
@@ -70,6 +123,9 @@ pai bench table --keys gyro-m,gyro-l:gyro-coder-l --ref sonnet:anthropic,opus:an
 | Command | Description |
 |---|---|
 | `pai bench run` | Run the sets for one provider under a watchdog |
+| `pai bench serve` | Start a bench model server detached under launchd (survives the pane that started it) |
+| `pai bench stop` | Remove a bench server job (launchctl remove pai.bench.<name>) |
+| `pai bench ls` | List pai.bench.* server jobs with pid and port |
 | `pai bench table` | Print the comparison table (markdown) from the results |
 
 ## See also
