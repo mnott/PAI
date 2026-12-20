@@ -528,4 +528,79 @@ describe("edge provenance, staged build, withdrawal, activity (SQLite)", () => {
     expect(rows[0].commitSha).toBe(git(root, "rev-parse", "worker/w1"));
     expect(await backend.codeGraph().activityFor(resolve(root), { symbol: "main" })).toHaveLength(1);
   }, 30000);
+
+  describe("Postgres: withdrawal, interrupted index, activity", () => {
+    const conn = loadConfig().postgres?.connectionString;
+    async function pgRepo() {
+      const { createScratchDatabase } = await import("../storage/test-db.js");
+      const { PostgresCodeGraphStore } = await import("./store-postgres.js");
+      const db = await createScratchDatabase("cgact");
+      const store = new PostgresCodeGraphStore(db.pool);
+      const backend = { codeGraph: () => store } as unknown as import("../storage/interface.js").StorageBackend;
+      return { ...repo(), db, store, backend };
+    }
+    const count = async (db: { pool: { query: (q: string) => Promise<{ rows: Array<{ n: string }> }> } }, t: string) =>
+      Number((await db.pool.query(`SELECT COUNT(*) AS n FROM ${t}`)).rows[0].n);
+
+    it.skipIf(!conn)("withdrawn edge lands in code_refs_withdrawn", async () => {
+      const { db, store, backend, root } = await pgRepo();
+      try {
+        await indexRepo(backend, root);
+        writeFileSync(join(root, "src/a.ts"), 'import { helper } from "./b.js";\nexport function main(){ helper(); }\n');
+        git(root, "commit", "-qam", "drop other()");
+        await indexRepo(backend, root);
+        const w = await store.listWithdrawn(resolve(root));
+        expect(w.find((x) => x.toName === "other")?.withdrawnCommit).toBe(git(root, "rev-parse", "HEAD"));
+        expect(w.some((x) => x.toName === "helper" && x.kind === "call")).toBe(false);
+      } finally { await db.cleanup(); }
+    }, 60000);
+
+    it.skipIf(!conn)("interrupted index leaves live rows unchanged; staging is discarded", async () => {
+      const { db, store, backend, root } = await pgRepo();
+      try {
+        await indexRepo(backend, root);
+        const liveCount = async () => [await count(db, "code_files"), await count(db, "code_symbols"), await count(db, "code_refs")];
+        const before = await liveCount();
+        writeFileSync(join(root, "src/a.ts"), "export function main(){}\n");
+        writeFileSync(join(root, "src/c.ts"), "export function c(){}\n");
+        let n = 0;
+        const failing = new Proxy(store, {
+          get(t, k, r) {
+            if (k === "stageFile") return async (id: string, f: Parameters<typeof store.stageFile>[1]) => { if (++n === 2) throw new Error("boom"); return t.stageFile(id, f); };
+            const v = Reflect.get(t, k, r);
+            return typeof v === "function" ? v.bind(t) : v;
+          },
+        });
+        const { indexRoot } = await import("./indexer.js");
+        await expect(indexRoot(failing, resolve(root))).rejects.toThrow("boom");
+        expect(await liveCount()).toEqual(before);
+        expect(await count(db, "code_build_stage")).toBe(0);
+        const dead = await store.beginBuild(resolve(root), "x");
+        await store.stageFile(dead, { path: "ghost.ts", language: "typescript", contentHash: "h", mtime: 1, size: 1, symbols: [], refs: [] });
+        expect(await liveCount()).toEqual(before);
+        await indexRepo(backend, root);
+        expect(await count(db, "code_build_stage")).toBe(0);
+        expect((await store.symbolsByName(resolve(root), "c")).length).toBe(1);
+        expect((await store.symbolsByName(resolve(root), "ghost")).length).toBe(0);
+      } finally { await db.cleanup(); }
+    }, 60000);
+
+    it.skipIf(!conn)("activityFor returns the worker run mapped to its symbol", async () => {
+      const { db, store, backend, root } = await pgRepo();
+      try {
+        await indexRepo(backend, root);
+        const base = git(root, "rev-parse", "HEAD");
+        git(root, "checkout", "-qb", "worker/w1");
+        writeFileSync(join(root, "src/a.ts"), 'import { helper } from "./b.js";\nexport function main(){ helper(); other(); more(); }\n');
+        git(root, "commit", "-qam", "w1 edit");
+        git(root, "checkout", "-q", "-");
+        const { recordWorkerRun } = await import("./activity.js");
+        expect(await recordWorkerRun(store, resolve(root), root, { id: "w1", branch: "worker/w1", worktreeBase: base, updated: "2026-12-01T10:00:00Z" })).toBe(1);
+        const rows = await store.activityFor(resolve(root), { file: "src/a.ts" });
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ kind: "worker_run", actorId: "w1", symbol: "main", file: "src/a.ts" });
+        expect(await store.activityFor(resolve(root), { symbol: "main" })).toHaveLength(1);
+      } finally { await db.cleanup(); }
+    }, 60000);
+  });
 });

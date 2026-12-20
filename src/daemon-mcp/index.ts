@@ -989,6 +989,18 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
   );
 
   server.tool(
+    "code_activity",
+    "List which worker runs and commits touched a file or symbol, newest first, from the code graph. Use this to see who changed code recently before you edit it. Pass a file or a symbol.",
+    {
+      file: z.string().optional().describe("File path relative to the repo root."),
+      symbol: z.string().optional().describe("Qualified symbol name."),
+      root: z.string().optional().describe("Repository root. Default: the repo around the current directory."),
+      limit: z.number().int().min(1).max(100).optional().describe("Maximum results. Default: 20."),
+    },
+    async (args) => proxyTool("code_activity", args)
+  );
+
+  server.tool(
     "code_summary",
     "Get the stored summary of a module or repo from the code graph: purpose, entry points, what it depends on and what depends on it. Pass a key (code:<slug>:<path>), a directory or a file path; the nearest enclosing module answers.",
     {
