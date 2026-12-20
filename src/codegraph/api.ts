@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { StorageBackend } from "../storage/interface.js";
-import type { CodeGraphStore, SymbolRow } from "./store.js";
+import type { ActivityRecord, CodeGraphStore, SymbolRow, WithdrawnRef } from "./store.js";
 import { findSummary } from "./summaries.js";
 import { indexFiles, indexRoot, reconcile } from "./indexer.js";
 import { consumeDirty, readDirty, runningIndex } from "./session.js";
@@ -50,6 +50,10 @@ export interface RefHit {
   kind: string;
   file: string;
   line: number;
+  /** edge provenance: parser | lsp | model-inferred | runtime-trace */
+  source: string;
+  /** 0..1, 1.0 = resolved uniquely */
+  confidence: number;
 }
 
 function toHit(s: SymbolRow): SymbolHit {
@@ -240,7 +244,7 @@ export async function callers(backend: StorageBackend, root: string, name: strin
       const key = `${r.fromFile}:${r.line}:${r.kind}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ symbol: toHit(t), name: r.toName, kind: r.kind, file: r.fromFile, line: r.line });
+      out.push({ symbol: toHit(t), name: r.toName, kind: r.kind, file: r.fromFile, line: r.line, source: r.source, confidence: r.confidence });
       if (out.length >= (limit ?? 50)) return out;
     }
   }
@@ -250,7 +254,7 @@ export async function callers(backend: StorageBackend, root: string, name: strin
     const key = `${r.fromFile}:${r.line}:${r.kind}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ symbol: null, name: r.toName, kind: r.kind, file: r.fromFile, line: r.line });
+    out.push({ symbol: null, name: r.toName, kind: r.kind, file: r.fromFile, line: r.line, source: r.source, confidence: r.confidence });
     if (out.length >= (limit ?? 50)) break;
   }
   return out;
@@ -276,7 +280,7 @@ export async function callees(backend: StorageBackend, root: string, name: strin
       const key = `${r.fromFile}:${r.line}:${r.toName}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ symbol: r.target ? toHit(r.target) : null, name: r.toName, kind: r.kind, file: r.fromFile, line: r.line });
+      out.push({ symbol: r.target ? toHit(r.target) : null, name: r.toName, kind: r.kind, file: r.fromFile, line: r.line, source: r.source, confidence: r.confidence });
       if (out.length >= (limit ?? 50)) return out;
     }
   }
@@ -505,7 +509,7 @@ async function calleesNoFresh(backend: StorageBackend, rootAbs: string, readFrom
       }
       if (ls.has(r.toName)) continue;
     }
-    out.push({ symbol: r.target ? toHit(r.target) : null, name: r.toName, kind: r.kind, file: r.fromFile, line: r.line });
+    out.push({ symbol: r.target ? toHit(r.target) : null, name: r.toName, kind: r.kind, file: r.fromFile, line: r.line, source: r.source, confidence: r.confidence });
   }
   return out;
 }
@@ -519,7 +523,7 @@ async function callersFromStore(store: CodeGraphStore, rootAbs: string, name: st
       const key = `${r.fromFile}:${r.line}:${r.kind}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ symbol: toHit(t), name: r.toName, kind: r.kind, file: r.fromFile, line: r.line });
+      out.push({ symbol: toHit(t), name: r.toName, kind: r.kind, file: r.fromFile, line: r.line, source: r.source, confidence: r.confidence });
       if (out.length >= limit) return out;
     }
   }
@@ -528,7 +532,7 @@ async function callersFromStore(store: CodeGraphStore, rootAbs: string, name: st
     const key = `${r.fromFile}:${r.line}:${r.kind}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ symbol: null, name: r.toName, kind: r.kind, file: r.fromFile, line: r.line });
+    out.push({ symbol: null, name: r.toName, kind: r.kind, file: r.fromFile, line: r.line, source: r.source, confidence: r.confidence });
     if (out.length >= limit) break;
   }
   return out;
@@ -555,4 +559,18 @@ async function impactNoFresh(backend: StorageBackend, rootAbs: string, name: str
 /** file existence guard used by sourceOf's sibling callers in tests */
 export function fileExists(rootAbs: string, rel: string): boolean {
   return existsSync(`${rootAbs}/${rel}`);
+}
+
+/** Who changed this file/symbol when, newest first (code_activity). */
+export async function activityFor(
+  backend: StorageBackend, root: string, opts: { file?: string; symbol?: string; limit?: number } = {},
+): Promise<ActivityRecord[]> {
+  return backend.codeGraph().activityFor(graphRoot(root), opts);
+}
+
+/** Edges that left the graph (kept 30 days) with the commit at which they disappeared. */
+export async function withdrawnRefs(
+  backend: StorageBackend, root: string, opts: { file?: string; limit?: number } = {},
+): Promise<WithdrawnRef[]> {
+  return backend.codeGraph().listWithdrawn(graphRoot(root), opts);
 }
