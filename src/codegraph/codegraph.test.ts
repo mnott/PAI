@@ -432,3 +432,100 @@ describe("bounded synchronous indexing units", () => {
     expect(out!.refs).toEqual(local!.refs);
   }, 60000);
 });
+
+describe("edge provenance, staged build, withdrawal, activity (SQLite)", () => {
+  const git = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();
+  function repo(): { root: string; db: ReturnType<typeof openFederation>; backend: SQLiteBackend } {
+    const root = tmp();
+    git(root, "init", "-q");
+    git(root, "config", "user.email", "t@example.com");
+    git(root, "config", "user.name", "t");
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/a.ts"), 'import { helper } from "./b.js";\nexport function main(){ helper(); other(); }\n');
+    writeFileSync(join(root, "src/b.ts"), "export function helper(){}\n");
+    git(root, "add", "-A"); git(root, "commit", "-qm", "one");
+    const db = openFederation(join(tmp(), "db.sqlite"));
+    return { root, db, backend: new SQLiteBackend(db) };
+  }
+  const live = (db: ReturnType<typeof openFederation>) =>
+    JSON.stringify(["code_files", "code_symbols", "code_refs"].map((t) => db.prepare(`SELECT * FROM ${t} ORDER BY id`).all()));
+
+  it("callers() hits carry source and confidence; unchanged edges keep first_seen", async () => {
+    const { root, db, backend } = repo();
+    await indexRepo(backend, root);
+    const hits = await callers(backend, root, "helper");
+    const call = hits.find((h) => h.file === "src/a.ts" && h.kind === "call");
+    expect(call?.source).toBe("parser");
+    expect(call?.confidence).toBe(1);
+    const bare = (await callers(backend, root, "other")).find((h) => h.file === "src/a.ts");
+    expect(bare?.confidence).toBeLessThan(1);
+    const before = db.prepare("SELECT first_seen, seen_commit FROM code_refs WHERE to_name = 'helper' AND kind = 'call'").get() as { first_seen: number; seen_commit: string };
+    expect(before.seen_commit).toBe(git(root, "rev-parse", "HEAD"));
+    await new Promise((r) => setTimeout(r, 15));
+    writeFileSync(join(root, "src/a.ts"), 'import { helper } from "./b.js";\n// moved\nexport function main(){ helper(); }\n');
+    await indexRepo(backend, root);
+    const after = db.prepare("SELECT first_seen, last_seen FROM code_refs WHERE to_name = 'helper' AND kind = 'call'").get() as { first_seen: number; last_seen: number };
+    expect(after.first_seen).toBe(before.first_seen);
+    expect(after.last_seen).toBeGreaterThan(before.first_seen);
+  }, 30000);
+
+  it("an edge removed between two index runs lands in code_refs_withdrawn with the new commit", async () => {
+    const { root, backend } = repo();
+    await indexRepo(backend, root);
+    writeFileSync(join(root, "src/a.ts"), 'import { helper } from "./b.js";\nexport function main(){ helper(); }\n');
+    git(root, "commit", "-qam", "drop other()");
+    await indexRepo(backend, root);
+    const w = await backend.codeGraph().listWithdrawn(resolve(root));
+    expect(w.map((x) => x.toName)).toContain("other");
+    expect(w.find((x) => x.toName === "other")!.withdrawnCommit).toBe(git(root, "rev-parse", "HEAD"));
+    expect(w.some((x) => x.toName === "helper" && x.kind === "call")).toBe(false);
+  }, 30000);
+
+  it("an interrupted index leaves the live graph unchanged and stale staging is discarded", async () => {
+    const { root, db, backend } = repo();
+    await indexRepo(backend, root);
+    const snapshot = live(db);
+    writeFileSync(join(root, "src/a.ts"), "export function main(){}\n");
+    writeFileSync(join(root, "src/c.ts"), "export function c(){}\n");
+    const real = backend.codeGraph();
+    let n = 0;
+    const failing = new Proxy(real, {
+      get(t, k, r) {
+        if (k === "stageFile") return async (id: string, f: Parameters<typeof real.stageFile>[1]) => { if (++n === 2) throw new Error("boom"); return t.stageFile(id, f); };
+        const v = Reflect.get(t, k, r);
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    const { indexRoot } = await import("./indexer.js");
+    await expect(indexRoot(failing, resolve(root))).rejects.toThrow("boom");
+    expect(live(db)).toBe(snapshot);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM code_build_stage").get()).toEqual({ n: 0 });
+    // a dead process leaves staging behind: the next run start discards it
+    const dead = await real.beginBuild(resolve(root), "x");
+    await real.stageFile(dead, { path: "ghost.ts", language: "typescript", contentHash: "h", mtime: 1, size: 1, symbols: [], refs: [] });
+    expect(live(db)).toBe(snapshot);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM code_build_stage WHERE path = 'ghost.ts'").get() as { n: number }).n).toBe(1);
+    await indexRepo(backend, root); // the retry discards the ghost and applies the edit
+    expect((db.prepare("SELECT COUNT(*) AS n FROM code_build_stage").get() as { n: number }).n).toBe(0);
+    expect((await backend.codeGraph().symbolsByName(resolve(root), "c")).length).toBe(1);
+    expect((await backend.codeGraph().symbolsByName(resolve(root), "ghost")).length).toBe(0);
+  }, 30000);
+
+  it("activityFor returns the worker run that touched a file, mapped to its symbol", async () => {
+    const { root, backend } = repo();
+    await indexRepo(backend, root);
+    const base = git(root, "rev-parse", "HEAD");
+    git(root, "checkout", "-qb", "worker/w1");
+    writeFileSync(join(root, "src/a.ts"), 'import { helper } from "./b.js";\nexport function main(){ helper(); other(); more(); }\n');
+    git(root, "commit", "-qam", "w1 edit");
+    git(root, "checkout", "-q", "-");
+    const { recordWorkerRun } = await import("./activity.js");
+    const n = await recordWorkerRun(backend.codeGraph(), resolve(root), root, { id: "w1", branch: "worker/w1", worktreeBase: base, updated: "2026-12-01T10:00:00Z" });
+    expect(n).toBe(1);
+    const rows = await backend.codeGraph().activityFor(resolve(root), { file: "src/a.ts" });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "worker_run", actorId: "w1", symbol: "main", file: "src/a.ts" });
+    expect(rows[0].commitSha).toBe(git(root, "rev-parse", "worker/w1"));
+    expect(await backend.codeGraph().activityFor(resolve(root), { symbol: "main" })).toHaveLength(1);
+  }, 30000);
+});

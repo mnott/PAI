@@ -89,6 +89,50 @@ CREATE INDEX IF NOT EXISTS idx_code_refs_from ON code_refs(from_file_id);
 CREATE INDEX IF NOT EXISTS idx_code_refs_toname ON code_refs(repo_root, to_name);
 CREATE INDEX IF NOT EXISTS idx_code_refs_tosym ON code_refs(to_symbol_id);
 
+-- Edges that left the graph (retracted facts move here, pruned after 30 days).
+CREATE TABLE IF NOT EXISTS code_refs_withdrawn (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo_root        TEXT NOT NULL,
+  from_file        TEXT NOT NULL,
+  from_symbol      TEXT,
+  to_name          TEXT NOT NULL,
+  kind             TEXT NOT NULL,
+  line             INTEGER NOT NULL,
+  source           TEXT NOT NULL,
+  confidence       REAL NOT NULL,
+  first_seen       INTEGER NOT NULL,
+  last_seen        INTEGER NOT NULL,
+  withdrawn_at     INTEGER NOT NULL,
+  withdrawn_commit TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_code_refs_withdrawn ON code_refs_withdrawn(repo_root, withdrawn_at);
+
+-- Construction table of a staged build: ops are applied to the live tables at swap time only.
+CREATE TABLE IF NOT EXISTS code_build_stage (
+  build_id  TEXT NOT NULL,
+  repo_root TEXT NOT NULL,
+  seq       INTEGER NOT NULL,
+  op        TEXT NOT NULL,
+  path      TEXT NOT NULL DEFAULT '',
+  payload   TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (build_id, seq)
+);
+
+-- Time-bound activity (who changed what when), apart from the lasting structure.
+CREATE TABLE IF NOT EXISTS code_activity (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo_root  TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  actor_id   TEXT NOT NULL,
+  file       TEXT NOT NULL,
+  symbol     TEXT NOT NULL DEFAULT '',
+  commit_sha TEXT NOT NULL DEFAULT '',
+  at         INTEGER NOT NULL,
+  UNIQUE (repo_root, kind, actor_id, file, symbol, commit_sha)
+);
+CREATE INDEX IF NOT EXISTS idx_code_activity_file ON code_activity(repo_root, file, at);
+
 -- doc comments became a searchable column after the first release; existing
 -- tables get it added by store-sqlite.ts ensure() (SQLite has no ADD COLUMN
 -- IF NOT EXISTS, so the ALTER is guarded there and absent from this SQL).

@@ -25,6 +25,7 @@ import type { CodeGraphStore } from "./store.js";
 import { extractFile } from "./extract/index.js";
 import { looksBinary } from "./sanitize.js";
 import { resolveAffected } from "./resolve.js";
+import { gitHead } from "./edges.js";
 import { debugUnit, sliceYielder } from "./yield.js";
 
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "vendor", ".git"]);
@@ -122,17 +123,23 @@ export async function indexRoot(store: CodeGraphStore, root: string, opts: { for
   let changed = 0;
   const brokenRefIds: number[] = [];
   const changedPaths: string[] = [];
+  const touches: Array<{ path: string; mtime: number; size: number }> = [];
+  // a build stages everything and swaps it into the live tables in one transaction:
+  // a throw (or a dead process) before the swap leaves the live graph untouched
+  const commit = gitHead(tree);
+  const buildId = await store.beginBuild(rootAbs, commit);
+  try {
 
   // --force re-reads every file anyway, so drop the repo's rows up front in
   // one set-based transaction instead of paying a per-file cascade inside
   // each upsert (the 11-minute forced reindex, 2026-11-18). This also covers
   // the deleted files — their refs are gone with the wipe, nothing to report.
   if (opts.force) {
-    await store.clearRepo(rootAbs);
+    await store.stageClear(buildId);
   } else if (deleted.length > 0) {
     // one batched delete, not one per file: on a large wipe the per-file path
     // is N cascade round-trips (see store-postgres deleteFiles)
-    brokenRefIds.push(...(await store.deleteFiles(rootAbs, deleted)).brokenRefIds);
+    await store.stageDeletes(buildId, deleted);
   }
 
   const yieldLoop = sliceYielder();
@@ -150,7 +157,7 @@ export async function indexRoot(store: CodeGraphStore, root: string, opts: { for
     if (!opts.force && prev && prev.contentHash === hash) {
       // content identical, mtime only: refresh the stored mtime so next time is cheap.
       // A touch alone must not wipe symbols/refs, so this is an UPDATE, not a re-upsert.
-      await store.touchFileMtime(rootAbs, path, Math.round(st.mtimeMs), st.size);
+      touches.push({ path, mtime: Math.round(st.mtimeMs), size: st.size }); // metadata only, applied after the swap
       continue;
     }
 
@@ -158,21 +165,27 @@ export async function indexRoot(store: CodeGraphStore, root: string, opts: { for
     const extracted = await extractSource(content, { path, content: text, mtime: Math.round(st.mtimeMs), size: st.size });
     if (!extracted) {
       // unknown language: file row only
-      await store.upsertFile(rootAbs, {
+      await store.stageFile(buildId, {
         path, language: "unknown", contentHash: hash, mtime: Math.round(st.mtimeMs), size: st.size,
         symbols: [], refs: [],
       });
       changed++;
       continue;
     }
-    const res = await store.upsertFile(rootAbs, {
+    await store.stageFile(buildId, {
       path, language: extracted.language, contentHash: hash, mtime: Math.round(st.mtimeMs), size: st.size,
       symbols: extracted.symbols, refs: extracted.refs,
     });
-    brokenRefIds.push(...res.brokenRefIds);
     changedPaths.push(path);
     changed++;
   }
+
+  brokenRefIds.push(...(await store.commitBuild(buildId)).brokenRefIds);
+  } catch (e) {
+    await store.abortBuild(buildId).catch(() => undefined);
+    throw e;
+  }
+  for (const t of touches) await store.touchFileMtime(rootAbs, t.path, t.mtime, t.size);
 
   await resolveAffected(store, rootAbs, changedPaths, brokenRefIds);
   return { changed, deleted: deleted.length, files: disk.length };
@@ -203,7 +216,8 @@ export async function reconcile(store: CodeGraphStore, root: string, readFrom?: 
 
   const changedPaths: string[] = [];
   const brokenRefIds: number[] = [];
-  if (deleted.length > 0) brokenRefIds.push(...(await store.deleteFiles(rootAbs, deleted)).brokenRefIds);
+  const commit = gitHead(tree);
+  if (deleted.length > 0) brokenRefIds.push(...(await store.deleteFiles(rootAbs, deleted, commit)).brokenRefIds);
 
   let changed = 0;
   const yieldLoop = sliceYielder();
@@ -231,11 +245,11 @@ export async function reconcile(store: CodeGraphStore, root: string, readFrom?: 
     const text = content.toString("utf8");
     const extracted = await extractSource(content, { path, content: text, mtime: Math.round(st.mtimeMs), size: st.size });
     if (!extracted) {
-      await store.upsertFile(rootAbs, { path, language: "unknown", contentHash: hash, mtime: Math.round(st.mtimeMs), size: st.size, symbols: [], refs: [] });
+      await store.upsertFile(rootAbs, { path, language: "unknown", contentHash: hash, mtime: Math.round(st.mtimeMs), size: st.size, commit, symbols: [], refs: [] });
       continue;
     }
     brokenRefIds.push(...(await store.upsertFile(rootAbs, {
-      path, language: extracted.language, contentHash: hash, mtime: Math.round(st.mtimeMs), size: st.size,
+      path, language: extracted.language, contentHash: hash, mtime: Math.round(st.mtimeMs), size: st.size, commit,
       symbols: extracted.symbols, refs: extracted.refs,
     })).brokenRefIds);
   }
@@ -253,6 +267,7 @@ export async function reconcile(store: CodeGraphStore, root: string, readFrom?: 
 export async function indexFiles(store: CodeGraphStore, root: string, paths: string[], readFrom?: string): Promise<IndexCounts> {
   const rootAbs = resolve(root);
   const tree = readFrom ? resolve(readFrom) : rootAbs;
+  const commit = gitHead(tree);
   const stored = new Map((await store.listFiles(rootAbs)).map((f) => [f.path, f]));
   const brokenRefIds: number[] = [];
   const changedPaths: string[] = [];
@@ -278,15 +293,15 @@ export async function indexFiles(store: CodeGraphStore, root: string, paths: str
     if (prev && prev.contentHash === hash) { await store.touchFileMtime(rootAbs, path, Math.round(st.mtimeMs), st.size); continue; }
     const extracted = await extractSource(content, { path, content: content.toString("utf8"), mtime: Math.round(st.mtimeMs), size: st.size });
     const res = await store.upsertFile(rootAbs, extracted
-      ? { path, language: extracted.language, contentHash: hash, mtime: Math.round(st.mtimeMs), size: st.size, symbols: extracted.symbols, refs: extracted.refs }
-      : { path, language: "unknown", contentHash: hash, mtime: Math.round(st.mtimeMs), size: st.size, symbols: [], refs: [] });
+      ? { path, language: extracted.language, contentHash: hash, mtime: Math.round(st.mtimeMs), size: st.size, commit, symbols: extracted.symbols, refs: extracted.refs }
+      : { path, language: "unknown", contentHash: hash, mtime: Math.round(st.mtimeMs), size: st.size, commit, symbols: [], refs: [] });
     brokenRefIds.push(...res.brokenRefIds);
     if (extracted) changedPaths.push(path);
     changed++;
   }
   let deleted = 0;
   if (vanished.length > 0) {
-    brokenRefIds.push(...(await store.deleteFiles(rootAbs, vanished)).brokenRefIds);
+    brokenRefIds.push(...(await store.deleteFiles(rootAbs, vanished, commit)).brokenRefIds);
     deleted = vanished.length;
   }
   if (changed || deleted) await resolveAffected(store, rootAbs, changedPaths, brokenRefIds);
