@@ -20,6 +20,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import type { CodeGraphStore } from "./store.js";
 import { extractFile } from "./extract/index.js";
@@ -36,14 +37,28 @@ export interface IndexCounts {
   deleted: number;
 }
 
+/** hard cap on the non-git fallback walk: a runaway tree never stalls the daemon */
+export const MAX_WALK_FILES = 50_000;
+
+/** Throws for roots that must never be indexed: `/`, the home dir, or any ancestor of it. */
+export function assertIndexableRoot(root: string, home: string = homedir()): void {
+  const r = resolve(root);
+  const h = resolve(home);
+  if (r === h || h === r || h.startsWith(r.endsWith(sep) ? r : r + sep)) {
+    throw new Error(`refusing to index ${r}: it is the filesystem root, the home directory or an ancestor of it`);
+  }
+}
+
 /** repo-relative files to index. Git listing when available, walk otherwise. */
 export function listFiles(root: string): string[] {
+  assertIndexableRoot(root);
   let gitPaths: string[] | null = null;
   if (existsSync(join(root, ".git"))) {
     try {
       const out = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
         cwd: root,
         encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
         maxBuffer: 64 * 1024 * 1024,
       });
       gitPaths = out.split("\0").filter(Boolean);
@@ -65,14 +80,22 @@ export function listFiles(root: string): string[] {
     return result.sort();
   }
 
+  let rootDev: number | null = null;
+  try { rootDev = statSync(root).dev; } catch { return result; }
+  const library = join(homedir(), "Library");
   const walk = (dir: string) => {
     let entries;
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
+      if (result.length >= MAX_WALK_FILES) return;
       if (e.name.startsWith(".") && e.isDirectory()) continue; // .git and friends
       if (e.isDirectory()) {
         if (SKIP_DIRS.has(e.name)) continue;
-        walk(join(dir, e.name));
+        const sub = join(dir, e.name);
+        if (sub === library) continue;
+        // a different device is a mount (file providers can hang stat): never cross
+        try { if (statSync(sub).dev !== rootDev) continue; } catch { continue; }
+        walk(sub);
       } else if (e.isFile()) {
         const rel = relative(root, join(dir, e.name)).split(sep).join("/");
         if (skipped(rel)) continue;

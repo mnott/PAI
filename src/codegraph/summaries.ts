@@ -285,10 +285,10 @@ function indexRootOf(root: string): string {
   try {
     // --path-format=relative keeps --git-common-dir symlink-free (older git prints
     // a relative path anyway) — see api.ts's toplevelOf for why realpath is fatal
-    common = execFileSync("git", ["rev-parse", "--path-format=relative", "--git-common-dir"], { cwd: r, encoding: "utf8" }).trim();
+    common = execFileSync("git", ["rev-parse", "--path-format=relative", "--git-common-dir"], { cwd: r, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     try {
-      common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: r, encoding: "utf8" }).trim();
+      common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: r, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch { /* not a git repo */ }
   }
   if (!common) return r;

@@ -77,10 +77,10 @@ function toHit(s: SymbolRow): SymbolHit {
 function toplevelOf(start: string): string {
   let common = "";
   try {
-    common = execFileSync("git", ["rev-parse", "--path-format=relative", "--git-common-dir"], { cwd: start, encoding: "utf8" }).trim();
+    common = execFileSync("git", ["rev-parse", "--path-format=relative", "--git-common-dir"], { cwd: start, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
     try {
-      common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: start, encoding: "utf8" }).trim();
+      common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: start, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch {
       return start; // not a git repo
     }
