@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync, utimesSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { auditLaunches, auditTick, isPaiContinuationStatus, type LaunchAuditDeps } from "./pane-audit.js";
@@ -357,7 +357,7 @@ describe("auditLaunches never stops a worker launched in a pane", () => {
     // run the round in a child process with PAI_HOME at a throwaway home — this is exactly what the audit
     // reads live, and it keeps this test's module graph (and the daemon's real home) untouched
     const id = "20261117-010619-59586";
-    const home = mkdtempSync(join(tmpdir(), "pane-audit-home-"));
+    const home = mkdtempSync(join(existsSync("/tmp") ? "/tmp" : tmpdir(), "pa-home-"));
     const logDir = makeLogDir();
     try {
       // spawned 01:06:19; at the round's fresh clock it is minutes past the spawn grace, but its pane
@@ -394,7 +394,7 @@ console.log(JSON.stringify(stopped));
       );
       const r = execFileSync("npx", ["tsx", script, logDir, id], {
         encoding: "utf8",
-        env: { ...process.env, PAI_HOME: home },
+        env: { ...process.env, PAI_HOME: home, TMPDIR: home }, // tsx puts its IPC pipe under TMPDIR; a short dir stays inside the sandbox
       });
       expect(JSON.parse(r.trim())).toEqual([]); // spared both rounds: its launcher was still opening the pane
       const lines = readFileSync(join(logDir, "ledger.log"), "utf8").split("\n");
