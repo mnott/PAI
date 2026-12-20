@@ -117,34 +117,36 @@ describe("a hand extend (pai worker extend) on a live run", () => {
     expect([disk.routeIntent, disk.routeNow]).toEqual(["cloud", true]);
   });
 
-  it("raises maxMinutes and moves deadlineAt by the difference, capped at timeBudget.cap", () => {
-    const st = mk();
+  const T0 = Date.parse("2026-12-10T05:00:00");
+  it("raises maxMinutes and recomputes deadlineAt from start + budget, capped at timeBudget.cap", () => {
+    const m0 = (o: Partial<WorkerStatus> = {}) => mk({ deadlineAt: T0 + 60 * 60_000, ...o });
+    const st = m0();
     expect(applyHandExtend(st, 150, 240)).toEqual({ minutes: 150, capped: false });
-    expect([st.budgetMin, st.maxMinutes, st.deadlineAt]).toEqual([150, 150, 1_000_000 + 90 * 60_000]);
-    const capped = mk();
+    expect([st.budgetMin, st.maxMinutes, st.deadlineAt]).toEqual([150, 150, T0 + 150 * 60_000]);
+    const capped = m0();
     expect(applyHandExtend(capped, 300, 120)).toEqual({ minutes: 120, capped: true });
-    expect([capped.maxMinutes, capped.deadlineAt]).toEqual([120, 1_000_000 + 60 * 60_000]);
-    const smaller = mk();
+    expect([capped.maxMinutes, capped.deadlineAt]).toEqual([120, T0 + 120 * 60_000]);
+    const smaller = m0();
     applyHandExtend(smaller, 30, 120);
-    expect([smaller.maxMinutes, smaller.deadlineAt]).toEqual([60, 1_000_000]); // never lowers the wall
+    expect([smaller.maxMinutes, smaller.deadlineAt]).toEqual([60, T0 + 60 * 60_000]); // never lowers the wall
   });
 
   it("an explicit extend above the cap is accepted up to the run's max-minutes", () => {
-    const st = { ...mk(), maxMinutes: 600, deadlineAt: 1_000_000 + 60 * 60_000 } as WorkerStatus;
+    const st = { ...mk(), maxMinutes: 600, deadlineAt: T0 + 60 * 60_000 } as WorkerStatus;
     expect(applyHandExtend(st, 240, 120)).toEqual({ minutes: 240, capped: false });
     expect(st.budgetMin).toBe(240);
     const over = { ...mk(), maxMinutes: 200 } as WorkerStatus;
     expect(applyHandExtend(over, 400, 120)).toEqual({ minutes: 200, capped: true });
   });
 
-  it("a hand extend inside the wall moves the shown deadline: no OVERDUE until the extended deadline passes", () => {
-    const t0 = 1_000_000;
-    const st = { ...mk(), budgetMin: 120, maxMinutes: 600, deadlineAt: t0 + 120 * 60_000 } as WorkerStatus;
-    expect(deadlineLabel(st, t0 + 158 * 60_000)).toMatch(/^OVERDUE/); // before the extend
-    applyHandExtend(st, 400, 600);
-    expect(st.deadlineAt).toBe(t0 + 400 * 60_000);
-    expect(deadlineLabel(st, t0 + 158 * 60_000)).toBe("4h02m left");
-    expect(deadlineLabel(st, t0 + 410 * 60_000)).toBe("OVERDUE 10m");
+  it("extend 420 at 164 active min from the 120-min checkpoint: not overdue; at 430 overdue 10m; blocked time slides it", () => {
+    const st = { ...mk(), budgetMin: 400, maxMinutes: 600, deadlineAt: T0 + 120 * 60_000 } as WorkerStatus;
+    expect(deadlineLabel(st, T0 + 164 * 60_000)).toBe("3h56m left"); // read repair: budget 400 beats the stale checkpoint
+    applyHandExtend(st, 420, 600);
+    expect(st.deadlineAt).toBe(T0 + 420 * 60_000);
+    expect(deadlineLabel(st, T0 + 164 * 60_000)).toBe("4h16m left");
+    expect(deadlineLabel(st, T0 + 430 * 60_000)).toBe("OVERDUE 10m");
+    expect(deadlineLabel({ ...st, blockedMs: 30 * 60_000 }, T0 + 430 * 60_000)).toBe("20m left");
   });
 
   it("the wall poll re-arms on a raised maxMinutes (fake timers)", () => {
