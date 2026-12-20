@@ -3,6 +3,7 @@
 import { existsSync } from "node:fs";
 import { CliError, type CommandDef, type RunContext } from "../define.js";
 import { deepFreeze, deepResume, readDeepfreeze, realDeepFreezeDeps, realDeepResumeDeps, realRepoOf } from "../../workers/deepfreeze.js";
+import { benchJobsWarning } from "../../bench/serve.js";
 import { freezeAll, freezeLogDir, freezePath, freezeStatusLines, parseDuration, realFreezeDeps, thawAll, thawSome } from "../../workers/freeze.js";
 
 /** The log dir to operate on: PAI_FREEZE_LOGDIR in test mode (missing = refuse), the real config otherwise. */
@@ -75,6 +76,8 @@ async function freezeRun(ctx: RunContext): Promise<number> {
     const exceptSession = typeof ctx.opts["except-session"] === "string" ? ctx.opts["except-session"] : undefined;
     const r = await freezeAll(logDir(), by(), forMs, deps, only, exceptIds || exceptSession ? { ids: exceptIds, session: exceptSession } : undefined, ctx.opts.all === true);
     console.log(r.lines.join("\n"));
+    const bw = benchJobsWarning();
+    if (bw) console.log(bw);
     return 0;
   } catch (e) {
     throw new CliError(e instanceof Error ? e.message : String(e), "pai freeze --status");
@@ -89,6 +92,8 @@ async function thawRun(ctx?: RunContext): Promise<number> {
   const deps = realFreezeDeps();
   const r = ids || session ? thawSome(logDir(), deps, { ids, session }) : thawAll(logDir(), deps);
   console.log(r.lines.join("\n"));
+  const bw = benchJobsWarning();
+  if (bw) console.log(bw);
   return 0;
 }
 

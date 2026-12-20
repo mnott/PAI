@@ -372,6 +372,13 @@ describe("model-server guard matches only commands that start a server", () => {
     expect(r("llama-server --port 8035; export PAI_ALLOW_MODEL_SERVER=1")).toContain("Local model servers");
     expect(r("llama-server --port 8035", { PAI_BENCH_GO: "1" })).toBeNull();
   });
+  it("allows pai bench serve with the env set and points bare background starts at it", () => {
+    expect(r("pai bench serve --label m --port 8036 --log /tmp/m.log -- mlx-serve --port 8036")).toContain("Local model servers");
+    expect(r("pai bench serve --label m --port 8036 --log /tmp/m.log -- mlx-serve", { PAI_ALLOW_MODEL_SERVER: "1" })).toBeNull();
+    expect(r("pai bench serve --label m --port 8036 --log /tmp/m.log -- mlx-serve", { PAI_BENCH_GO: "1" })).toBeNull();
+    expect(r("nohup llama-server --port 8035 > l.log 2>&1 &")).toContain("pai bench serve");
+    expect(r("llama-server --port 8035")).not.toContain("pai bench serve");
+  });
   it("omits Running now when the answer is empty (all frozen)", () => {
     const m = modelServerReason("mtplx serve", {}, "") as string;
     expect(m).not.toContain("Running now");

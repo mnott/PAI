@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { CliError, OPT, type CommandDef } from "../define.js";
 import { benchRun, defaultBenchDir, SET_NAMES } from "../../bench/run.js";
 import { parseRow, renderTable } from "../../bench/table.js";
+import { LABEL_PREFIX, listBenchJobs, logTail, realRun, submitArgs } from "../../bench/serve.js";
 
 const num = (v: unknown, name: string, dflt: number): number => {
   if (v === undefined) return dflt;
@@ -75,6 +76,82 @@ export const benchCommand: CommandDef = {
           return 0;
         }
         return benchRun(opts);
+      },
+    },
+    {
+      name: "serve",
+      passthrough: true,
+      summary: "Start a bench model server detached under launchd (survives the pane that started it)",
+      description:
+        "Servers started from a tool call die with its pane. This submits the command after -- with `launchctl submit` (label pai.bench.<name>, PAI_ALLOW_MODEL_SERVER=1), waits until http://127.0.0.1:<port>/v1/models answers, and prints label and pid. If the job exits first, the log tail is printed. Stop with `pai bench stop <name>`.",
+      options: [
+        { name: "label", type: "string", value: "NAME", summary: "Job name (label pai.bench.NAME)" },
+        { name: "port", type: "number", value: "P", summary: "Port the server listens on" },
+        { name: "log", type: "string", value: "FILE", summary: "Log file for stdout and stderr" },
+        { name: "timeout", type: "number", value: "SEC", default: 300, summary: "Seconds to wait for /v1/models" },
+      ],
+      examples: ["pai bench serve --label mlx8036 --port 8036 --log /tmp/mlx8036.log -- mlx-serve --port 8036 --model M"],
+      run: async (ctx) => {
+        const name = ctx.opts.label, port = Number(ctx.opts.port), log = ctx.opts.log;
+        const cmd = ctx.rest ?? [];
+        if (typeof name !== "string" || !name || !Number.isFinite(port) || port <= 0 || typeof log !== "string" || !log || !cmd.length)
+          throw new CliError("--label, --port, --log and a command after -- are required", "pai bench serve --help");
+        const args = submitArgs(name, log, cmd);
+        if (ctx.dryRun) {
+          process.stdout.write(`launchctl ${args.join(" ")}\n`);
+          return 0;
+        }
+        const label = LABEL_PREFIX + name;
+        const r = realRun("launchctl", args);
+        if (r.code !== 0) throw new CliError(`launchctl submit failed: ${r.out.trim()}`, "pai bench ls");
+        const { writeFileSync } = await import("node:fs");
+        try { writeFileSync(`${process.env.TMPDIR ?? "/tmp"}/${label}.port`, String(port)); } catch { /* port column stays empty */ }
+        const deadline = Date.now() + num(ctx.opts.timeout, "timeout", 300) * 1000;
+        while (Date.now() < deadline) {
+          try {
+            const res = await fetch(`http://127.0.0.1:${port}/v1/models`, { signal: AbortSignal.timeout(2000) });
+            if (res.ok) {
+              const job = listBenchJobs().find((j) => j.label === label);
+              process.stdout.write(`${label} pid ${job?.pid ?? "?"} port ${port} log ${log}\n`);
+              return 0;
+            }
+          } catch { /* not up yet */ }
+          const job = listBenchJobs().find((j) => j.label === label);
+          if (!job || job.pid === null) {
+            process.stderr.write(`${label} exited before answering; log tail:\n${logTail(log)}\n`);
+            realRun("launchctl", ["remove", label]);
+            return 1;
+          }
+          await new Promise((res) => setTimeout(res, 2000));
+        }
+        process.stderr.write(`${label} did not answer on :${port} in time; log tail:\n${logTail(log)}\n(still registered: pai bench stop ${name})\n`);
+        return 1;
+      },
+    },
+    {
+      name: "stop",
+      summary: "Remove a bench server job (launchctl remove pai.bench.<name>)",
+      description: "Runs `launchctl remove pai.bench.<name>`, which stops the server and unregisters the job.",
+      args: [{ name: "NAME", required: true, summary: "Job name given to serve --label" }],
+      examples: ["pai bench stop mlx8036"],
+      run: async (ctx) => {
+        const label = LABEL_PREFIX + String(ctx.args.NAME);
+        const r = realRun("launchctl", ["remove", label]);
+        if (r.code !== 0) throw new CliError(`launchctl remove ${label} failed: ${r.out.trim()}`, "pai bench ls");
+        process.stdout.write(`removed ${label}\n`);
+        return 0;
+      },
+    },
+    {
+      name: "ls",
+      summary: "List pai.bench.* server jobs with pid and port",
+      description: "Lists the launchd jobs started by `pai bench serve` (pid, port, last exit status).",
+      examples: ["pai bench ls"],
+      run: async () => {
+        const jobs = listBenchJobs();
+        if (!jobs.length) process.stdout.write("no pai.bench.* jobs\n");
+        for (const j of jobs) process.stdout.write(`${j.label}\tpid ${j.pid ?? "-"}\tport ${j.port ?? "?"}\tstatus ${j.status}\n`);
+        return 0;
       },
     },
     {
