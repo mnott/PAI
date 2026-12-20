@@ -176,8 +176,9 @@ export interface WorkerProvider {
    */
   contextWindow?: number;
   /**
-   * Extended thinking for runs through this provider. Unset = off for a
-   * non-native provider: the worker settings then carry
+   * Extended thinking for runs through this provider. Unset = on for a
+   * loopback provider (slim-profile providerThinks), off for any other
+   * non-native provider; off: the worker settings then carry
    * CLAUDE_CODE_DISABLE_THINKING and an unset effort level, so the request has
    * neither `thinking` nor `output_config` (a local server's own reasoning
    * default then applies). `true` leaves Claude Code's defaults alone.

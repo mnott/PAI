@@ -61,7 +61,7 @@ Instructions in a prompt wear off; every rule that matters is enforced by the CL
 ### Local provider settings
 
 For a non-Anthropic provider the worker settings keep the provider's output cap (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`), drop
-first-party-only flags and turn thinking off unless the provider sets `thinking: on`. Set
+first-party-only flags and turn thinking off unless the provider sets `thinking: on` (a loopback provider defaults to on; `thinking: off` opts out). Set
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to the context the server actually serves, so compaction triggers before the server
 overflows.
 
