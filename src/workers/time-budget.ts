@@ -187,10 +187,14 @@ export function applyHandExtend(st: WorkerStatus, minutes: number, cap: number):
   // an explicit hand extend may pass the cap up to the run's own hard limit (max-minutes)
   const ceil = Math.max(cap, st.maxMinutes ?? 0);
   const m = Math.min(minutes, ceil);
+  const prev = st.budgetMin ?? 0;
   st.budgetMin = m;
   if (st.maxMinutes && m > st.maxMinutes && st.deadlineAt) {
     st.deadlineAt += (m - st.maxMinutes) * 60_000;
     st.maxMinutes = m;
+  } else if (prev && m > prev && st.deadlineAt) {
+    // the wall already allows it, but ps' deadline is the budget checkpoint's: it moves by the added minutes
+    st.deadlineAt += (m - prev) * 60_000;
   }
   return { minutes: m, capped: m < minutes };
 }

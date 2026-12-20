@@ -473,6 +473,8 @@ export async function foldRun(a: ExecuteArgs, p: PreparedRun): Promise<number> {
     const cur = loadStatus(logDir, wid);
     if (cur?.budgetMin && cur.budgetMin !== budgetMin) {
       status.budgetMin = budgetMin = cur.budgetMin;
+      // the extend process moved the shown deadline with the allowance; the runner's stale copy must not pull it back
+      if (cur.deadlineAt && cur.deadlineAt > (status.deadlineAt ?? 0)) status.deadlineAt = cur.deadlineAt;
       saveStatus(logDir, status);
       process.stderr.write(`pai worker: ${wid} extended to ${budgetMin} min by hand\n`);
       reanchorBudget();

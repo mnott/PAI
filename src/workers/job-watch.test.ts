@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enqueue, removeTicket, tryStart } from "../builds/queue.js";
+import { deadlineLabel } from "./deadline.js";
 import { applyHandExtend, budgetCheck, pollWall, type BudgetSnapshot } from "./time-budget.js";
 import { createJobWatch, hasLiveChild, ownsLiveBuildJob } from "./job-watch.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
@@ -134,6 +135,16 @@ describe("a hand extend (pai worker extend) on a live run", () => {
     expect(st.budgetMin).toBe(240);
     const over = { ...mk(), maxMinutes: 200 } as WorkerStatus;
     expect(applyHandExtend(over, 400, 120)).toEqual({ minutes: 200, capped: true });
+  });
+
+  it("a hand extend inside the wall moves the shown deadline: no OVERDUE until the extended deadline passes", () => {
+    const t0 = 1_000_000;
+    const st = { ...mk(), budgetMin: 120, maxMinutes: 600, deadlineAt: t0 + 120 * 60_000 } as WorkerStatus;
+    expect(deadlineLabel(st, t0 + 158 * 60_000)).toMatch(/^OVERDUE/); // before the extend
+    applyHandExtend(st, 400, 600);
+    expect(st.deadlineAt).toBe(t0 + 400 * 60_000);
+    expect(deadlineLabel(st, t0 + 158 * 60_000)).toBe("4h02m left");
+    expect(deadlineLabel(st, t0 + 410 * 60_000)).toBe("OVERDUE 10m");
   });
 
   it("the wall poll re-arms on a raised maxMinutes (fake timers)", () => {
