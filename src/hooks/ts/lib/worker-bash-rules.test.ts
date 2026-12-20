@@ -312,6 +312,15 @@ describe("worker guard heredoc bodies", () => {
   it("allows a heredoc body containing sed -i", () => {
     expect(denied("cat > x <<'EOF'\nsed -i s/a/b/ f\nEOF")).toBe(false);
   });
+  it("allows sed -i text inside a python heredoc body and a python -c string", () => {
+    expect(denied("cat > $TMPDIR/p.py <<'EOF'\nimport re\ns=s.replace(\"sed -i 's/a/b/' f\",'x')\nEOF\npython3 $TMPDIR/p.py")).toBe(false);
+    expect(denied(`python3 -c "print('sed -i s/a/b/ f')"`)).toBe(false);
+    expect(denied("echo 'run sed -i /tmp/x f later'")).toBe(false);
+  });
+  it.skipIf(process.platform !== "darwin")("still denies a real ambiguous sed -i, alone or after &&", () => {
+    expect(denied("sed -i /tmp/x f")).toBe(true);
+    expect(denied("cd x && sed -i /tmp/x f")).toBe(true);
+  });
   it("denies a bare pkill and one after the terminator", () => {
     expect(denied("pkill -f foo")).toBe(true);
     expect(denied("cat > x <<EOF\nhello\nEOF\npkill foo")).toBe(true);
