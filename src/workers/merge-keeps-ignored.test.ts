@@ -7,6 +7,19 @@ import { detectSupervisionEvents } from "./supervision.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { archiveWorktree, copyScratchReports, mergeWorker, showArchivedFiles, worktreePath } from "./worktree.js";
 
+const activity = vi.hoisted(() => ({ rows: [] as Array<{ actorId: string; file: string }>, fail: false }));
+vi.mock("../storage/factory.js", () => ({
+  getStorageBackend: async () => ({
+    codeGraph: () => ({
+      symbolsInFile: async () => [],
+      recordActivity: async (_r: string, rows: Array<{ actorId: string; file: string }>) => {
+        if (activity.fail) throw new Error("store down");
+        activity.rows.push(...rows);
+      },
+    }),
+  }),
+}));
+
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 }
@@ -313,5 +326,30 @@ describe("discardWorker", () => {
       started: "2026-11-17 00:00:00", updated: "2026-11-17 00:00:00", turns: 1, tools: 0, last: "", rc: null, secs: 1,
     } as WorkerStatus);
     expect(() => discardWorker(logDir, "dw-run")).toThrow(/kill it first/);
+  });
+});
+
+describe("merge records code activity", () => {
+  it("records the worker's diff after a successful merge", async () => {
+    activity.rows.length = 0; activity.fail = false;
+    const { logDir } = setup("act1");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await mergeWorker(logDir, "act1", opts);
+    log.mockRestore();
+    expect(activity.rows).toEqual([expect.objectContaining({ actorId: "act1", file: "w.txt" })]);
+  });
+
+  it("a recording failure is logged and does not fail the merge", async () => {
+    activity.rows.length = 0; activity.fail = true;
+    const { repo, logDir } = setup("act2");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(mergeWorker(logDir, "act2", opts)).resolves.toBeTypeOf("string");
+    log.mockRestore();
+    const logged = err.mock.calls.map((c) => String(c[0]));
+    err.mockRestore();
+    activity.fail = false;
+    expect(logged.some((l) => l.includes("code activity for act2 not recorded: store down"))).toBe(true);
+    expect(readFileSync(join(repo, "w.txt"), "utf8")).toBe("work\n");
   });
 });
