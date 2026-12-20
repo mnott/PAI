@@ -190,7 +190,7 @@ export function applyHandExtend(st: WorkerStatus, minutes: number, cap: number):
   const prev = st.budgetMin ?? 0;
   st.budgetMin = m;
   const bd = budgetDeadline(st);
-  const raised = !!st.deadlineAt && ((!!st.maxMinutes && m > st.maxMinutes) || (!!prev && m > prev));
+  const raised = !!st.deadlineAt && ((!!st.maxMinutes && m > st.maxMinutes) || (!!prev && m >= prev));
   if (st.maxMinutes && m > st.maxMinutes) st.maxMinutes = m;
   // the deadline comes from the budget itself (start + minutes), never old deadline + delta
   if (raised) st.deadlineAt = Math.max(st.deadlineAt!, bd ?? 0) || st.deadlineAt;
