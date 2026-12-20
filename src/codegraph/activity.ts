@@ -108,3 +108,44 @@ export async function backfillWorkerActivity(
   }
   return n;
 }
+
+export interface MergeCommitRun { id: string; label: string; sha: string; at: number }
+
+/** Merge commits `merge worker <id> (<label>)` on the first-parent line of `repoCheckout`, oldest first. */
+export function listWorkerMergeCommits(repoCheckout: string): MergeCommitRun[] {
+  const out = git(repoCheckout, ["log", "--first-parent", "--reverse", "--grep=^merge worker ", "--format=%H%x09%ct%x09%s"]);
+  const runs: MergeCommitRun[] = [];
+  for (const line of out.split("\n")) {
+    const [sha, ct, ...rest] = line.split("\t");
+    const m = /^merge worker (\S+?)(?: \((.*)\))?$/.exec(rest.join("\t"));
+    if (sha && m) runs.push({ id: m[1]!, label: m[2] ?? "", sha, at: Number(ct) * 1000 });
+  }
+  return runs;
+}
+
+/**
+ * Backfill worker activity from merge commits (the branch is gone after a merge, the commit stays).
+ * `statusAt(id)` returns the status file's updated time when it still exists. Idempotent: rows are
+ * keyed by worker id + merge commit, and a worker that already has activity (recorded live from its
+ * branch sha) is skipped.
+ */
+export async function backfillFromMergeCommits(
+  store: CodeGraphStore,
+  repoRoot: string,
+  repoCheckout: string,
+  statusAt: (id: string) => string | undefined = () => undefined,
+): Promise<number> {
+  let n = 0;
+  for (const r of listWorkerMergeCommits(repoCheckout)) {
+    let diff: string;
+    try { diff = git(repoCheckout, ["diff", "-U0", "--no-color", `${r.sha}^1`, r.sha]); } catch { continue; }
+    const files = parseDiffHunks(diff);
+    if (!files.length) continue;
+    const known = await store.activityFor(repoRoot, { file: files[0]!.file, limit: 10_000 });
+    if (known.some((a) => a.actorId === r.id)) continue;
+    const upd = statusAt(r.id);
+    const t = upd ? Date.parse(upd) : NaN;
+    n += await recordDiffActivity(store, repoRoot, { actorId: r.id, commitSha: r.sha, at: Number.isFinite(t) ? t : r.at, diff });
+  }
+  return n;
+}

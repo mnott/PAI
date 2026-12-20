@@ -529,6 +529,26 @@ describe("edge provenance, staged build, withdrawal, activity (SQLite)", () => {
     expect(await backend.codeGraph().activityFor(resolve(root), { symbol: "main" })).toHaveLength(1);
   }, 30000);
 
+  it("backfills activity from merge commits, idempotently", async () => {
+    const { root, backend } = repo();
+    await indexRepo(backend, root);
+    git(root, "checkout", "-qb", "worker/w9");
+    writeFileSync(join(root, "src/a.ts"), 'import { helper } from "./b.js";\nexport function main(){ helper(); other(); more(); }\n');
+    git(root, "commit", "-qam", "w9 edit");
+    git(root, "checkout", "-q", "-");
+    git(root, "merge", "--no-ff", "-qm", "merge worker w9 (edit main)", "worker/w9");
+    git(root, "branch", "-qD", "worker/w9");
+    const { backfillFromMergeCommits, listWorkerMergeCommits } = await import("./activity.js");
+    expect(listWorkerMergeCommits(root).map((r) => [r.id, r.label])).toEqual([["w9", "edit main"]]);
+    const store = backend.codeGraph();
+    expect(await backfillFromMergeCommits(store, resolve(root), root)).toBe(1);
+    const rows = await store.activityFor(resolve(root), { file: "src/a.ts" });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ actorId: "w9", symbol: "main", commitSha: git(root, "rev-parse", "HEAD") });
+    expect(await backfillFromMergeCommits(store, resolve(root), root)).toBe(0);
+    expect(await store.activityFor(resolve(root), { file: "src/a.ts" })).toHaveLength(1);
+  }, 30000);
+
   describe("Postgres: withdrawal, interrupted index, activity", () => {
     const conn = loadConfig().postgres?.connectionString;
     async function pgRepo() {
