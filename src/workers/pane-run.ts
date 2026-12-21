@@ -189,7 +189,11 @@ function persistLost(logDir: string, e: PaneCacheEntry): void {
 export function renderPaneRunLines(statuses: PaneRunStatus[], now = Date.now()): string[] {
   return statuses
     .filter((s) => s.state === "running")
-    .map((s) => `pane ${s.label}  ${s.cwd}  ${fmtElapsed(now - s.startedMs)}  ${s.log}`);
+    .map((s) => {
+      const last = paneLastOutputMs(s);
+      const silent = Math.max(0, Math.floor((now - Math.max(s.startedMs, last ?? 0)) / 60_000));
+      return `pane ${s.label}  ${s.cwd}  age ${fmtElapsed(now - s.startedMs)}  silent ${silent}m  ${s.log}`;
+    });
 }
 
 /** Cockpit rows of the running pane commands. */
@@ -394,4 +398,24 @@ export async function runInPane(o: PaneRunOptions): Promise<number> {
   writePaneRunStatus(o.logDir, { ...status, state: code === 0 ? "done" : "failed", exit: code });
   out(tail.replace(/\n+$/, "").split("\n").slice(-panePolicy().tailLines).join("\n") + `\n${footer}\n`);
   return signalled ? 128 + ({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 } as Record<string, number>)[signalled] : code;
+}
+
+const WORKER_ID_IN_CMD = /\b\d{8}-\d{6}-\d+\b/g;
+
+/** Last output time of a pane run (its log's mtime), null when the log is missing. */
+export function paneLastOutputMs(s: PaneRunStatus): number | null {
+  try {
+    return statSync(s.log).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/** The worker ids a wait-style command names, and whether all of them already ended (null = names none / unknown). */
+export function awaitedState(command: string | undefined, statuses: Array<{ id: string; state: string }>): { ended: boolean | null; awaited?: string } {
+  const ids = [...new Set(command?.match(WORKER_ID_IN_CMD) ?? [])];
+  const known = ids.map((id) => statuses.find((x) => x.id === id)).filter((x): x is { id: string; state: string } => !!x);
+  if (!known.length) return { ended: null };
+  const ended = known.every((x) => x.state !== "running" && x.state !== "queued");
+  return { ended, awaited: `worker ${known.map((x) => `${x.id} (${x.state})`).join(", ")}` };
 }

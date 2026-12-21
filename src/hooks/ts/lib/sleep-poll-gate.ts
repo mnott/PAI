@@ -183,6 +183,26 @@ export function rmWithVariablePath(command: string): boolean {
   return false;
 }
 
+/**
+ * A `pgrep -f "<x>"` wait loop whose pattern occurs in the loop's own command line: pgrep matches the
+ * loop's shell itself, so it never ends (observed 2026-12-21: a merge waiter looped 18 min after the
+ * merge finished). A bracket pattern (`[p]ai`) does not match itself and is not flagged.
+ */
+export function selfMatchingPgrepLoop(command: string): string | null {
+  if (!/\b(?:while|until)\b/.test(command)) return null;
+  for (const m of command.matchAll(/\bpgrep\s+(?:-\w+\s+)*?-\w*f\w*\s+(?:-\w+\s+)*(?:"([^"]+)"|'([^']+)'|(\S+))/g)) {
+    const pat = m[1] ?? m[2] ?? m[3];
+    let hit: boolean;
+    try {
+      hit = new RegExp(pat).test(command);
+    } catch {
+      hit = command.includes(pat);
+    }
+    if (hit) return pat;
+  }
+  return null;
+}
+
 export function decideSleepPollGate(
   input: SleepPollGateInput,
   env: Record<string, string | undefined>
@@ -191,6 +211,15 @@ export function decideSleepPollGate(
   const isWorker = env.PAI_WORKER === "1";
   if (typeof input.tool_input?.command === "string" && rmWithVariablePath(input.tool_input.command)) {
     return { decision: "deny", reason: RM_VAR_REASON };
+  }
+  if (typeof input.tool_input?.command === "string") {
+    const pat = selfMatchingPgrepLoop(input.tool_input.command);
+    if (pat !== null) {
+      return {
+        decision: "deny",
+        reason: `pgrep -f "${pat}" in a loop matches the loop's own command line and never ends. Wait on the thing itself: \`pai worker wait <id>\` (workers, merges), \`pai worker wait-on <pid>\` / a status file check, or a bracket pattern ([${pat[0]}]${pat.slice(1)}).`,
+      };
+    }
   }
   if (input.tool_input?.run_in_background === true) {
     return isWorker ? { decision: "deny", reason: BACKGROUND_WORKER_REASON } : { decision: "allow" };

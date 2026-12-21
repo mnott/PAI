@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { Readable } from "node:stream";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { renderPaneRunLines } from "./pane-run.js";
 import { followWorkers, psOutput, strayWorkerProcesses, workerEnded } from "./viewer.js";
 import { psTable, psTableOrNull } from "./ps-table.js";
 import { loadStatus, makeOwnsPid, pidAlive, reconcileStatusesAsync, reconcileStatuses, saveStatus, type ProcTable, type WorkerStatus } from "./status.js";
@@ -254,6 +255,13 @@ describe("ps rendering when `ps` is denied by the sandbox", () => {
     expect(psTableOrNull("pid=,command=", () => { throw eperm; })).toBeNull();
     // an unknown/empty listing yields no strays
     expect(strayWorkerProcesses([], "")).toEqual([]);
+  });
+
+  it("renderPaneRunLines shows age and silent minutes", () => {
+    const now = Date.now();
+    const lines = renderPaneRunLines([{ kind: "pane", id: "pane-a", label: "waiter", cwd: "/x", pid: 1, started: "", startedMs: now - 12 * 60_000, state: "running", log: "/nonexistent.log" }], now);
+    expect(lines[0]).toContain("waiter");
+    expect(lines[0]).toContain("silent 12m");
   });
 
   it("psOutput completes and prints the approximate-liveness note", () => {

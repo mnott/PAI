@@ -292,6 +292,14 @@ describe("sleep-poll gate: per-step rule", () => {
       expect(verdict("Monitor", c)).toBe("allow");
     }
   });
+  it("denies a pgrep -f wait loop whose pattern is in its own command line, allows a bracket pattern", () => {
+    const bad = 'while pgrep -f "pai worker merge 20261221-105825-59245" >/dev/null; do sleep 5; done; echo ok';
+    const r = decideSleepPollGate({ tool_name: "Bash", tool_input: { command: bad, run_in_background: true } }, {});
+    expect(r.decision).toBe("deny");
+    expect(JSON.stringify(r)).toContain("pai worker wait");
+    expect(verdict("Bash", 'while pgrep -f "[p]ai worker merge 123" >/dev/null; do sleep 5; done')).toBe("allow");
+    expect(verdict("Bash", "pgrep -f foo")).toBe("allow");
+  });
   it("denies a single sleep over 60s and a chained sleep sequence over 60s", () => {
     expect(verdict("Bash", "sleep 65")).toBe("deny");
     expect(verdict("Bash", "sleep 61; curl x")).toBe("deny");
