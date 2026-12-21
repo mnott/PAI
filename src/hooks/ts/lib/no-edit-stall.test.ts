@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { workerCanEdit } from "../../../workers/run/argv.js";
 import { effectiveDeliverable, isCodeChangingClass } from "./stall-class.js";
-import { bashWritesRepoFile, identicalDenial, isWaitCommand, emptyLoopState, loopDenyReason, looksRed, recordLoopResult, stallSequence, stallStep, stepLoopGuard, type LoopState, type LoopStep } from "./loop-guard.js";
+import { bashWritesRepoFile, commandFingerprint, effectiveDir, identicalDenial, isWaitCommand, emptyLoopState, loopDenyReason, looksRed, recordLoopResult, stallSequence, stallStep, stepLoopGuard, type LoopState, type LoopStep } from "./loop-guard.js";
 import { activeAntipattern, resetAntipatternCache, shippedAntipattern } from "./antipatterns.js";
 import { loadLoopState, logHookError, loopStateFile, saveLoopState } from "./loop-guard-state.js";
 import { announcesAction, announcedActionDecision } from "../../../workers/run/announced-action.js";
@@ -1000,5 +1001,51 @@ describe("loop guard: repeat wait after a blocked result", () => {
     expect(stepLoopGuard(st, "Bash", W("h1")).deny).toBe(false);
     st = stepLoopGuard(blockedState(), "Edit", { file_path: "/x/a.ts", old_string: "a", new_string: "b" }).state;
     expect(stepLoopGuard(st, "Bash", W("h1")).deny).toBe(false);
+  });
+});
+
+describe("loop guard: effective directory of the test command", () => {
+  const sh = (dir: string, cmd: string) => execFileSync("sh", ["-c", cmd], { cwd: dir, stdio: "ignore" });
+  const mk = (): { base: string; wt: string; other: string } => {
+    const base = mkdtempSync(join(tmpdir(), "lg-eff-"));
+    const wt = join(base, "wt");
+    const other = join(base, "other");
+    for (const d of [wt, other]) {
+      mkdirSync(d);
+      sh(d, "git init -q && git config user.email a@b.c && git config user.name t && echo 1 > a.txt && git add a.txt && git commit -qm i");
+    }
+    return { base, wt, other };
+  };
+  const drive = (cmd: string, cwd: string, between?: () => void): boolean[] => {
+    let s = emptyLoopState();
+    const out: boolean[] = [];
+    for (let i = 0; i < 3; i++) {
+      if (i === 2) between?.();
+      const step = stepLoopGuard(s, "Bash", { command: cmd }, commandFingerprint(cmd, cwd), 1_000_000, cwd);
+      s = step.state;
+      out.push(!!step.deny);
+    }
+    return out;
+  };
+
+  it("(a) the same test 3x in the worktree without change is denied", () => {
+    const { base, wt } = mk();
+    expect(drive("bun test", wt)).toEqual([false, false, true]);
+    rmSync(base, { recursive: true, force: true });
+  });
+  it("(b) cd into another dir changed between runs is allowed", () => {
+    const { base, wt, other } = mk();
+    expect(drive("cd ../other && bun test", wt, () => writeFileSync(join(other, "a.txt"), "2"))).toEqual([false, false, false]);
+    rmSync(base, { recursive: true, force: true });
+  });
+  it("(c) cd into an unchanged dir 3x is denied", () => {
+    const { base, wt } = mk();
+    expect(drive("cd ../other && bun test", wt)).toEqual([false, false, true]);
+    rmSync(base, { recursive: true, force: true });
+  });
+  it("effectiveDir reads cd, -C and --cwd", () => {
+    expect(effectiveDir("cd ../x && bun test", "/a/b")).toBe("/a/x");
+    expect(effectiveDir("git -C /z status", "/a/b")).toBe("/z");
+    expect(effectiveDir("bun test", "/a/b")).toBeNull();
   });
 });

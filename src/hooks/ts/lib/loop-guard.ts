@@ -19,7 +19,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { dropDataHeredocBodies, dropHeredocBodies } from "./heredoc.js";
 import { HANG_MARKER, segments as commandSegments } from "../../../workers/hang-probe.js";
@@ -254,6 +254,60 @@ export function worktreeFingerprint(cwd: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Directory a runner command effectively runs in: its `cd <dir>`, `-C <dir>` or `--cwd <dir>`; null when it is the hook cwd. */
+export function effectiveDir(command: string, cwd: string): string | null {
+  const m = /(?:^|[;&|(]\s*)cd\s+(?:--\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)/.exec(command) ?? /\s(?:-C|--cwd|--prefix)[\s=]+("[^"]+"|'[^']+'|[^\s;&|]+)/.exec(command);
+  if (!m) return null;
+  const raw = m[1].replace(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, process.env.HOME ?? "~");
+  const dir = resolve(cwd, raw);
+  return dir === resolve(cwd) ? null : dir;
+}
+
+function dirFingerprint(dir: string): string | null {
+  if (!existsSync(dir)) return null;
+  const wt = worktreeFingerprint(dir);
+  const h = createHash("sha1");
+  if (wt !== null) {
+    let head = "";
+    try {
+      head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 2_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch {
+      // no commits yet
+    }
+    return h.update(`git\0${head}\0${wt}`).digest("hex");
+  }
+  try {
+    // not a repo: names, sizes and mtimes of the files (bounded walk, no dot-dirs / node_modules)
+    const stack = [dir];
+    let seen = 0;
+    while (stack.length && seen < 5000) {
+      const d = stack.pop() as string;
+      for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (e.name.startsWith(".") || e.name === "node_modules") continue;
+        const f = join(d, e.name);
+        if (e.isDirectory()) stack.push(f);
+        else {
+          const st = statSync(f);
+          h.update(`${f}\0${st.size}\0${st.mtimeMs}\0`);
+          seen++;
+        }
+      }
+    }
+    return h.digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+/** Fingerprint of the worktree plus, when the command runs elsewhere (cd / -C / --cwd), of that directory. */
+export function commandFingerprint(command: string, cwd: string): string | null {
+  const base = worktreeFingerprint(cwd);
+  const dir = effectiveDir(command, cwd);
+  if (!dir) return base;
+  const other = dirFingerprint(dir);
+  return other === null ? base : createHash("sha1").update(`${base ?? ""}\0${dir}\0${other}`).digest("hex");
 }
 
 /** The command itself edits files before it runs the runner (the fingerprint is taken before the command runs). */
