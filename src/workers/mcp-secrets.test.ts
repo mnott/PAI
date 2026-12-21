@@ -55,11 +55,12 @@ describe("default code MCP set", () => {
   // dist/ is not built in every checkout, so the user-config route stands in for the built-in server
   const cj = join(mkdtempSync(join(tmpdir(), "mcpcode-")), "claude.json");
   writeFileSync(cj, JSON.stringify({ mcpServers: { "pai-code": { command: "node", args: ["x"], env: { PAI_MCP_TOOLS: "code_explore,code_search,code_callers" } } } }));
-  it("implement and review get the code set; other classes do not", () => {
+  it("every class gets the code set", () => {
     expect(defaultMcpForClass("implement", null, cfg, cj)).toEqual(["code"]);
     expect(defaultMcpForClass("review", undefined, cfg, cj)).toEqual(["code"]);
-    expect(defaultMcpForClass("research", null, cfg, cj)).toEqual([]);
-    expect(defaultMcpForClass(undefined, null, cfg, cj)).toEqual([]);
+    expect(defaultMcpForClass("research", null, cfg, cj)).toEqual(["code"]);
+    expect(defaultMcpForClass("orchestrate", null, cfg, cj)).toEqual(["code"]);
+    expect(defaultMcpForClass(undefined, null, cfg, cj)).toEqual(["code"]);
   });
   it("a class that names its own mcp (even empty) keeps it", () => {
     expect(defaultMcpForClass("implement", [], cfg, cj)).toEqual([]);

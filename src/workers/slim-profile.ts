@@ -229,11 +229,18 @@ export function slimProfileArgs(
     }
   }
   if (!user) {
-    // no slim profile: the sandbox still travels, as a settings file of its own
-    if (!sandbox) return [];
+    // no slim profile (no user settings, or the full profile): the sandbox and the graph-Grep hook
+    // still travel, as a settings file of their own; Claude Code merges it with the user's settings
+    const graphHook = graphGrepHookCommand();
+    let userHasGraph = false;
+    try { userHasGraph = existsSync(userSettingsPath) && readFileSync(userSettingsPath, "utf8").includes("worker-graph-grep"); } catch { /* unreadable: add ours */ }
+    const only_: Record<string, unknown> = {};
+    if (sandbox) only_.sandbox = sandbox;
+    if (graphHook && !userHasGraph) only_.hooks = { PostToolUse: [{ matcher: "Grep|Bash", hooks: [{ type: "command", command: graphHook }] }] };
+    if (!Object.keys(only_).length) return [];
     mkdirSync(logDir, { recursive: true });
     const only = join(logDir, `${wid}.settings.json`);
-    writePrivateFile(only, JSON.stringify({ sandbox }, null, 2) + "\n");
+    writePrivateFile(only, JSON.stringify(only_, null, 2) + "\n");
     return ["--settings", only];
   }
   mkdirSync(logDir, { recursive: true });
