@@ -11,6 +11,7 @@
  * with a GIN index — the same 'simple' config the memory chunks use.
  */
 
+import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 
 export const CODEGRAPH_POSTGRES_SQL = `
@@ -131,8 +132,20 @@ CREATE INDEX IF NOT EXISTS idx_code_activity_file ON code_activity (repo_root, f
 
 /** Apply the code-graph schema to a Postgres database. Idempotent. */
 export async function ensureCodeGraphSchemaPostgres(pool: Pool): Promise<void> {
+  // The DDL re-run costs ~3 s per process on a big database; a stored hash of the
+  // schema text lets every later process skip it.
+  const hash = createHash("sha256").update(CODEGRAPH_POSTGRES_SQL).update(CODE_SUMMARIES_POSTGRES_SQL).digest("hex");
+  try {
+    const r = await pool.query<{ hash: string }>("SELECT hash FROM code_schema_version WHERE id = 1");
+    if (r.rows[0]?.hash === hash) return;
+  } catch { /* table missing: first run */ }
   await pool.query(CODEGRAPH_POSTGRES_SQL);
   await pool.query(CODE_SUMMARIES_POSTGRES_SQL);
+  await pool.query("CREATE TABLE IF NOT EXISTS code_schema_version (id INT PRIMARY KEY, hash TEXT NOT NULL)");
+  await pool.query(
+    "INSERT INTO code_schema_version (id, hash) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET hash = EXCLUDED.hash",
+    [hash],
+  );
 }
 
 export const CODE_SUMMARIES_POSTGRES_SQL = `

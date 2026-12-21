@@ -538,6 +538,12 @@ export class PostgresCodeGraphStore implements CodeGraphStore {
     return r.rows.map(mapSymbol);
   }
 
+  async hasFiles(repoRoot: string): Promise<boolean> {
+    await this.ensure();
+    const r = await this.pool.query("SELECT 1 FROM code_files WHERE repo_root = $1 LIMIT 1", [sanitize(repoRoot)]);
+    return r.rows.length > 0;
+  }
+
   async stats(repoRoot: string): Promise<CodeGraphStats> {
     await this.ensure();
     const root = sanitize(repoRoot);

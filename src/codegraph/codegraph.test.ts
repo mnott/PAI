@@ -7,7 +7,7 @@ import { loadConfig } from "../daemon/config.js";
 import { openFederation } from "../storage/sqlite/federation-db.js";
 import { SQLiteBackend } from "../storage/sqlite.js";
 import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
-import { indexRepo, callers, searchSymbols, explore, callees, impact, mainCheckoutOf } from "./api.js";
+import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf } from "./api.js";
 import { toolCodeImpact, toolCodeCallees } from "../mcp/tools/code.js";
 import { execFileSync } from "node:child_process";
 import { GRAPH_INDEXING_LINE, incrementalIndexIfIndexed, lockPath, markDirty, readDirty, runningIndex, sessionGraphLine, startBackgroundIndex, type BgDeps } from "./session.js";
@@ -274,6 +274,25 @@ describe("worker worktrees share the main checkout's index", () => {
     const r = await explore(backend, wt, "fresh");
     expect(r.symbols.some((x) => x.name === "helper")).toBe(false);
     expect(r.text).toContain("export function fresh(){}"); // read from the worktree, not main
+  }, 30000);
+
+  it("a worktree overlays only its changed files; a second query inside the TTL is a no-op", async () => {
+    process.env.PAI_HOME = tmp();
+    const root = mkTmpRepo();
+    writeFileSync(join(root, "src/b.ts"), "export function other(){}\n");
+    git(root, "add", "-A"); git(root, "commit", "-qm", "b");
+    const backend = new SQLiteBackend(openFederation(join(tmp(), "db.sqlite")));
+    await indexRepo(backend, root);
+    const wt = join(root, "wt2");
+    git(root, "worktree", "add", "-q", "-b", "wb3", wt, "HEAD");
+    expect(await ensureFresh(backend, wt)).toBeNull(); // nothing differs from the base: nothing re-read
+    writeFileSync(join(wt, "src/b.ts"), "export function other2(){}\n");
+    expect(await ensureFresh(backend, wt)).toBeNull(); // inside the TTL: answered hot
+    await new Promise((r) => setTimeout(r, 2100));
+    expect((await ensureFresh(backend, wt))?.changed).toBe(1); // only the edited file
+    expect((await searchSymbols(backend, wt, "other2")).length).toBe(1);
+    expect(await backend.codeGraph().hasFiles(root)).toBe(true);
+    expect(await backend.codeGraph().hasFiles(join(root, "nope"))).toBe(false);
   }, 30000);
 
   it("mainCheckoutOf: worktree → parent repo, plain repo → itself, non-repo → cwd", () => {
