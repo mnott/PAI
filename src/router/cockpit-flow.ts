@@ -102,7 +102,7 @@ export interface FlowSessionEntry {
  */
 export function buildFlowGraph(
   statuses: WorkerStatus[], now: number, sessions: FlowSessionEntry[] = [],
-  opts: { allStatuses?: WorkerStatus[]; waitsOf?: (id: string) => Array<[number, number]> } = {},
+  opts: { allStatuses?: WorkerStatus[]; waitsOf?: (id: string) => Array<[number, number]>; sessionName?: (id: string) => string | undefined } = {},
 ): FlowGraph {
   const nodes = new Map<string, FlowNode>();
   // origins whose status exists but lies outside the window (so it is not a node)
@@ -132,6 +132,18 @@ export function buildFlowGraph(
     return undefined;
   };
 
+  // session label: the live registry name by id, else the stored name of the newest status
+  // carrying that id — one stale worker must never rename the group
+  const newestName = new Map<string, { name: string; at: number }>();
+  for (const s of statuses) {
+    const ss = sessionOfRun(s);
+    if (!ss?.id || !ss.name) continue;
+    const at = parseMs(s.started);
+    const prev = newestName.get(ss.id);
+    if (!prev || at > prev.at) newestName.set(ss.id, { name: ss.name, at });
+  }
+  const labelOf = (id: string): string => opts.sessionName?.(id) || newestName.get(id)?.name || id;
+
   for (const s of statuses) {
     if (nodes.has(s.id)) continue; // one status per id wins
     const sess = sessionOfRun(s);
@@ -158,7 +170,7 @@ export function buildFlowGraph(
     if (sess?.id) {
       const sid = `session:${sess.id}`;
       if (!nodes.has(sid)) {
-        nodes.set(sid, { id: sid, kind: "session", label: sess.name || sess.id, state: "live", startedAt: parseMs(s.started) });
+        nodes.set(sid, { id: sid, kind: "session", label: labelOf(sess.id), state: "live", startedAt: parseMs(s.started) });
       }
     }
   }
@@ -888,12 +900,12 @@ export function filterStatusesToWindow(statuses: WorkerStatus[], floor: number):
 /** Everything /cockpit/flow.json serves: window → graph → layout → remapped edges. */
 export function buildFlowJson(
   statuses: WorkerStatus[], registry: FlowSessionEntry[], now: number, win: string | null | undefined,
-  opts: { open?: string; closed?: string; filters?: FlowFilterState; waitsOf?: (id: string) => Array<[number, number]> } = {},
+  opts: { open?: string; closed?: string; filters?: FlowFilterState; waitsOf?: (id: string) => Array<[number, number]>; sessionName?: (id: string) => string | undefined } = {},
 ): Record<string, unknown> {
   const floor = flowWindowFloor(win, now);
   const kept = filterStatusesToWindow(statuses, floor);
   const reg = registry.filter((e) => (e.startedAt ?? 0) >= floor || (e.endedAt ?? 0) >= floor || e.state === "live" || e.state === "idle");
-  const graph = buildFlowGraph(kept, now, reg, { allStatuses: statuses, waitsOf: opts.waitsOf });
+  const graph = buildFlowGraph(kept, now, reg, { allStatuses: statuses, waitsOf: opts.waitsOf, sessionName: opts.sessionName });
   const openRaw = opts.open ?? "", closedRaw = opts.closed ?? "";
   const lay = layoutFlow(graph, {
     allOpen: openRaw === "all", allClosed: closedRaw === "all",

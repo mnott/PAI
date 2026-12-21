@@ -58,7 +58,7 @@ import { providerCap, queueRows, reorderQueue, reorderQueueTo } from "../workers
 import { readQueueTable, runGlobalDeep, runRowAction, runSessionAction } from "../workers/queue-ops.js";
 import type { RowAction, TableRow } from "../workers/queue-table.js";
 import { rerouteMessage, rerouteWorker } from "../workers/reroute.js";
-import { sessionGroup } from "../workers/scope.js";
+import { readSessionRegistry, sessionGroup } from "../workers/scope.js";
 import { formatWorktreesStats, worktreesStatsCached } from "../workers/worktree.js";
 import { getProfile } from "../workers/session-profile-store.js";
 import { loadPaneRunStatuses, paneRunRows } from "../workers/pane-run.js";
@@ -1273,6 +1273,7 @@ export function cockpitQueue(
   const statuses = loadStatusesShared(logDir);
   // the session cap file is passed to the table once, not re-read per worker: one stat per queue pass
   const profiles = readProfiles();
+  const regNames = readSessionRegistry(); // one registry read per pass, not per worker
   const live: WorkerStatus[] = [];
   for (const s of statuses) {
     // only a queued or live run matters: thousands of finished statuses are skipped without a stat
@@ -1281,11 +1282,11 @@ export function cockpitQueue(
     // the session's max_parallel gate lives in its profile (read once per pass now)
     if (!s.sessionKey) continue;
     const max = profiles[s.sessionKey]?.max_parallel;
-    if (max) sessionMax[sessionGroup(s)] = max;
+    if (max) sessionMax[sessionGroup(s, undefined, regNames)] = max;
   }
   for (const s of live) {
     if (s.state !== "running") continue;
-    row(s.provider).running.push({ id: s.id, label: s.label, ageSec: waited(s), now: s.last ? s.last.slice(0, 80) : undefined, session: sessionGroup(s), model: s.model, priority: s.priority ?? "normal", ...(s.paused ? { paused: true } : {}) });
+    row(s.provider).running.push({ id: s.id, label: s.label, ageSec: waited(s), now: s.last ? s.last.slice(0, 80) : undefined, session: sessionGroup(s, undefined, regNames), model: s.model, priority: s.priority ?? "normal", ...(s.paused ? { paused: true } : {}) });
   }
   for (const r of queueRows(logDir, caps, undefined, statuses)) {
     const s = r.status;
@@ -1295,7 +1296,7 @@ export function cockpitQueue(
       label: s?.label ?? "",
       waitedSec: r.since !== undefined ? Math.max(0, Math.floor((now - r.since) / 1000)) : s ? waited(s) : 0,
       position: r.position,
-      session: s ? sessionGroup(s) : "other",
+      session: s ? sessionGroup(s, undefined, regNames) : "other",
       model: s?.model ?? "",
       priority: r.priority ?? "normal",
     });
@@ -1855,7 +1856,7 @@ export function handleCockpit(
         const raw = url.searchParams.get(key) ?? "";
         for (const v of raw.split(",").filter(Boolean)) set.add(v);
       }
-      send(200, "application/json", JSON.stringify(buildFlowJson(statuses, registry, now, win, { open: url.searchParams.get("open") ?? "", closed: url.searchParams.get("closed") ?? "", filters, waitsOf: (id) => routerWaitSpans(logDir, id) })));
+      send(200, "application/json", JSON.stringify(buildFlowJson(statuses, registry, now, win, { open: url.searchParams.get("open") ?? "", closed: url.searchParams.get("closed") ?? "", filters, waitsOf: (id) => routerWaitSpans(logDir, id), sessionName: ((names) => (id: string) => names[id])(readSessionRegistry()) })));
     } catch (e) {
       send(500, "application/json", JSON.stringify({ error: (e as Error).message }));
     }
