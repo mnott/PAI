@@ -46,6 +46,7 @@ import {
   type LocalStatus,
 } from "./local-status.js";
 import { PORT_TIMEOUT_MS, httpModelsCheck, providerModelIds, type PortCheck } from "../cli/lib/setups.js";
+import { benchServerPorts } from "../bench/serve.js";
 import { LOCAL_PROBE_TIMEOUT_MS } from "../utils/timeouts.js";
 
 import { currentAutostartBusy, currentAutostartDownInfo } from "../daemon/runtime-autostart.js";
@@ -92,6 +93,25 @@ export async function probeLoopback(
     })
   );
   return out;
+}
+
+/**
+ * Drop the providers whose port is a bench model server's: PAI's own helpers, the
+ * summarizer, the router and `--local` must never load a server a benchmark measures.
+ * One log line per diverted provider.
+ */
+export function withoutBenchServers(
+  cfg: Pick<WorkersConfig, "providers">,
+  names: string[],
+  ports: Set<number> = benchServerPorts()
+): string[] {
+  if (!ports.size) return names;
+  return names.filter((n) => {
+    const hp = cfg.providers[n] ? providerHostPort(cfg.providers[n]) : null;
+    if (!hp || !ports.has(hp.port)) return true;
+    process.stderr.write(`[bench-guard] ${n} on :${hp.port} is a bench server; not used by helpers/--local (apple-fm/cloud instead)\n`);
+    return false;
+  });
 }
 
 /** The workers.yaml root's top-level `local:` key (like `active:`); undefined when absent or not a string. */
@@ -145,6 +165,8 @@ export interface ResolveLocalOpts {
   check?: PortCheck;
   /** workers.yaml whose `local:` key decides among several up servers. */
   yamlPath?: string;
+  /** Bench server ports to avoid (tests inject; default: the registered pai.bench.* jobs). */
+  benchPorts?: Set<number>;
 }
 
 /**
@@ -168,11 +190,12 @@ export async function resolveLocalProvider(
   });
   // the cache lists every running model; the pick is made here, by the tier of this run's class
   const useCache = cachedUp.length === (cached?.running.length ?? -1) && cachedUp.length > 0;
-  const up = useCache
+  const upAll = useCache
     ? cachedUp.map((r) => r.provider)
     : Object.entries(await probeLoopback(cfg, opts.check ?? httpModelsCheck, tp))
         .filter(([name, running]) => running && !isHelperOnly(cfg.providers[name], name))
         .map(([name]) => name);
+  const up = opts.name !== undefined ? upAll : withoutBenchServers(cfg, upAll, opts.benchPorts);
   if (!up.length) throw new NoLocalServerError(noServerMessage());
   if (opts.name !== undefined) {
     if (!up.includes(opts.name)) {
@@ -233,14 +256,14 @@ export function resolveLocalInstances(
 export async function computeLocalStatus(
   cfg: Pick<WorkersConfig, "providers"> & { tiers?: TierDef[] },
   logDir: string,
-  opts: { check?: PortCheck; yamlPath?: string; now?: Date } = {}
+  opts: { check?: PortCheck; yamlPath?: string; now?: Date; benchPorts?: Set<number> } = {}
 ): Promise<LocalStatus> {
   const tiers = tierProviderNames(opts.yamlPath);
   // a helper-only model (apple-fm) is never a local worker: it is neither running nor down for --local and the session hint
   const probed = Object.fromEntries(
     Object.entries(await probeLoopback(cfg, opts.check ?? httpModelsCheck, tiers)).filter(([n]) => !isHelperOnly(cfg.providers[n], n))
   );
-  const up = Object.entries(probed).filter(([, v]) => v).map(([n]) => n);
+  const up = withoutBenchServers(cfg, Object.entries(probed).filter(([, v]) => v).map(([n]) => n), opts.benchPorts);
   const down = Object.entries(probed).filter(([, v]) => !v).map(([n]) => n);
   const disabled = Object.entries(cfg.providers)
     .filter(([n, p]) => !isLocalCandidate(p, n, tiers) && !isHelperOnly(p, n) && isLoopbackProvider(p))

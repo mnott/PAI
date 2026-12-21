@@ -7,7 +7,7 @@ import { join, relative } from "node:path";
 import type { VaultFile } from "./types.js";
 
 /** Maximum number of .md files to collect from a vault. */
-const VAULT_MAX_FILES = 10_000;
+const VAULT_MAX_FILES = 300_000;
 
 /** Maximum recursion depth for vault directory walks. */
 const VAULT_MAX_DEPTH = 10;

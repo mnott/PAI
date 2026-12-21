@@ -13,8 +13,8 @@
  *  - Computes health metrics per file: inbound/outbound link counts, dead links, orphans
  */
 
-import { readFileSync, existsSync } from "node:fs";
-import { basename } from "node:path";
+import { readFileSync, existsSync, statSync } from "node:fs";
+import { basename, relative } from "node:path";
 import type {
   StorageBackend,
   VaultFileRow,
@@ -31,7 +31,7 @@ import { deduplicateByInode } from "./deduplicate.js";
 import { parseLinks } from "./parse-links.js";
 import { buildNameIndex } from "./name-index.js";
 import { resolveWikilink } from "./resolve.js";
-import type { VaultIndexResult } from "./types.js";
+import type { VaultFile, VaultIndexResult } from "./types.js";
 
 /** Number of files to process before yielding to the event loop. */
 const VAULT_YIELD_EVERY = 1;
@@ -117,70 +117,8 @@ export async function indexVault(
       continue;
     }
 
-    const hash = fileContentHash(content);
+    if (await indexVaultContent(backend, vaultProjectId, canonical, content, result)) continue;
 
-    // Change detection: skip if hash is unchanged
-    const existing = await backend.getVaultFile(canonical.vaultRelPath);
-    if (existing?.hash === hash) {
-      result.filesSkipped++;
-      continue;
-    }
-
-    // Delete old chunks for this vault path
-    await backend.deleteChunksForFile(vaultProjectId, canonical.vaultRelPath);
-
-    // Chunk the content
-    const chunks = chunkMarkdown(content);
-    const updatedAt = Date.now();
-
-    // Extract title from first H1 heading or filename
-    const titleMatch = /^#\s+(.+)$/m.exec(content);
-    const title = titleMatch
-      ? titleMatch[1]!.trim()
-      : basename(canonical.vaultRelPath, ".md");
-
-    // Build chunk rows
-    const chunkRows: ChunkRow[] = [];
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i]!;
-      const id = chunkId(
-        vaultProjectId,
-        canonical.vaultRelPath,
-        i,
-        chunk.startLine,
-        chunk.endLine,
-      );
-      chunkRows.push({
-        id,
-        projectId: vaultProjectId,
-        source: "vault",
-        tier: "topic",
-        path: canonical.vaultRelPath,
-        startLine: chunk.startLine,
-        endLine: chunk.endLine,
-        hash: chunk.hash,
-        text: chunk.text,
-        updatedAt,
-      });
-    }
-
-    if (chunkRows.length > 0) {
-      await backend.insertChunks(chunkRows);
-    }
-
-    // Upsert vault file record
-    const vaultFileRow: VaultFileRow = {
-      vaultPath: canonical.vaultRelPath,
-      inode: canonical.inode,
-      device: canonical.device,
-      hash,
-      title,
-      indexedAt: updatedAt,
-    };
-    await backend.upsertVaultFile(vaultFileRow);
-
-    result.filesIndexed++;
-    result.chunksCreated += chunks.length;
   }
 
   // Step 4b: Prune index data for files no longer in the vault. Skipped when
@@ -349,4 +287,99 @@ export async function indexVault(
   result.elapsed = Date.now() - startTime;
 
   return result;
+}
+
+/** Index one file's content (chunks + vault_files row). Returns true when the content was unchanged and skipped. */
+async function indexVaultContent(
+  backend: StorageBackend,
+  vaultProjectId: number,
+  canonical: VaultFile,
+  content: string,
+  result: VaultIndexResult,
+): Promise<boolean> {
+  const hash = fileContentHash(content);
+
+  // Change detection: skip if hash is unchanged
+  const existing = await backend.getVaultFile(canonical.vaultRelPath);
+  if (existing?.hash === hash) {
+    result.filesSkipped++;
+    return true;
+  }
+
+  // Delete old chunks for this vault path
+  await backend.deleteChunksForFile(vaultProjectId, canonical.vaultRelPath);
+
+  // Chunk the content
+  const chunks = chunkMarkdown(content);
+  const updatedAt = Date.now();
+
+  // Extract title from first H1 heading or filename
+  const titleMatch = /^#\s+(.+)$/m.exec(content);
+  const title = titleMatch
+    ? titleMatch[1]!.trim()
+    : basename(canonical.vaultRelPath, ".md");
+
+  // Build chunk rows
+  const chunkRows: ChunkRow[] = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i]!;
+    const id = chunkId(
+      vaultProjectId,
+      canonical.vaultRelPath,
+      i,
+      chunk.startLine,
+      chunk.endLine,
+    );
+    chunkRows.push({
+      id,
+      projectId: vaultProjectId,
+      source: "vault",
+      tier: "topic",
+      path: canonical.vaultRelPath,
+      startLine: chunk.startLine,
+      endLine: chunk.endLine,
+      hash: chunk.hash,
+      text: chunk.text,
+      updatedAt,
+    });
+  }
+
+  if (chunkRows.length > 0) {
+    await backend.insertChunks(chunkRows);
+  }
+
+  // Upsert vault file record
+  const vaultFileRow: VaultFileRow = {
+    vaultPath: canonical.vaultRelPath,
+    inode: canonical.inode,
+    device: canonical.device,
+    hash,
+    title,
+    indexedAt: updatedAt,
+  };
+  await backend.upsertVaultFile(vaultFileRow);
+
+  result.filesIndexed++;
+  result.chunksCreated += chunks.length;
+  return false;
+}
+
+/**
+ * Index ONE note right now (after a summary write), without walking the vault
+ * and without pruning. Returns the chunks written, 0 when unchanged/unreadable.
+ */
+export async function indexVaultNote(
+  backend: StorageBackend,
+  vaultProjectId: number,
+  vaultRoot: string,
+  absPath: string,
+): Promise<number> {
+  const rel = relative(vaultRoot, absPath);
+  if (!rel || rel.startsWith("..") || !absPath.endsWith(".md")) return 0;
+  const st = statSync(absPath);
+  const content = readFileSync(absPath, "utf8");
+  const result = { filesIndexed: 0, chunksCreated: 0, filesSkipped: 0 } as VaultIndexResult;
+  const file: VaultFile = { absPath, vaultRelPath: rel, inode: st.ino, device: st.dev } as VaultFile;
+  await indexVaultContent(backend, vaultProjectId, file, content, result);
+  return result.chunksCreated;
 }
