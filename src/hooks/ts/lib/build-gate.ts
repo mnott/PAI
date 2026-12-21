@@ -151,6 +151,23 @@ function heavy(ws: string[]): string | null {
   return null;
 }
 
+/** While a benchmark runs: the heavy commands a non-bench worker must queue (full vitest, npm run build, tsc, tsx scripts). */
+function benchHeavy(ws: string[]): string | null {
+  let [c, ...a] = ws;
+  if (!c) return null;
+  c = base(c);
+  if (c === "npx" || c === "pnpx" || c === "bunx") {
+    while (a[0]?.startsWith("-")) a = a.slice(1);
+    [c, ...a] = a;
+    if (!c) return null;
+  }
+  if (c === "vitest") return a[0] === "run" && !a.slice(1).some((x) => !x.startsWith("-")) ? "full vitest run" : null;
+  if (c === "npm" || c === "pnpm") return a[0] === "run" && /^build/.test(a[1] ?? "") ? "npm run build" : null;
+  if (c === "tsc") return "tsc";
+  if (c === "tsx") return "tsx script";
+  return null;
+}
+
 /** Git worktree root containing `dir` (a worktree of the same repo has its own root), or null. */
 function gitTop(dir: string): string | null {
   try {
@@ -219,7 +236,7 @@ interface Reason {
   kind: BuildKind;
 }
 
-function reasonFor(segment: string, cfg: BuildsConfig | null, cwd: string, depth: number): Reason | null {
+function reasonFor(segment: string, cfg: BuildsConfig | null, cwd: string, depth: number, bench = false): Reason | null {
   const ws = stripPrefix(words(segment));
   if (!ws.length) return null;
   if (base(ws[0]) === "pai" && ws[1] === "build" && (ws[2] === "run" || ws[2] === "lock")) return null;
@@ -228,10 +245,12 @@ function reasonFor(segment: string, cfg: BuildsConfig | null, cwd: string, depth
     const ci = ws.indexOf("-c");
     const ci2 = ws.findIndex((x) => /^-\w*c$/.test(x));
     const at = ci >= 0 ? ci : ci2;
-    if (at >= 0 && ws[at + 1]) return splitSegments(ws[at + 1]).map((s) => reasonFor(s, cfg, cwd, depth + 1)).find(Boolean) ?? null;
+    if (at >= 0 && ws[at + 1]) return splitSegments(ws[at + 1]).map((s) => reasonFor(s, cfg, cwd, depth + 1, bench)).find(Boolean) ?? null;
   }
   const h = heavy(ws);
   if (h) return { why: h, kind: kindOf(ws) };
+  const b = bench ? benchHeavy(ws) : null;
+  if (b) return { why: `${b} while a benchmark runs`, kind: "build" };
   for (const p of cfg?.patterns ?? []) {
     try {
       if (new RegExp(p).test(ws.join(" "))) return { why: `pattern ${p}`, kind: "build" };
@@ -247,7 +266,7 @@ function reasonFor(segment: string, cfg: BuildsConfig | null, cwd: string, depth
  * recognises: `pai build run [--kind test] -- <cmd>`. Pipes, `;`, further `&&`, redirections, substitutions,
  * backgrounding, env/wrapper prefixes and `sh -c` are not plain: those stay denied by buildGateReason.
  */
-export function buildGateRewrite(command: string, cwd: string, cfg: BuildsConfig | null = loadBuildsConfig(cwd)): { command: string; note: string } | null {
+export function buildGateRewrite(command: string, cwd: string, cfg: BuildsConfig | null = loadBuildsConfig(cwd), bench = false): { command: string; note: string } | null {
   const m = /^\s*(?:(cd\s+\S+)\s+&&\s+)?(\S[\s\S]*?)\s*$/.exec(command);
   if (!m) return null;
   const [, cdPart, rest] = m;
@@ -261,7 +280,7 @@ export function buildGateRewrite(command: string, cwd: string, cfg: BuildsConfig
     if (/[$~]/.test(t)) return null;
     dir = isAbsolute(t) ? t : resolve(cwd, t);
   }
-  const r = reasonFor(rest, cfg, dir, 0);
+  const r = reasonFor(rest, cfg, dir, 0, bench);
   if (!r) return null;
   const wrapped = `pai build run${r.kind === "test" ? " --kind test" : ""} -- ${rest}`;
   const next = cdPart ? `${cdPart} && ${wrapped}` : wrapped;
@@ -269,7 +288,7 @@ export function buildGateRewrite(command: string, cwd: string, cfg: BuildsConfig
 }
 
 /** Deny message when `command` runs a raw heavy builder outside the queue, else null. */
-export function buildGateReason(command: string, cwd: string, cfg: BuildsConfig | null = loadBuildsConfig(cwd)): string | null {
+export function buildGateReason(command: string, cwd: string, cfg: BuildsConfig | null = loadBuildsConfig(cwd), bench = false): string | null {
   let dir = cwd;
   for (const seg of splitSegments(command)) {
     const cd = /^cd\s+(\S+)$/.exec(seg);
@@ -277,7 +296,7 @@ export function buildGateReason(command: string, cwd: string, cfg: BuildsConfig 
       dir = isAbsolute(cd[1]) ? cd[1] : resolve(dir, cd[1]);
       continue;
     }
-    const r = reasonFor(seg, cfg, dir, 0);
+    const r = reasonFor(seg, cfg, dir, 0, bench);
     if (r) return `${BUILD_DENY_MESSAGE(cfg?.doors[0])} (blocked: ${r.why}; kind ${r.kind}${r.kind === "test" ? ": use \`pai build run --kind test -- <cmd>\`" : ""})`;
   }
   return null;
