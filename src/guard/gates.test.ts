@@ -122,15 +122,15 @@ describe("background pane gate: worker verbs run in the background, everything e
     expect(out.startsWith("pai pane run --label ")).toBe(true);
     const m = out.match(/-- zsh -c (.*)$/s)!;
     const r = spawnSync("zsh", ["-c", `printf %s ${m[1]}`], { encoding: "utf8" });
-    expect(r.stdout).toBe(cmd.replace(" | tail -40", " | tee /dev/tty | tail -40"));
+    expect(r.stdout).toBe(cmd.replace(" | tail -40", " | tee \"${PAI_PANE_LIVE:-/dev/null}\" | tail -40"));
   });
-  it("streams live into the pane: tee /dev/tty before a tail/head/cut stage; other commands unchanged", () => {
+  it("streams live into the pane: tee $PAI_PANE_LIVE before a tail/head/cut stage; other commands unchanged", () => {
     const wrapped = (c: string) => bg(c)?.updatedInput?.command as string;
-    expect(wrapped("pai worker merge X 2>&1 | tail -12 | cut -c1-300")).toContain("zsh -c 'pai worker merge X 2>&1 | tee /dev/tty | tail -12 | cut -c1-300'");
+    expect(wrapped("pai worker merge X 2>&1 | tail -12 | cut -c1-300")).toContain("zsh -c 'pai worker merge X 2>&1 | tee \"${PAI_PANE_LIVE:-/dev/null}\" | tail -12 | cut -c1-300'");
     expect(wrapped("sleep 5; echo x")).toBe(`pai pane run --label "sleep 5; echo x" -- zsh -c 'sleep 5; echo x'`);
     expect(wrapped("echo 'a | tail' && make all")).toContain("zsh -c 'echo '\\''a | tail'\\'' && make all'");
     expect(wrapped("make a | grep x")).not.toContain("tee");
-    expect(wrapped("cd d && make a | head -3")).toContain("cd d && make a | tee /dev/tty | head -3");
+    expect(wrapped("cd d && make a | head -3")).toContain("cd d && make a | tee \"${PAI_PANE_LIVE:-/dev/null}\" | head -3");
   });
   it("leaves foreground build run and worker sessions unchanged", () => {
     const fg = decidePreGates({ tool: "Bash", input: { command: "pai build run -- x.sh" }, cwd: "/w/tree", env: {} }, { bash: { localAnswer: () => "" } });
