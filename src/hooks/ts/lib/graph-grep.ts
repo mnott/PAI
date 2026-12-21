@@ -8,10 +8,6 @@
  * errors yields one "code graph unavailable: <reason>" line and nothing else.
  */
 
-import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
-
 /** One symbol of a held result: its callers stay in the daemon (`pai code result <id>`), only counts come back. */
 export interface GraphSymbol { name: string; kind: string; file: string; line: number; callers: number; callerFiles: number; importOnly: boolean }
 export interface GraphAnswer {
@@ -161,72 +157,4 @@ async function startIndexOnceRaw(cwd: string): Promise<boolean> {
     await startBackgroundIndex(root);
     return first;
   } catch { return false; }
-}
-
-/**
- * Files named by a result that carries no line numbers (Grep files_with_matches / count,
- * `grep -l` / `-c`): one path per line, `Found N files` header and `path:count` suffix dropped.
- * Only paths that exist (relative to cwd) are kept.
- */
-export function listedFiles(output: string, cwd: string, max = 200): string[] {
-  const out: string[] = [];
-  for (const raw of output.split("\n")) {
-    const line = raw.trim();
-    if (!line || /^Found \d+ files?\b/.test(line) || /^(Showing|Limit|\[)/.test(line)) continue;
-    for (const cand of [line, line.replace(/:\d+$/, "")]) {
-      try { if (statSync(resolvePath(cwd, cand)).isFile()) { out.push(cand); break; } } catch { /* not a file */ }
-    }
-    if (out.length >= max) break;
-  }
-  return [...new Set(out)];
-}
-
-/** rg argv that repeats a Grep tool call with line numbers on exactly `files`; same regex semantics (ripgrep). */
-export function grepToolRerunArgs(input: Record<string, unknown> | undefined, files: string[]): string[] | null {
-  const pattern = input?.pattern;
-  if (typeof pattern !== "string" || files.length === 0) return null;
-  const a = ["-n", "-H", "--no-heading", "--color=never"];
-  if (input?.["-i"] === true) a.push("-i");
-  if (input?.multiline === true) a.push("-U", "--multiline-dotall");
-  if (typeof input?.type === "string") a.push("--type", input.type);
-  if (typeof input?.glob === "string") a.push("-g", input.glob);
-  a.push("-e", pattern, "--", ...files);
-  return a;
-}
-
-/** A grep/rg argv with the list/count modes (-l, -c, --files-with-matches, --count) removed and -n -H added; null for -L/-q/--json etc. */
-export function lineNumberedArgs(argv: string[]): string[] | null {
-  const valueFlags = /^(-[ABCmefgtTdD]|--(regexp|file|max-count|glob|type|type-not|after-context|before-context|context))$/;
-  const out: string[] = [];
-  let sawList = false;
-  let prevValue = false;
-  let rest = false;
-  for (const a of argv) {
-    if (rest || prevValue) { out.push(a); prevValue = false; continue; }
-    if (a === "--") { rest = true; out.push(a); continue; }
-    if (/^--(files-with-matches|count)$/.test(a)) { sawList = true; continue; }
-    if (/^--(quiet|silent|files-without-match|files|json|null-data|count-matches|type-list|version|help)$/.test(a)) return null;
-    if (valueFlags.test(a)) { prevValue = true; out.push(a); continue; }
-    if (/^-[A-Za-z]+$/.test(a)) {
-      if (/[qL]/.test(a)) return null;
-      if (/[ABCmefgtTdD]/.test(a)) { out.push(a); if (/[ABCmefgtTdD]$/.test(a)) prevValue = true; continue; }
-      const kept = a.slice(1).replace(/[lc]/g, "");
-      if (kept.length !== a.length - 1) sawList = true;
-      if (kept) out.push("-" + kept);
-      continue;
-    }
-    out.push(a);
-  }
-  if (!sawList) return null;
-  const at = out.indexOf("--");
-  const extra = ["-n", "-H"];
-  return at >= 0 ? [...out.slice(0, at), ...extra, ...out.slice(at)] : [...extra, ...out];
-}
-
-/** Run `tool args` with the shim off and return its stdout ("" on any failure). */
-export function rerunSearch(tool: string, args: string[], cwd: string): string {
-  try {
-    const r = spawnSync(tool, args, { cwd, encoding: "utf8", maxBuffer: 1 << 28, timeout: 15000, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PAI_GRAPH_GREP_AUGMENT: "0" } });
-    return r.stdout ?? "";
-  } catch { return ""; }
 }

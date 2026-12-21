@@ -13,7 +13,7 @@
 
 import { spawnSync } from "node:child_process";
 import { statSync, writeSync } from "node:fs";
-import { daemonGraphQuery, graphBlockFor, lineAddressed, lineNumberedArgs, rerunSearch } from "../lib/graph-grep.js";
+import { daemonGraphQuery, graphBlockFor, lineAddressed } from "../lib/graph-grep.js";
 
 /**
  * Write all of `data` to a file descriptor, synchronously. Matches go to fd 1 and the graph
@@ -48,18 +48,10 @@ async function main(): Promise<number> {
   const status = r.status ?? (r.signal ? 128 + 15 : 1);
   // On whenever the shim is on PATH (only a worker's PATH carries it); PAI_GRAPH_GREP_AUGMENT=0 turns it off.
   if (process.env.PAI_GRAPH_GREP_AUGMENT === "0") return status;
-  if (out.length === 0) return status;
-  let source = out.toString("utf8");
-  if (!lineAddressed(args)) {
-    // -l / -c: no lines in the output. Run the same search again with -n (stdout above is untouched).
-    const again = lineNumberedArgs(args);
-    if (!again) return status;
-    source = rerunSearch(real, again, process.cwd());
-    if (!source) return status;
-  }
+  if (!lineAddressed(args) || out.length === 0) return status;
   let block: string | null;
   try {
-    block = await graphBlockFor(source, process.cwd(), daemonGraphQuery, onlyExistingFile(args));
+    block = await graphBlockFor(out.toString("utf8"), process.cwd(), daemonGraphQuery, onlyExistingFile(args));
   } catch (e) {
     block = `code graph unavailable: ${String((e as Error)?.message ?? e).split("\n")[0]}`;
   }
