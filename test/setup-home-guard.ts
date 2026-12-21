@@ -71,9 +71,13 @@ for (const key of RUNTIME_PATH_ENV_VARS) {
  * PAI_PANE_* is the pane launcher's own environment (PAI_PANE_EXEC marks a
  * pane-exec child, PAI_PANE_RUN a pane run): a suite run inside a pane made
  * build-pane.test.ts see "already in a pane" and skip the pane path.
+ *
+ * PAI_BENCH_* (PAI_BENCH_GO, PAI_BENCH_DIR) and PAI_HARNESS_RUN are run-mode vars a
+ * worker launch exports (run-env.ts): inherited, PAI_BENCH_GO=1 lifts the progress
+ * budget and made reroute/escalation/convergence tests fail (expected max-minutes, got null).
  */
 for (const key of Object.keys(process.env)) {
-  if (key === "PAI_WORKERS_YAML" || key.startsWith("PAI_WORKER") || key.startsWith("PAI_SESSION") || key.startsWith("PAI_PANE")) {
+  if (key === "PAI_WORKERS_YAML" || key.startsWith("PAI_WORKER") || key.startsWith("PAI_SESSION") || key.startsWith("PAI_PANE") || key.startsWith("PAI_BENCH") || key === "PAI_HARNESS_RUN") {
     delete process.env[key];
   }
 }
