@@ -223,7 +223,13 @@ export interface PaiDaemonConfig {
   indexIntervalSecs: number;
 
   /** Session summaries: `model` = local (default) | <provider> | <provider>/<model> | haiku | sonnet. */
-  sessionSummary?: { model?: string };
+  sessionSummary?: {
+    model?: string;
+    /** Per-prompt topic-change detection (topic-drift.ts). */
+    topicDrift?: { threshold?: number; minPrompts?: number; hysteresis?: number; minChars?: number; maxTokens?: number };
+    /** Incremental summary every N new prompts (default 8) and on a topic change. */
+    incrementalEvery?: number;
+  };
 
   /** Embedding schedule interval in seconds (default: 600 = 10 minutes) */
   embedIntervalSecs: number;
