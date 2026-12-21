@@ -477,8 +477,9 @@ export async function realDeepFreezeDeps(): Promise<DeepFreezeDeps> {
           const { runningModelServers } = await import("./model-servers.js");
           for (const m of await runningModelServers()) {
             try {
-              process.kill(m.pid, "SIGTERM");
-              stopped.push(m.label);
+              const { treeOf, terminatePids } = await import("../utils/proc-tree.js");
+              const t = await terminatePids(treeOf([m.pid]));
+              if (!t.leftover.length) stopped.push(m.label);
             } catch {
               /* gone */
             }

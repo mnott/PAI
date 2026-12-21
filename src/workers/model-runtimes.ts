@@ -22,6 +22,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfig, readMainConfigRaw } from "../daemon/config.js";
 import { deepMergeConfig, shippedMainDefaults } from "../config/shipped-defaults.js";
+import { descendantsOf } from "../utils/proc-tree.js";
 import { LOCAL_PROBE_TIMEOUT_MS } from "../utils/timeouts.js";
 
 export interface RuntimeCommands {
@@ -132,6 +133,8 @@ export interface RuntimeOpDeps {
   pidAlive?: (pid: number) => boolean;
   /** SIGKILL exactly these pids */
   killPids?: (pids: number[]) => void;
+  /** descendants (recursive) of these pids, read before the stop command runs */
+  descendants?: (pids: number[]) => number[];
 }
 
 export const RUNTIME_DRAIN_TIMEOUT_MS = 30_000;
@@ -312,6 +315,7 @@ export const liveRuntimeOpDeps: RuntimeOpDeps = {
   killPids: (pids) => {
     for (const p of pids) try { process.kill(p, "SIGKILL"); } catch { /* gone */ }
   },
+  descendants: (pids) => descendantsOf(pids),
 };
 
 const closeFd = (fd: number): void => {
@@ -359,14 +363,18 @@ export async function runRuntimeOp(
   const logPath = runtimeLogFile(home, runtime);
   if (op === "stop") {
     const port = runtimePort(cmd);
-    const before = port && deps.listeners ? await deps.listeners(port) : [];
+    const listening = port && deps.listeners ? await deps.listeners(port) : [];
+    // the launcher's children (the native engine) outlive a signalled launcher: capture the tree first
+    const before = [...listening, ...(deps.descendants?.(listening) ?? [])];
     const { code } = await deps.runShell(runtimeStopLine(cmd, argv.join(" ")), logPath);
     let note = "";
     let ok = code === 0 || code === null;
     if (port && before.length) {
       const d = await waitDrained(port, before, deps, true, opts.drainTimeoutMs);
       if (d.killed.length) note = ` — did not exit in time, SIGKILL ${d.killed.join(",")}`;
-      if (!d.drained) { ok = false; note += ` — port ${port} still held`; }
+      const left = deps.pidAlive ? before.filter((p) => deps.pidAlive!(p)) : [];
+      const held = deps.listeners ? await deps.listeners(port) : [];
+      if (left.length || held.length) { ok = false; note += ` — NOT stopped: pid ${[...new Set([...left, ...held])].join(",")} still alive${held.length ? `, port ${port} held` : ""}`; }
     }
     return { ok, message: `${runtime} stopped${code ? ` (exit ${code})` : ""}${note} — ${logPath}` };
   }

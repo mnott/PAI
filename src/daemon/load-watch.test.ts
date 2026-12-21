@@ -1594,3 +1594,73 @@ describe("runtime readiness is a real chat, not /v1/models", () => {
     rmSync(home, { recursive: true, force: true });
   });
 });
+
+describe("runtime stop takes the whole process tree", () => {
+  it("fake table: a launcher child that survives the launcher is SIGKILLed and reported", async () => {
+    const home = mkdtempSync(join(tmpdir(), "tree-"));
+    const cmds = { rt: { stop: "kill $(lsof -nP -iTCP:8049 -sTCP:LISTEN -t)", ready: "http://127.0.0.1:8049/v1/models" } };
+    const alive = new Set([100, 101]); // 100 launcher (listener), 101 engine child
+    let t = 0;
+    const killed: number[] = [];
+    const deps: RuntimeOpDeps = {
+      runShell: async () => { alive.delete(100); return { code: 0 }; }, // the stop command kills the launcher only
+      spawnDetached: () => ({ exit: new Promise(() => {}) }),
+      getUrl: async () => false,
+      runCmd: async () => 0,
+      now: () => t,
+      sleep: async (ms) => { t += ms; },
+      listeners: async () => (alive.has(100) ? [100] : []),
+      pidAlive: (p) => alive.has(p),
+      killPids: (ps) => { killed.push(...ps); for (const p of ps) alive.delete(p); },
+      descendants: (ps) => (ps.includes(100) ? [101] : []),
+    };
+    const r = await runRuntimeOp("rt", "stop", cmds, deps, home);
+    expect(killed).toEqual([101]);
+    expect(r.ok).toBe(true);
+    expect(r.message).toContain("SIGKILL 101");
+    rmSync(home, { recursive: true, force: true });
+  });
+  it("descendantsOf walks the tree recursively, children first, no cycles", async () => {
+    const { descendantsOf } = await import("../utils/proc-tree.js");
+    const kids: Record<number, number[]> = { 1: [2, 3], 2: [4], 4: [1] };
+    expect(descendantsOf([1], (p) => kids[p] ?? [])).toEqual([4, 2, 3]);
+  });
+  it("a pid that survives SIGKILL is named, not reported as stopped", async () => {
+    const home = mkdtempSync(join(tmpdir(), "tree-"));
+    const cmds = { rt: { stop: "x -iTCP:8049", ready: "http://127.0.0.1:8049/v1/models" } };
+    let t = 0;
+    const deps: RuntimeOpDeps = {
+      runShell: async () => ({ code: 0 }),
+      spawnDetached: () => ({ exit: new Promise(() => {}) }),
+      getUrl: async () => false,
+      runCmd: async () => 0,
+      now: () => t,
+      sleep: async (ms) => { t += ms; },
+      listeners: async () => [],
+      pidAlive: (p) => p === 7,
+      killPids: () => {},
+      descendants: () => [7],
+    };
+    const r = await runRuntimeOp("rt", "stop", { rt: { ...cmds.rt } }, { ...deps, listeners: async () => [5] }, home);
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("NOT stopped: pid 7");
+    rmSync(home, { recursive: true, force: true });
+  });
+  it("real processes: parent sh spawns a sleeping child; treeOf + terminatePids ends both", async (ctx) => {
+    const { spawn, execFileSync } = await import("node:child_process");
+    try { execFileSync("pgrep", ["-P", String(process.pid)], { stdio: "ignore" }); } catch (e) {
+      // pgrep exits 1 for "no children"; anything else (a sandbox denying the process list) cannot run this test
+      if ((e as { status?: number }).status !== 1) return ctx.skip();
+    }
+    const { treeOf, terminatePids, pidIsAlive } = await import("../utils/proc-tree.js");
+    const parent = spawn("sh", ["-c", "sleep 300 & wait"], { stdio: "ignore", detached: true });
+    parent.unref();
+    await new Promise((r) => setTimeout(r, 400));
+    const tree = treeOf([parent.pid!]);
+    expect(tree.length).toBe(2);
+    const r = await terminatePids(tree, { graceMs: 2000 });
+    expect(r.leftover).toEqual([]);
+    await new Promise((res) => setTimeout(res, 100));
+    for (const p of tree) expect(pidIsAlive(p)).toBe(false);
+  });
+});
