@@ -148,7 +148,7 @@ export function operatorAuthorisesValue(prompts: string | string[] | undefined, 
 }
 
 /** The shipped fallback for a gate that cannot read the config: the built-in login answers to its name and its tiers answer to theirs. */
-const FALLBACK_FAMILIES = new Set(["anthropic", "opus", "sonnet", "haiku"]);
+const FALLBACK_FAMILIES = new Set(["anthropic", "fable", "opus", "sonnet", "haiku"]);
 
 /** The model families provider serves: its own name when the registry lists a model of that family for it, else the fallback table. */
 function familiesOf(providerOrId: string): string[] {
