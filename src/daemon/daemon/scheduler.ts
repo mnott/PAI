@@ -9,6 +9,7 @@ import { loadavg } from "node:os";
 import { readWorkersSection } from "../../workers/config.js";
 import { keepaliveSecs, runKeepaliveBeat, type BeatMetrics } from "../../workers/keepalive.js";
 import { ledgerPath, workersLogDir } from "../../workers/paths.js";
+import { realPulseDeps } from "../../workers/blocker.js";
 import { closeEndedPanes, loadRegistry, paneMayClose, workerEnded } from "../../workers/pane.js";
 import { isPaneRunId } from "../../workers/pane-run.js";
 import { isFrozen, readFreeze } from "../../workers/freeze.js";
@@ -864,6 +865,7 @@ export function startWorkerSupervisor(): void {
     timedTask("supervision", () => runSupervisionTick(workersLogDir(readWorkersSection().workers), {
       ...(process.env.PAI_WORKER_STALL_MINUTES ? { stallMs: stallMinutesFromEnv() * 60_000 } : {}),
       thrashFails: thrashFailsFromEnv(),
+      pulse: { deps: realPulseDeps(workersLogDir(readWorkersSection().workers)) },
     }), 200)
       .then((r) => {
         for (const ev of r.events) {

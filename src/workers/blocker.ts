@@ -48,7 +48,7 @@ export function workerBlocker(logDir: string, id: string, nowMs: number = Date.n
   if (s.state === "queued") {
     const cap = s.capacity;
     const of = cap ? ` (position ${cap.position} of ${cap.queued ?? cap.total})` : "";
-    const since = cap?.sinceMs !== undefined ? nowMs - cap.sinceMs : (stamp(s.started) ?? undefined);
+    const since = cap?.sinceMs !== undefined ? cap.sinceMs : (stamp(s.started) ?? undefined);
     if (cap?.held !== undefined) {
       const m = readFreeze();
       const text = m && m.scope !== "workers" && /^frozen/.test(cap.held) ? freezeWhoWhy(m) : cap.held;
@@ -67,4 +67,12 @@ export function workerBlocker(logDir: string, id: string, nowMs: number = Date.n
   if (at === null) return null;
   const quiet = ownAgeSinceMs(s, at, nowMs, null);
   return quiet >= quietMs ? { kind: "quiet", reason: `no progress for ${Math.floor(quiet / 60_000)}m (since ${hhmm(at)})`, sinceMs: at } : null;
+}
+
+/** The real PulseDeps (tree-pulse.ts) over one worker log dir. */
+export function realPulseDeps(logDir: string) {
+  return {
+    blocker: (id: string, nowMs: number) => workerBlocker(logDir, id, nowMs),
+    lastProgress: (id: string, nowMs: number) => lastProgressMs(logDir, id, nowMs),
+  };
 }

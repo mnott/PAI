@@ -903,7 +903,7 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
   }
 
   // tree progress pulse, its own 3-minute gate: an L1 target is said to (pai worker say), an L0 session gets an urgent "pulse" event
-  const pulseDeps = opts.pulse?.deps ?? null; // WIRE: workerBlocker, lastProgressMs
+  const pulseDeps = opts.pulse?.deps ?? null; // deps come from the daemon scheduler (realPulseDeps)
   if (pulseDeps && now.getTime() - (state.pulseTickAt ?? 0) >= PULSE_EVERY_MS) {
     state.pulseTickAt = now.getTime();
     let freeze: FreezeInfo | null = null;
