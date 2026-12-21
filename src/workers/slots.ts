@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, isAbsolute } from "node:path";
 import { paiHomePath } from "../config/pai-home.js";
-import { git, uncommittedPaths, worktreeBranch, worktreesDir, ensureScratchDir, ensureScratchExcluded, provisionDeps, type WorktreeInfo } from "./worktree.js";
+import { ensureNoSpotlightIndex } from "./no-index.js";
+import { git,uncommittedPaths, worktreeBranch, worktreesDir, ensureScratchDir, ensureScratchExcluded, provisionDeps, type WorktreeInfo } from "./worktree.js";
 
 export function slotsDir(logDir: string): string {
   return join(logDir, "slots");
@@ -117,6 +118,7 @@ export function addSpareWorktree(logDir: string, repo: string, sid: string): { d
   const branch = spareBranch(sid);
   const base = git(repo, ["rev-parse", "HEAD"]);
   ensureScratchExcluded(repo);
+  ensureNoSpotlightIndex(worktreesDir(logDir));
   git(repo, ["worktree", "add", dir, "-b", branch, base]);
   ensureScratchDir(dir);
   provisionDeps(logDir, sid, repo, dir);
