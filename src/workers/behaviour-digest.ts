@@ -5,6 +5,8 @@
  * lines verbatim and a suggested action. No I/O: supervision feeds it the recent calls.
  */
 
+import { scratchDir } from "./scratch.js";
+
 export type BehaviourKind = "sleep-poll" | "repeat" | "heavy-during-bench" | "detach" | "outside-worktree";
 
 export interface RecentCall {
@@ -100,8 +102,15 @@ export function computeBehaviourFlags(workers: BehaviourWorker[], ctx: { benchAc
 
     if (w.worktree) {
       const wt = w.worktree.replace(/\/+$/, "");
+      const roots = [wt, scratchDir(w.id).replace(/\/+$/, "")];
+      const tmp = process.env.TMPDIR?.replace(/\/+$/, "");
+      if (tmp && tmp.includes(`/pai-scratch/${w.id}`)) roots.push(tmp);
+      const inside = (f: string): boolean =>
+        roots.some((d) => f === d || f.startsWith(d + "/")) ||
+        f.replace(/^\/private(?=\/)/, "").startsWith(scratchDir(w.id).replace(/^\/private(?=\/)/, "") + "/") ||
+        f.includes(`/pai.noindex/pai-scratch/${w.id}/`);
       const outside = w.recent
-        .filter((r) => (r.tool === "Edit" || r.tool === "Write") && r.file && r.file.startsWith("/") && r.file !== wt && !r.file.startsWith(wt + "/"))
+        .filter((r) => (r.tool === "Edit" || r.tool === "Write") && r.file && r.file.startsWith("/") && !inside(r.file))
         .map((r) => `${r.tool} ${r.file}`);
       if (outside.length) flag("outside-worktree", outside, "edit outside its worktree: `pai worker say " + w.id + "` to keep to the worktree, or stop it");
     }
