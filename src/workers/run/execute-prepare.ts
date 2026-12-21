@@ -331,6 +331,9 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
       ...(classMcp ?? []),
       ...mcpServersFromToolGrants(parsed.allowedTools),
     ];
+    // the daemon warms the worker tree's graph overlay in the background (a clone or worktree
+    // over the main checkout's rows), so the first Grep finds it cached; never blocks the start
+    if (!process.env.VITEST) void import("../../codegraph/prewarm.js").then((m) => m.requestPrewarm(cwd)).catch(() => undefined);
     if (wanted.length) {
       const names = expandMcpNames(wanted, config); // unknown names fail fast
       if (names.includes(CODE_SERVER)) await warmCodeGraph(cwd);

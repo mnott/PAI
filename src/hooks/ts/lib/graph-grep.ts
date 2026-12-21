@@ -9,8 +9,14 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
+import { createHash } from "node:crypto";
+import { appendFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve as resolvePath } from "node:path";
+import { paiHomeDir } from "../../../config/pai-home.js";
+
+/** The daemon wait stays under the host's hook timeout (60 s): a slow answer is an error line, never a silent kill. */
+export const GRAPH_DEADLINE_MS = 45_000;
 
 /** One symbol of a held result: its callers stay in the daemon (`pai code result <id>`), only counts come back. */
 export interface GraphSymbol { name: string; kind: string; file: string; line: number; callers: number; callerFiles: number; importOnly: boolean }
@@ -90,6 +96,52 @@ export function formatGraphBlock(a: GraphAnswer): string | null {
  * The block for a grep result text: null for no line-addressed matches or no symbols;
  * "code graph unavailable: <reason>" when the graph cannot be reached.
  */
+export function graphLogLine(tool: string, cwd: string, ms: number, outcome: string, now = new Date()): string {
+  return `${now.toISOString()} tool=${tool} cwd=${cwd} ms=${ms} ${outcome.replace(/\s+/g, " ").slice(0, 300)}\n`;
+}
+
+/** The outcome of a finished call: result id + counts, "no lines" (nothing to map), "no symbols", or the error text. */
+export function graphOutcome(block: string | null, hadLines: boolean): string {
+  if (!hadLines) return "outcome=no lines";
+  if (block === null) return "outcome=no symbols";
+  const m = /^code graph: result (\S+) — (\d+) symbols, (\d+) callers in (\d+) files/.exec(block);
+  if (m) return `outcome=ok id=${m[1]} symbols=${m[2]} callers=${m[3]} files=${m[4]}`;
+  return `outcome=${/unavailable/.test(block) ? "error" : "indexing"} ${block.replace(/\n/g, " ")}`;
+}
+
+/** Append one line to <workers logDir>/<worker id>.graph.log; never throws. */
+export function appendGraphLog(line: string, env: NodeJS.ProcessEnv = process.env): void {
+  try {
+    const id = env.PAI_WORKER_ID || "no-worker-id";
+    // the run's env names the workers log dir (run-env.ts); reading the config here would cost every grep ~0.2 s
+    const dir = env.PAI_GRAPH_LOG_DIR || env.PAI_WORKER_LOG_DIR || join(paiHomeDir(), "logs", "workers");
+    appendFileSync(join(dir, `${id}.graph.log`), line);
+  } catch { /* a log must never break a grep */ }
+}
+
+/**
+ * Run one hook/shim call and leave a line in the worker's graph log for every outcome:
+ * answered, nothing to map, error, or killed (a `start` line is written first, so a call
+ * the host kills has a start without a result).
+ */
+export async function loggedGraphBlock(tool: string, cwd: string, run: () => Promise<{ block: string | null; hadLines: boolean }>): Promise<string | null> {
+  const t0 = Date.now();
+  appendGraphLog(graphLogLine(tool, cwd, 0, "outcome=start"));
+  // the host ends a hook that runs too long with a signal: say so before going
+  const killed = (sig: NodeJS.Signals) => { appendGraphLog(graphLogLine(tool, cwd, Date.now() - t0, `outcome=killed ${sig}`)); process.exit(0); };
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(sig, killed);
+  try {
+    const { block, hadLines } = await run();
+    appendGraphLog(graphLogLine(tool, cwd, Date.now() - t0, graphOutcome(block, hadLines)));
+    return block;
+  } catch (e) {
+    appendGraphLog(graphLogLine(tool, cwd, Date.now() - t0, `outcome=error ${String((e as Error)?.message ?? e).split("\n")[0]}`));
+    return null;
+  } finally {
+    for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.removeListener(sig, killed);
+  }
+}
+
 export async function graphBlockFor(output: string, cwd: string, query: GraphQuery, defaultFile?: string): Promise<string | null> {
   const locs = matchLocations(output, defaultFile);
   if (locs.length === 0) return null;
@@ -106,6 +158,10 @@ export function grepResponseText(resp: unknown): string {
   if (typeof resp === "string") return resp;
   if (resp && typeof resp === "object") {
     const c = (resp as { content?: unknown }).content;
+    if (typeof c === "string" && c) return c;
+    // files_with_matches: the tool response carries `content: ""` and the paths in `filenames`
+    const f = (resp as { filenames?: unknown }).filenames;
+    if (Array.isArray(f) && f.length) return f.filter((x) => typeof x === "string").join("\n");
     if (typeof c === "string") return c;
     if (Array.isArray(c)) return c.map((x) => (typeof (x as { text?: unknown })?.text === "string" ? (x as { text: string }).text : "")).join("\n");
   }
@@ -122,7 +178,7 @@ function parseJsonText(r: unknown): unknown {
 export const daemonGraphQuery: GraphQuery = async (locs, cwd) => {
   if (await startIndexOnce(cwd)) return { symbols: [], indexing: true };
   const { PaiClient } = await import("../../../daemon/ipc-client.js");
-  const r = await new PaiClient().call("code_grep_result", { root: cwd, owner: process.env.PAI_WORKER_ID ?? "", locs });
+  const r = await new PaiClient().call("code_grep_result", { root: cwd, owner: process.env.PAI_WORKER_ID ?? "", locs }, GRAPH_DEADLINE_MS);
   const a = parseJsonText(r) as { id?: string | null; callerTotal?: number; fileTotal?: number; symbols?: GraphSymbol[] } | null;
   if (!a || !Array.isArray(a.symbols)) return { symbols: [] };
   return { id: a.id ?? undefined, callerTotal: a.callerTotal, fileTotal: a.fileTotal, symbols: a.symbols };
@@ -140,18 +196,34 @@ function startIndexOnce(cwd: string): Promise<boolean> {
   return p.then((v) => { indexOnce.set(cwd, Promise.resolve(false)); return v; });
 }
 
+/** How long "this tree has an index (its own or its origin's)" is taken as known: the check costs git spawns and a database connection per grep. */
+const INDEXED_MARK_MS = 10 * 60_000;
+
+function indexedMark(cwd: string): string {
+  return join(tmpdir(), `pai-graph-grep-indexed-${createHash("sha1").update(resolvePath(cwd)).digest("hex").slice(0, 12)}`);
+}
+
+function knownIndexed(cwd: string): boolean {
+  try { return Date.now() - statSync(indexedMark(cwd)).mtimeMs < INDEXED_MARK_MS; } catch { return false; }
+}
+
+function markIndexed(cwd: string): void {
+  try { writeFileSync(indexedMark(cwd), ""); } catch { /* asked again next time */ }
+}
+
 async function startIndexOnceRaw(cwd: string): Promise<boolean> {
+  if (knownIndexed(cwd)) return false;
   try {
     const { join, resolve } = await import("node:path");
     const [{ getStorageBackend }, { graphRoot }, { isIndexed, startBackgroundIndex }] = await Promise.all([
       import("../../../storage/factory.js"), import("../../../codegraph/api.js"), import("../../../codegraph/session.js"),
     ]);
     const { cloneBaseOf } = await import("../../../codegraph/api.js");
-    if (cloneBaseOf(resolve(cwd))) return false; // a clone refers to its origin's index, never indexes itself
+    if (cloneBaseOf(resolve(cwd))) { markIndexed(cwd); return false; } // a clone refers to its origin's index, never indexes itself
     const root = graphRoot(cwd);
     const { existsSync: exists } = await import("node:fs");
     if (!exists(join(root, ".git"))) return false; // not a repo: nothing to index, the daemon answers (or not)
-    if (await isIndexed(await getStorageBackend(), root)) return false;
+    if (await isIndexed(await getStorageBackend(), root)) { markIndexed(cwd); return false; }
     const { createHash } = await import("node:crypto");
     const { existsSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -223,10 +295,15 @@ export function lineNumberedArgs(argv: string[]): string[] | null {
   return at >= 0 ? [...out.slice(0, at), ...extra, ...out.slice(at)] : [...extra, ...out];
 }
 
+/** PATH without the worker's grep-shim dir: the repeat search runs the real tool, not a node start per call. */
+export function pathWithoutShims(path: string | undefined): string {
+  return (path ?? "").split(":").filter((d) => d && !/\/pai-worker-shims-[^/]*\/?$/.test(d)).join(":");
+}
+
 /** Run `tool args` with the shim off and return its stdout ("" on any failure). */
 export function rerunSearch(tool: string, args: string[], cwd: string): string {
   try {
-    const r = spawnSync(tool, args, { cwd, encoding: "utf8", maxBuffer: 1 << 28, timeout: 15000, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PAI_GRAPH_GREP_AUGMENT: "0" } });
+    const r = spawnSync(tool, args, { cwd, encoding: "utf8", maxBuffer: 1 << 28, timeout: 15000, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, PATH: pathWithoutShims(process.env.PATH), PAI_GRAPH_GREP_AUGMENT: "0" } });
     return r.stdout ?? "";
   } catch { return ""; }
 }
