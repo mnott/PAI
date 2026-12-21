@@ -40,7 +40,7 @@ import { localCompactWindow } from "./run-env.js";
 import { writePrivateFile } from "./settings-file.js";
 import { sandboxSettings, sandboxShimDir, sandboxShimEnv, sandboxXcodeEnv } from "./sandbox.js";
 import { claudeJsonPath } from "../config/claude-json.js";
-import { readWorkerMcpServers, runMcpConfigPath, writeScrubbedMcpConfig } from "./mcp.js";
+import { readMcpServers, runMcpConfigPath, writeScrubbedMcpConfig } from "./mcp.js";
 
 /** Hook commands kept for a worker; everything else is context or bookkeeping. */
 const GUARD_HOOKS = [
@@ -311,7 +311,7 @@ export interface SessionMcpLoad {
 }
 
 export function resolveSessionMcp(claudeJson: string, o: SessionSlimOpts = {}): SessionMcpLoad & { available: Record<string, unknown> } {
-  const available = readWorkerMcpServers(claudeJson);
+  const available = readMcpServers(claudeJson);
   const wanted = o.mcp === "all" ? Object.keys(available) : (o.mcp ?? SESSION_MCP_SERVERS);
   const always = o.alwaysLoad ?? SESSION_MCP_SERVERS;
   // a server the machine does not define is dropped rather than failing the launch
