@@ -125,8 +125,6 @@ export interface LoopState {
   seen?: Record<string, string[]>;
   /** Action key -> its first run of the session: false when green or after a repo edit, else the red result signature and whether every later result stayed similar. Survives edits. */
   baseRed?: Record<string, false | { sig: string; same: boolean }>;
-  /** The last wait returned exit 5 "blocked": the operands it waited on; the same wait is denied until an action (non-wait Bash, Edit, Write) intervenes. */
-  blockedWait?: { ids: string[]; kind: string; reason: string };
   /** Window key -> ms timestamp of the first "still running" result of a polling call (see isWaitResult). */
   waits?: Record<string, number>;
   /** Window key -> ms timestamp of the last exempt call of a `pai worker wait*` whose waited-on worker/process is live; the wait cap is measured from here. */
@@ -364,42 +362,6 @@ export function waitedPidAlive(command: string, unresolved = false): boolean {
 export function waitExempt(command: string, logDir: string | undefined, now = Date.now(), prevWaitResult = false): boolean {
   if (WAIT_OTHER.test(command)) return prevWaitResult;
   return anyWaitedWorkerLive(command, logDir, now) || waitedPidAlive(command, prevWaitResult);
-}
-
-/** A wait/wait-on result that said "blocked": the waited operands, kind and reason; null for anything else. */
-export function blockedWaitOf(command: string, response: unknown): LoopState["blockedWait"] | null {
-  if (!WAIT_VERB.test(command)) return null;
-  const w = waitOperands(command);
-  if (!w || !w.ops.length) return null;
-  const text = rawText(response);
-  const m = /blocked \((\w+)\): ([^\n]*?)(?: — act:|$)/m.exec(text);
-  if (!m && !/Exit code 5\b/.test(text)) return null;
-  return { ids: w.ops, kind: m?.[1] ?? "blocked", reason: m?.[2]?.trim() || "no progress" };
-}
-
-/** Pre side: deny a wait on ids a previous wait found blocked, until an action intervened; clear the mark on an action. */
-function blockedWaitStep(state: LoopState, tool: string, input: string | Record<string, unknown> | undefined): { deny?: LoopStep; state: LoopState } {
-  const bw = state.blockedWait;
-  if (!bw) return { state };
-  const cmd = tool === "Bash" ? bashCommand(input) : undefined;
-  if (cmd !== undefined && WAIT_VERB.test(cmd)) {
-    const ops = waitOperands(cmd)?.ops ?? [];
-    if (ops.some((o) => bw.ids.includes(o))) {
-      const ids = ops.filter((o) => bw.ids.includes(o));
-      return {
-        state,
-        deny: {
-          state,
-          deny: true,
-          key: callKey(tool, cmd)?.split("\t")[1],
-          reason: `loop guard: ${ids.join(" ")} was reported blocked (${bw.kind}) by the last wait; waiting again changes nothing. Choose: thaw (pai thaw --only ${ids[0]}) / pai worker run --now / restart / stop / fix — the last wait returned blocked: ${bw.reason}`,
-        },
-      };
-    }
-    return { state };
-  }
-  if (EDIT_TOOLS.has(tool) || cmd !== undefined) return { state: { ...state, blockedWait: undefined } };
-  return { state };
 }
 
 function exempt(command: string, logDir?: string, now = Date.now(), prevWaitResult = false): boolean {
@@ -705,9 +667,7 @@ export function recordLoopResult(state: LoopState, tool: string, input: string |
   const liveWait = cmd !== undefined && WAIT_VERB.test(cmd) && waitExempt(cmd, logDir, now);
   const counted = trackBaseRed(typeof response === "string" && response.startsWith("error:") ? state : liveWait ? state : countFailure(state, tool, response), tool, input, response);
   // an edit resets the window and drops everything not carried over by hand: the failure counts survive
-  const bw = cmd !== undefined ? blockedWaitOf(cmd, response) : null;
-  const blockedWait = bw ?? counted.blockedWait;
-  const core = { ...recordLoopResultCore(counted, tool, input, response, now), ...(blockedWait ? { blockedWait } : {}), ...(counted.seen ? { seen: counted.seen } : {}), ...(counted.baseRed ? { baseRed: counted.baseRed } : {}), ...(counted.fails ? { fails: counted.fails } : {}), ...(counted.results ? { results: counted.results } : {}), ...(counted.stall ? { stall: counted.stall } : {}), ...(counted.edited ? { edited: true } : {}) };
+  const core = { ...recordLoopResultCore(counted, tool, input, response, now), ...(counted.seen ? { seen: counted.seen } : {}), ...(counted.baseRed ? { baseRed: counted.baseRed } : {}), ...(counted.fails ? { fails: counted.fails } : {}), ...(counted.results ? { results: counted.results } : {}), ...(counted.stall ? { stall: counted.stall } : {}), ...(counted.edited ? { edited: true } : {}) };
   if (!ledger) return core;
   // an edit resets the window and drops everything not carried over by hand: the ledger survives
   const next = core.fail === state.fail ? core : { ...core, fail: state.fail };
@@ -1106,9 +1066,6 @@ export function stepLoopGuard(state: LoopState, tool: string, input?: string | R
 }
 
 function stepLoopGuardCore(state: LoopState, tool: string, input?: string | Record<string, unknown>, fingerprint?: string | null, now = Date.now(), cwd?: string, echo: EchoConfig = DEFAULT_ECHO, source: "hook" | "proxy" = "hook", logDir?: string): LoopStep {
-  const bws = blockedWaitStep(state, tool, input);
-  if (bws.deny) return bws.deny;
-  state = bws.state;
   let r = resultDeny(state, tool) ?? failureDeny(state, tool) ?? stepLoopGuardRaw(state, tool, input, fingerprint, now, cwd, echo, logDir);
   if (state.fails && !r.state.fails) r = { ...r, state: { ...r.state, fails: state.fails } };
   if (state.results && !r.state.results) r = { ...r, state: { ...r.state, results: state.results } };
@@ -1117,7 +1074,6 @@ function stepLoopGuardCore(state: LoopState, tool: string, input?: string | Reco
   // a result that brings new information (Read, Bash, Grep) resets the rewrite counts of every file; a bare Bash write does not, it is a write
   if (READ_TOOLS.has(tool) && !bashWrites && r.state.rewrites) r = { ...r, state: { ...r.state, rewrites: undefined } };
   if (bashWrites && command !== undefined) r = countBashRewrites(r, bashWrites, command);
-  if (state.blockedWait && !r.state.blockedWait) r = { ...r, state: { ...r.state, blockedWait: state.blockedWait } };
   if (state.stall && !r.state.stall) r = { ...r, state: { ...r.state, stall: state.stall } };
   if ((state.edited || editsRepo(tool, input, command, cwd)) && !r.state.edited) r = { ...r, state: { ...r.state, edited: true } };
   return withStall(applyLifecycle(trackStreaks(r, state, tool, input, bashWrites, cwd, source), source), tool, input, now, source, cwd);
