@@ -217,24 +217,34 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses ends a re-parented driver and its n
 
   it("driver (ppid 1, own group, env-owned) and its sleep child die; another worker's driver in a different group lives", async () => {
     const id = `reapt-${process.pid}-drv`;
-    const driver = (wid: string, tag: string) => {
-      const c = spawn("sh", ["-c", `(i=0; while [ $i -lt 6 ]; do perl -e 'sleep 30' ${MARK}-${tag}; i=$((i+1)); done) &`], { detached: true, stdio: "ignore", env: { ...process.env, PAI_WORKER_ID: wid } });
-      c.unref();
-    };
-    driver(id, "mine");
-    driver(`${id}-other`, "foreign");
-    // both drivers must be re-parented to init (their launching sh gone) before the reap: until then the foreign one is
-    // still a descendant of this process and a root-descendant sweep would rightly take it
-    const orphaned = (): boolean => {
-      const rows = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK) && l.includes("perl"));
-      const tags = ["-mine", "-foreign"].map((t) => rows.filter((l) => l.includes(t)));
-      return tags.every((r) => r.length >= 1 && r.every((l) => l.trim().split(/\s+/)[1] === "1"));
-    };
-    for (let i = 0; i < 100 && !orphaned(); i++) await new Promise((r) => setTimeout(r, 100));
-    expect(orphaned()).toBe(true);
     // "mine" is rooted at a dummy process, not the vitest process that also launched the foreign driver
     const root = spawn("sleep", ["25"], { detached: true, stdio: "ignore" });
     root.unref();
+    // the launching sh backgrounds the driver and exits at once; the test waits for that intermediate to be reaped
+    const driver = (wid: string, tag: string): Promise<void> => new Promise((resolve) => {
+      const c = spawn("sh", ["-c", `(i=0; while [ $i -lt 6 ]; do perl -e 'sleep 30' ${MARK}-${tag}; i=$((i+1)); done) & exit 0`], { detached: true, stdio: "ignore", env: { ...process.env, PAI_WORKER_ID: wid } });
+      c.unref();
+      c.once("exit", () => resolve());
+      c.once("error", () => resolve());
+    });
+    await Promise.all([driver(id, "mine"), driver(`${id}-other`, "foreign")]);
+    // orphaned = not a descendant of this process nor of the dummy root, whatever the OS re-parented to (init, per-user launchd, ...)
+    const chains = (): { tag: string; chain: number[] }[] => {
+      const rows = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n").map((l) => l.trim().split(/\s+/)).filter((c) => c.length >= 3 && !isNaN(Number(c[0])));
+      const ppid = new Map(rows.map((c) => [Number(c[0]), Number(c[1])]));
+      return rows.filter((c) => c.slice(2).join(" ").includes(MARK) && c.includes("perl")).map((c) => {
+        const chain = [Number(c[0])];
+        for (let p = ppid.get(chain[0]); p !== undefined && p > 0 && !chain.includes(p) && chain.length < 64; p = ppid.get(p)) chain.push(p);
+        return { tag: c.slice(2).join(" ").includes("-mine") ? "mine" : "foreign", chain };
+      });
+    };
+    const orphaned = (): boolean => {
+      const cs = chains();
+      return ["mine", "foreign"].every((t) => cs.some((c) => c.tag === t)) && cs.every((c) => !c.chain.includes(process.pid) && !c.chain.includes(root.pid!));
+    };
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline && !orphaned()) await new Promise((r) => setTimeout(r, 100));
+    if (!orphaned()) throw new Error(`drivers not orphaned within 20s (vitest ${process.pid}, root ${root.pid}): ${JSON.stringify(chains().map((c) => `${c.tag}: ${c.chain.join("<-")}`))}`);
     try {
       await reapWorkerProcesses({ rootPid: root.pid!, id }, () => undefined, 300);
     } finally {
@@ -244,7 +254,7 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses ends a re-parented driver and its n
     const left = psLines();
     expect(left.filter((l) => l.includes("-mine"))).toEqual([]);
     expect(left.some((l) => l.includes("-foreign"))).toBe(true);
-  }, 20000);
+  }, 40000);
 });
 
 describe.skipIf(!PS_OK)("reapWorkerProcesses kills only the worker's own processes", () => {
