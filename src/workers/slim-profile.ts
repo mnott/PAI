@@ -311,6 +311,7 @@ export interface SessionMcpLoad {
 }
 
 export function resolveSessionMcp(claudeJson: string, o: SessionSlimOpts = {}): SessionMcpLoad & { available: Record<string, unknown> } {
+  // sessions see exactly ~/.claude.json; the builtin pai-code is worker-run only
   const available = readMcpServers(claudeJson);
   const wanted = o.mcp === "all" ? Object.keys(available) : (o.mcp ?? SESSION_MCP_SERVERS);
   const always = o.alwaysLoad ?? SESSION_MCP_SERVERS;

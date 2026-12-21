@@ -46,7 +46,7 @@ import { loadContractAddendum, type ContractAddendum } from "../contract-addendu
 import { loadPreamble, preambleBlock, preambleLine, type Preamble } from "../preamble.js";
 import { deadlinePromptLine } from "../deadline.js";
 import { stripBrowserNames } from "../browser-tools.js";
-import { expandMcpNames, mcpServersFromToolGrants, writeMcpConfig } from "../mcp.js";
+import { CODE_SERVER, defaultMcpForClass, expandMcpNames, mcpServersFromToolGrants, writeMcpConfig } from "../mcp.js";
 import { pinNotices, projectLaunchConfig } from "../project-config.js";
 import { proxyPort, ensureProxyRunning } from "../proxy/server.js";
 import type { ExecuteArgs, StreamEvent } from "./types.js";
@@ -159,6 +159,20 @@ export function createRunWorktree(
     appendLedger(ledgerPath(logDir), "WORKER-NOTE", { id: wid, note: `no worktree: ${why}` });
     return null;
   }
+}
+
+/** Start the guarded, detached background index of the worker's tree when it has none; never throws, never waits. */
+async function warmCodeGraph(dir: string): Promise<void> {
+  try {
+    const [{ getStorageBackend }, { graphRoot }, { isIndexed, startBackgroundIndex }] = await Promise.all([
+      import("../../storage/factory.js"), import("../../codegraph/api.js"), import("../../codegraph/session.js"),
+    ]);
+    const root = graphRoot(dir);
+    await Promise.race([
+      getStorageBackend().then(async (b) => { if (!(await isIndexed(b, root))) await startBackgroundIndex(root); }),
+      new Promise<void>((r) => setTimeout(r, 3000)),
+    ]);
+  } catch { /* the first code_* query indexes on demand */ }
 }
 
 /** True when the worker's repo already has a code graph; never throws, never indexes. */
@@ -288,7 +302,10 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
   if (a.pruneFiles?.length) env.PAI_WORKER_PRUNE_FILES = a.pruneFiles.join("\n");
 
   const mcpFlag = noBrowser ? stripBrowserNames(a.mcpFlag ? [a.mcpFlag] : [])[0] : a.mcpFlag;
-  const classMcp = noBrowser && target.classMcp ? stripBrowserNames(target.classMcp) : target.classMcp;
+  const classMcp0 = noBrowser && target.classMcp ? stripBrowserNames(target.classMcp) : target.classMcp;
+  // implement/review workers load the slim code-graph set unless their class names its own mcp
+  const defaultMcp = headless ? defaultMcpForClass(a.className, classMcp0, config) : [];
+  const classMcp = defaultMcp.length ? defaultMcp : classMcp0;
   if (noBrowser) parsed.mcp = stripBrowserNames(parsed.mcp);
   const chromeArgs = noBrowser
     ? []
@@ -316,6 +333,7 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
     ];
     if (wanted.length) {
       const names = expandMcpNames(wanted, config); // unknown names fail fast
+      if (names.includes(CODE_SERVER)) await warmCodeGraph(cwd);
       mcpArgs = ["--strict-mcp-config", "--mcp-config", writeMcpConfig(logDir, wid, names, undefined, env)];
     } else {
       mcpArgs = ["--strict-mcp-config", "--mcp-config", ensureNoMcpConfig(logDir)];
