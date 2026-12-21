@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { gcKeptScratch } from "./scratch.js";
+import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { archiveWorktree, removeWorktree, salvageNotes, worktreePath } from "./worktree.js";
 
 function git(cwd: string, args: string[]): string {
@@ -89,6 +91,24 @@ describe("build artefacts survive worktree cleanup", () => {
     removeWorktree(repo, dir, true);
     expect(existsSync(dir)).toBe(false);
     check(repo, id);
+  });
+
+  it("removeWorktree moves .pai-scratch to <logDir>/scratch-kept/<id> and records it on the status", () => {
+    const id = "20261210-000000-5";
+    const { repo, logDir, dir } = setup(id);
+    saveStatus(logDir, { id, cwd: repo, state: "done" } as WorkerStatus);
+    writeFileSync(join(dir, ".pai-scratch/keep.txt"), "kept");
+    removeWorktree(repo, dir, true);
+    const kept = join(logDir, "scratch-kept", id);
+    expect(existsSync(dir)).toBe(false);
+    expect(readFileSync(join(kept, "worktree/keep.txt"), "utf8")).toBe("kept");
+    expect(readFileSync(join(kept, "worktree/sub/n.txt"), "utf8")).toBe("deep");
+    expect(existsSync(join(kept, "worktree/node_modules"))).toBe(false);
+    expect(loadStatus(logDir, id)?.scratchKept).toBe(kept);
+    // gc: fresh is kept, old is dropped
+    expect(gcKeptScratch(logDir, 7)).toEqual([]);
+    expect(gcKeptScratch(logDir, 7, Date.now() + 8 * 86_400_000)).toEqual([id]);
+    expect(existsSync(kept)).toBe(false);
   });
 
   it("archiveWorktree salvages before deleting", () => {

@@ -288,6 +288,8 @@ export interface WorkerStatus {
    * (copyScratchReports in worktree.ts). Shown by ps and named in the finish notice.
    */
   reportFiles?: string[];
+  /** Durable dir the run's scratch (.pai-scratch + $TMPDIR) was moved to when its worktree was removed. */
+  scratchKept?: string;
   /** Set when the end-of-run scan was terminated for running over its budget (workers.scanBudgetMs). */
   scanStopped?: string;
   /**

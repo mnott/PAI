@@ -373,7 +373,7 @@ function eventText(kind: SupervisionKind, s: WorkerStatus, rc: number | null, st
   }
   if (kind === "finished") {
     const reports = findingsClause(s.reportFiles ?? []);
-    return `worker ${s.id} ${s.label} finished rc=0${reports} ${tail}`;
+    return `worker ${s.id} ${s.label} finished rc=0${reports}${s.scratchKept ? `; scratch kept: ${s.scratchKept}` : ""} ${tail}`;
   }
   if (kind === "stalled") return `worker ${s.id} ${s.label} stalled ${stalledMin}m no turns ${tail}`;
   if (kind === "thrashing")
