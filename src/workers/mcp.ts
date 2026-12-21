@@ -219,7 +219,8 @@ export function writeMcpConfig(
     );
   }
   const servers: Record<string, unknown> = {};
-  for (const n of names) servers[n] = available[n];
+  // pai-code stays in the first request (local models never call ToolSearch); the rest wait behind tool search
+  for (const n of names) servers[n] = { ...(available[n] as object), alwaysLoad: n === CODE_SERVER };
   const path = runMcpConfigPath(logDir, id);
   if (!existsSync(logDir)) mkdirSync(logDir, { recursive: true });
   writeScrubbedMcpConfig(path, servers, spawnEnv);
