@@ -7,11 +7,16 @@
 
 import { scratchDir } from "./scratch.js";
 
-export type BehaviourKind = "sleep-poll" | "repeat" | "heavy-during-bench" | "detach" | "outside-worktree";
+export type BehaviourKind = "sleep-poll" | "repeat" | "heavy-during-bench" | "detach" | "outside-worktree" | "identical-loop";
+
+/** Consecutive identical tool calls that make a loop. */
+export const IDENTICAL_LOOP_N = 5;
 
 export interface RecentCall {
   ts: number;
   tool: string;
+  /** tool + input, for the identical-call check (any tool, not only Bash). */
+  sig?: string;
   command?: string;
   file?: string;
 }
@@ -50,6 +55,8 @@ const HEAVY_RES: RegExp[] = [
   /\btsdown\b/,
   /\bswift\s+build\b|\bxcodebuild\b|\bcargo\s+build\b/,
 ];
+/** Commands that only mention a heavy tool in their text (ledger entries, commits, echo): they run nothing. */
+const NOT_HEAVY_RE = /^(pai\s+(tests|worker|issue)\b|git\s+(commit|log|add)\b|echo\b)/;
 const DETACH_RE = /\b(nohup|setsid|tmux)\b|(^|[^&])&\s*$/;
 
 const clip = (s: string): string => {
@@ -71,12 +78,29 @@ function readPart(cmd: string): string {
 const isRead = (cmd: string): boolean => READ_RE.test(readPart(cmd));
 const isSleepLed = (cmd: string): boolean => SLEEP_RE.test(cmd);
 
-export function computeBehaviourFlags(workers: BehaviourWorker[], ctx: { benchActive: boolean; nowMs: number }): BehaviourFlag[] {
+/** The call's identity: its own signature, else tool + command/file. */
+const callSig = (r: RecentCall): string => r.sig ?? `${r.tool}\u0000${r.command ?? ""}\u0000${r.file ?? ""}`;
+
+/** The trailing run of identical calls (same tool, same input) when it is at least `min` long, else null. */
+export function identicalTail(recent: RecentCall[], min = IDENTICAL_LOOP_N): { n: number; call: RecentCall } | null {
+  const last = recent[recent.length - 1];
+  if (!last) return null;
+  let n = 0;
+  for (let i = recent.length - 1; i >= 0 && callSig(recent[i]!) === callSig(last); i--) n++;
+  return n >= min ? { n, call: last } : null;
+}
+
+const describeCall = (r: RecentCall): string => clip(`${r.tool} ${r.command ?? r.file ?? r.sig?.split("\u0000")[1] ?? ""}`);
+
+export function computeBehaviourFlags(workers: BehaviourWorker[], ctx: { benchActive: boolean; nowMs: number; loopOnly?: boolean }): BehaviourFlag[] {
   const out: BehaviourFlag[] = [];
   for (const w of workers) {
     const flag = (kind: BehaviourKind, lines: string[], action: string): void => {
       out.push({ worker: w.id, label: w.label, session: w.session, kind, lines: lines.slice(0, MAX_LINES).map(clip), action });
     };
+    const loop = identicalTail(w.recent);
+    if (loop) flag("identical-loop", [`${loop.n}x ${describeCall(loop.call)}`], "identical call repeated back to back (a blocked call stays blocked): `pai worker say " + w.id + " <what to change>` or stop it");
+    if (ctx.loopOnly) continue;
     const bash = w.recent.filter((r) => r.tool === "Bash" && typeof r.command === "string" && r.command.trim() !== "");
     const cmds = bash.map((r) => r.command!.trim());
 
@@ -93,7 +117,7 @@ export function computeBehaviourFlags(workers: BehaviourWorker[], ctx: { benchAc
     }
 
     if (ctx.benchActive && !w.isBench) {
-      const heavy = cmds.filter((c) => HEAVY_RES.some((re) => re.test(c)));
+      const heavy = cmds.filter((c) => !NOT_HEAVY_RE.test(readPart(c)) && HEAVY_RES.some((re) => re.test(c)));
       if (heavy.length) flag("heavy-during-bench", heavy, "a benchmark is running: this load skews it; `pai worker say " + w.id + "` to hold off, or stop it");
     }
 
