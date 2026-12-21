@@ -222,6 +222,17 @@ describe("say --expect: expectations on instructions", () => {
       expect(sent[1]).toContain("worker state: w1 running");
     });
 
+    it("status gone (finished and merged): the ledger end line decides — a clean end is met, never 'not found'", async () => {
+      const { addExpectation, evaluateExpectations, dir, sent, deps } = await setup();
+      writeFileSync(join(dir, "ledger.log"), "2026-12-21 13:55:51 WORKER-END id=gone-1 provider=anthropic turns=1 tools=0 label=smoke rc=0 secs=9 reason=exit\n2026-12-21 13:55:52 WORKER-END id=gone-2 provider=anthropic turns=0 tools=0 label=smoke rc=1 secs=1 reason=exit\n");
+      addExpectation(dir, { target: "gone-1", text: "started", check: { kind: "turns", min: 1 }, within: "3m", sender: S }, 0);
+      await evaluateExpectations(dir, [], 180_000, deps);
+      expect(sent[0]).toContain("Instruction carried out");
+      addExpectation(dir, { target: "gone-2", text: "started", check: { kind: "turns", min: 1 }, within: "3m", sender: S }, 0);
+      await evaluateExpectations(dir, [], 1000, deps);
+      expect(sent[1]).toContain("gone-2 ended (status gone), rc 1, turns 0");
+    });
+
     it("a terminal worker with an unmet turns check is unmet at once", async () => {
       const { addExpectation, evaluateExpectations, dir, sent, deps } = await setup();
       addExpectation(dir, { target: "w1", text: "t", check: { kind: "turns", min: 1 }, within: "3m", sender: S }, 0);

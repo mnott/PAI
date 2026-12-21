@@ -168,6 +168,15 @@ function hasToolUse(logDir: string, id: string, re: RegExp): boolean {
   return false;
 }
 
+/** The WORKER-END ledger line of a worker whose status file is gone (merged, cleaned up): its rc and turns, or null. Reads the ledger's tail only. */
+export function endedInLedger(logDir: string, id: string): { rc: number | null; turns: number } | null {
+  const line = tailOf(ledgerPath(logDir), 1_048_576).split("\n").reverse().find((l) => l.includes(` WORKER-END id=${id} `));
+  if (!line) return null;
+  const rc = / rc=(-?\d+)/.exec(line);
+  const turns = / turns=(\d+)/.exec(line);
+  return { rc: rc ? Number(rc[1]) : null, turns: turns ? Number(turns[1]) : 0 };
+}
+
 export type CheckState = { state: "met" } | { state: "pending" } | { state: "unmet"; evidence?: string };
 
 /** One check against the current picture; "unmet" here means unmet NOW (before the deadline). */
@@ -179,6 +188,10 @@ export function evalCheck(e: Expectation, statuses: WorkerStatus[], logDir: stri
     case "tool": {
       const ok = c.kind === "turns" ? (st?.turns ?? 0) >= c.min : hasToolUse(logDir, e.target, new RegExp(c.re, "i"));
       if (ok) return { state: "met" };
+      // no status left: a finished run that was merged or cleaned up. Its ledger end line is the record — a clean end is met, never "not found".
+      const end = st ? null : endedInLedger(logDir, e.target);
+      if (end && end.rc === 0 && (c.kind === "tool" || end.turns >= c.min)) return { state: "met" };
+      if (end) return { state: "unmet", evidence: `worker state: ${e.target} ended (status gone), rc ${end.rc ?? "-"}, turns ${end.turns}` };
       if (st && TERMINAL.has(st.state)) return { state: "unmet", evidence: `worker state: ${nowLine(statuses, e.target)}, rc ${st.rc ?? "-"}` };
       return { state: "pending" };
     }

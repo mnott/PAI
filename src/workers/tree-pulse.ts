@@ -8,7 +8,7 @@
  * moves; a tree that progressed resets (its pulse stamp is dropped).
  *
  * Freezer pulse: a freeze whose `by` session has no running benchmark/GPU job
- * but holds >= 1 queued worker for over 10 min is pointed out to the freezer
+ * but holds >= 1 queued worker for over 5 min is pointed out to the freezer
  * ("your freeze holds N workers ... nothing is benchmarking"), same repeat
  * rule.
  *
@@ -28,7 +28,7 @@ import { isBenchWorker } from "./tool-errors.js";
 export const SILENT_MS = 5 * 60_000;
 export const REPEAT_MS = 5 * 60_000;
 export const PULSE_EVERY_MS = 3 * 60_000;
-export const FREEZE_HELD_MS = 10 * 60_000;
+export const FREEZE_HELD_MS = 5 * 60_000;
 export const PULSE_ENDING = "Answer with an action (thaw / --now / restart / stop / fix), not another wait.";
 
 export interface PulseBlocker {
@@ -71,6 +71,10 @@ export interface Pulse {
   text: string;
   /** A member worker id (event owner). */
   worker: string;
+  /** AIBroker session name of the target, when known (a freezer is known by name only; a pane run records its session's name). */
+  name?: string;
+  /** The target is NOT the session of `worker` (freezer pulse: the held worker belongs to someone else) — never deliver into that worker's pane. */
+  foreign?: boolean;
 }
 
 export interface FreezeInfo {
@@ -89,6 +93,8 @@ export interface PanePulseInfo {
   lastOutputMs: number | null;
   /** Owning session key (spawnerSession, else the session name). */
   owner: string;
+  /** The owning session's AIBroker name, when recorded. */
+  ownerName?: string;
   /** For a wait loop: whether the awaited thing has already ended (null = not known / not a wait loop). */
   awaitedEnded?: boolean | null;
   awaited?: string;
@@ -180,13 +186,19 @@ export function computePulses(
   deps: PulseDeps,
   state: PulseState,
   now: number,
-  opts: { ownerKey?: (s: WorkerStatus) => string | null; freeze?: FreezeInfo | null; panes?: PanePulseInfo[] } = {}
+  opts: {
+    ownerKey?: (s: WorkerStatus) => string | null;
+    freeze?: FreezeInfo | null;
+    panes?: PanePulseInfo[];
+    /** Workers that are no tree subject right now (a machine-wide freeze: stopped and held workers are healthy; the freezer pulse covers them). */
+    skip?: (s: WorkerStatus) => boolean;
+  } = {}
 ): Pulse[] {
   const pulseAt = (state.pulseAt ??= {});
   const ownerKey = opts.ownerKey ?? ((s) => s.spawnerSession ?? s.session?.id ?? null);
   const out: Pulse[] = [];
   const seenKeys = new Set<string>();
-  for (const t of buildTrees(statuses, ownerKey)) {
+  for (const t of buildTrees(opts.skip ? statuses.filter((s) => !opts.skip!(s)) : statuses, ownerKey)) {
     seenKeys.add(t.key);
     const live = t.members.filter(isLive);
     if (!live.length) {
@@ -234,7 +246,7 @@ export function computePulses(
       else lines.push("It is a wait loop; what it waits for is not known (a pgrep -f pattern that appears in the loop's own command line matches itself forever).");
     }
     lines.push(PULSE_ENDING);
-    out.push({ key, via: "session", target: pr.owner, worker: pr.id, text: lines.join("\n") });
+    out.push({ key, via: "session", target: pr.owner, worker: pr.id, text: lines.join("\n"), ...(pr.ownerName ? { name: pr.ownerName } : {}) });
   }
   for (const k of Object.keys(pulseAt)) if (k.startsWith("pane:") && !livePaneKeys.has(k)) delete pulseAt[k];
 
@@ -243,15 +255,17 @@ export function computePulses(
     const fkey = `freeze:${f.by}`;
     const benching = deps.benchRunning
       ? deps.benchRunning(f.by, statuses)
-      : statuses.some((s) => s.state === "running" && isBenchWorker(s) && ownerKey(s) === f.by);
+      : statuses.some((s) => s.state === "running" && isBenchWorker(s) && (ownerKey(s) === f.by || s.session?.name === f.by)); // a freeze names its session, a worker's owner key is an id
     const held = statuses.filter((s) => s.state === "queued" && s.capacity?.held && (now - heldSince(s, now)) > FREEZE_HELD_MS);
     if (!benching && held.length && !(pulseAt[fkey] !== undefined && now - pulseAt[fkey] < REPEAT_MS)) {
       pulseAt[fkey] = now;
-      const since = new Date(f.since).toISOString().slice(11, 16);
+      const since = new Date(f.since).toTimeString().slice(0, 5); // local time, like every other freeze line
       out.push({
         key: fkey,
         via: "session",
         target: f.by,
+        name: f.by,
+        foreign: true,
         worker: held[0].id,
         text:
           `your freeze holds ${held.length} workers (${held.map((s) => s.id).join(", ")}, since ${since}, reason ${f.reason ?? "none given"}); nothing is benchmarking. thaw / --now / stop.`,
