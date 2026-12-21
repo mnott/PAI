@@ -92,12 +92,12 @@ export function defaultMcpForClass(
   const members = config.mcpSets[CODE_SET] ?? [];
   if (!members.length) return [];
   // a member this install cannot start (no built bundle, user removed it) drops the default instead of failing the run
-  const available = readMcpServers(claudeJson);
+  const available = readWorkerMcpServers(claudeJson);
   return members.every((m) => m in available) ? [CODE_SET] : [];
 }
 
-export function readMcpServers(claudeJson = claudeJsonPath()): Record<string, unknown> {
-  const out = readUserMcpServers(claudeJson);
+export function readWorkerMcpServers(claudeJson = claudeJsonPath()): Record<string, unknown> {
+  const out = readMcpServers(claudeJson);
   if (!(CODE_SERVER in out)) {
     const b = builtinCodeServer();
     if (b) out[CODE_SERVER] = b;
@@ -105,7 +105,7 @@ export function readMcpServers(claudeJson = claudeJsonPath()): Record<string, un
   return out;
 }
 
-function readUserMcpServers(claudeJson: string): Record<string, unknown> {
+export function readMcpServers(claudeJson: string): Record<string, unknown> {
   try {
     if (!existsSync(claudeJson)) return {};
     const parsed = JSON.parse(readFileSync(claudeJson, "utf8")) as Record<string, unknown>;
@@ -148,7 +148,7 @@ export function expandMcpNames(
   config: Pick<WorkersConfig, "mcpSets">,
   claudeJson = claudeJsonPath()
 ): string[] {
-  const available = readMcpServers(claudeJson);
+  const available = readWorkerMcpServers(claudeJson);
   const out: string[] = [];
   for (const raw of names) {
     for (const name of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
@@ -209,7 +209,7 @@ export function writeMcpConfig(
   claudeJson = claudeJsonPath(),
   spawnEnv?: NodeJS.ProcessEnv
 ): string {
-  const available = readMcpServers(claudeJson);
+  const available = readWorkerMcpServers(claudeJson);
   const unknown = names.filter((n) => !(n in available));
   if (unknown.length) {
     throw new WorkersConfigError(
@@ -303,7 +303,7 @@ export function gcMcpConfigs(logDir: string, dryRun = false, parentEnv: NodeJS.P
 
 /** `pai worker mcp list`: the servers and sets a run could name. */
 export function describeMcp(config: Pick<WorkersConfig, "mcpSets">, claudeJson = claudeJsonPath()): string[] {
-  const servers = Object.keys(readMcpServers(claudeJson));
+  const servers = Object.keys(readWorkerMcpServers(claudeJson));
   const lines: string[] = [];
   if (servers.length) {
     lines.push(`servers (~/.claude.json):`);
