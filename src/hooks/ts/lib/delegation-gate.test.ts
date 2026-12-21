@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, afterAll, describe, it, expect } from "vitest";
-import { decideDelegationGate, latestOperatorPromptFromJsonl, latestOperatorWhere, latestOperatorWhereFromJsonl, localOnlyRefusal, L0_ROUTE_REASON, MODEL_OVERRIDE_REASON, PANE_REASON, SEARCH_ROOT_REASON, DELEGATION_BLOCK, sayExpectNudge } from "./delegation-gate.js";
+import { decideDelegationGate, latestOperatorPromptFromJsonl, latestOperatorWhere, latestOperatorWhereFromJsonl, localOnlyRefusal, L0_ROUTE_REASON, MODEL_OVERRIDE_REASON, WHERE_REASON, PANE_REASON, SEARCH_ROOT_REASON, DELEGATION_BLOCK, sayExpectNudge } from "./delegation-gate.js";
 import { setLocalOnly, clearLocalOnly, readLocalOnly, localOnlyMessage } from "../../../workers/local-only.js";
 
 const L0 = {} as NodeJS.ProcessEnv;
@@ -115,11 +115,11 @@ describe("placement rule (--where cloud|local)", () => {
   it("allows --where cloud when the latest placement ask was cloud", () =>
     expect(d("pai worker run --class orchestrate --where cloud -p x", L0, "implement on the cloud", "cloud").decision).toBe("allow"));
   it("denies --where cloud when the latest placement ask was local", () =>
-    expect(d("pai worker run --class orchestrate --where cloud -p x", L0, "now run it locally", "local")).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON }));
+    expect(d("pai worker run --class orchestrate --where cloud -p x", L0, "now run it locally", "local")).toEqual({ decision: "deny", reason: WHERE_REASON }));
   it("allows --where local when the latest placement ask was local", () =>
     expect(d("pai worker run --class orchestrate --where local -p x", L0, "now run it locally", "local").decision).toBe("allow"));
   it("denies --where cloud with no placement ask", () =>
-    expect(d("pai worker run --class orchestrate --where cloud -p x", L0, "fix the bug", undefined)).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON }));
+    expect(d("pai worker run --class orchestrate --where cloud -p x", L0, "fix the bug", undefined)).toEqual({ decision: "deny", reason: WHERE_REASON }));
   it("a --where naming a provider keeps the latest-prompt rule (denied)", () =>
     expect(d("pai worker run --class implement --where glm -p x", L0, "on the cloud", "cloud")).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON }));
   it("a --where naming a provider keeps the latest-prompt rule (allowed by the latest prompt)", () =>
@@ -179,6 +179,27 @@ describe("transcript tail extractor", () => {
     expect(latestOperatorPromptFromJsonl(j)).toBe("real one");
   });
   it("undefined when nothing genuine", () => expect(latestOperatorPromptFromJsonl([a("x"), JSON.stringify({ type: "user", isMeta: true, message: { content: "meta" } })].join("\n"))).toBeUndefined());
+});
+
+describe("mid-turn operator messages (queued_command attachments)", () => {
+  const u = (content: unknown) => JSON.stringify({ type: "user", message: { role: "user", content } });
+  const a = (text: string) => JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+  const q = (prompt: string, kind = "human") => JSON.stringify({ type: "attachment", attachment: { type: "queued_command", prompt, commandMode: "prompt", origin: { kind }, humanTurn: true } });
+  const cmd = "pai worker run --class implement --where cloud -p x";
+  const gate = (jsonl: string) => decideDelegationGate(cmd, L0, undefined, latestOperatorWhereFromJsonl(jsonl));
+  it("allows --where cloud when a later queued_command says so", () => {
+    const j = [u("fix the bug"), a("ok"), q("do this on the cloud")].join("\n");
+    expect(gate(j).decision).toBe("allow");
+  });
+  it("denies with the placement reason without it", () => {
+    expect(gate([u("fix the bug"), a("ok")].join("\n"))).toEqual({ decision: "deny", reason: WHERE_REASON });
+  });
+  it("ignores non-human queued_command origins", () => {
+    expect(gate([u("fix"), q("on the cloud", "task-notification")].join("\n")).decision).toBe("deny");
+  });
+  it("latest prompt extractor sees the queued message", () => {
+    expect(latestOperatorPromptFromJsonl([u("first"), q("use sonnet")].join("\n"))).toBe("use sonnet");
+  });
 });
 
 describe("placement extractor (latestOperatorWhereFromJsonl)", () => {
