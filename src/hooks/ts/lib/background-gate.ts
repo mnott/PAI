@@ -56,7 +56,7 @@ function detachedForm(command: string): string | null {
 
 /**
  * A pipeline whose first stage feeds `tail` / `head` / `cut` prints nothing until EOF, so the pane
- * would look dead. Insert `| tee /dev/tty` after that first stage so the pane streams live while the
+ * would look dead. Insert `| tee "$PAI_PANE_LIVE"` (the pane's own tty, exported by the pane wrapper; /dev/tty needs a controlling terminal the wrapper lacks) after that first stage so the pane streams live while the
  * tool output stays what the command asked for. Quote-aware; commands without such a pipe are unchanged.
  */
 export function teeLiveStream(command: string): string {
@@ -76,7 +76,7 @@ export function teeLiveStream(command: string): string {
     if (command[i + 1] === "|") { stageStart = i + 2; i++; continue; }
     const next = /^\s*(?:\S*\/)?(tail|head|cut)(?=\s|$)/.exec(command.slice(i + 1));
     if (!next || command.slice(stageStart, i).trim() === "") return command;
-    return `${command.slice(0, i).trimEnd()} | tee /dev/tty ${command.slice(i)}`;
+    return `${command.slice(0, i).trimEnd()} | tee "\${PAI_PANE_LIVE:-/dev/null}" ${command.slice(i)}`;
   }
   return command;
 }

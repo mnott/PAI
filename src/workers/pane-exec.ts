@@ -35,6 +35,19 @@ import { panePolicy } from "./pane-policy.js";
 export const PANE_EXEC_ENV = "PAI_PANE_EXEC";
 /** Pid of the wrapper that spawned the process; only that wrapper's direct child is "already in its pane". */
 export const PANE_EXEC_PID_ENV = "PAI_PANE_EXEC_PID";
+/** Path of the terminal device this wrapper's pane displays; a pipeline stage `tee`s here to stream live. Unset when the wrapper has no terminal. */
+export const PANE_LIVE_ENV = "PAI_PANE_LIVE";
+
+/** The pane's own tty device (the wrapper's stdout terminal), looked up by pid so it never needs a controlling terminal. Null when stdout is not a terminal. */
+export function paneTtyPath(pid = process.pid): string | null {
+  if (process.stdout.isTTY !== true) return null;
+  try {
+    const t = execFileSync("ps", ["-o", "tty=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 }).trim();
+    return t && !t.startsWith("?") ? (t.startsWith("/") ? t : `/dev/${t}`) : null;
+  } catch {
+    return null;
+  }
+}
 
 export const paneExecDir = (): string => paiHomePath("state", "pane-exec");
 export const exitFilePath = (id: string): string => join(paneExecDir(), `${id}.exit`);
@@ -606,12 +619,13 @@ export async function runPaneExec(id: string, d: ExecDeps = {}): Promise<number>
     },
   };
   const argv = sp.argv;
+  const paneLive = (d.env ?? {})[PANE_LIVE_ENV] ?? (d.tty === false ? null : paneTtyPath());
   try {
     child = spawn(argv[0], argv.slice(1), {
       cwd: sp.cwd,
       // the spec's env replaces process.env entirely: a worker claude must still
       // carry USER/LOGNAME/HOME (Claude Code names its keychain account by them)
-      env: withLoginIdentity({ ...(sp.env ?? process.env), ...(d.env ?? {}), [PANE_EXEC_ENV]: id, [PANE_EXEC_PID_ENV]: String(process.pid) } as NodeJS.ProcessEnv),
+      env: withLoginIdentity({ ...(sp.env ?? process.env), ...(d.env ?? {}), [PANE_EXEC_ENV]: id, [PANE_EXEC_PID_ENV]: String(process.pid), ...(paneLive ? { [PANE_LIVE_ENV]: paneLive } : {}) } as NodeJS.ProcessEnv),
       detached: true,
       stdio: [sp.stdin === "pipe" ? "pipe" : "ignore", "pipe", "pipe"],
     });
