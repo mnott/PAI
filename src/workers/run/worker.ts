@@ -41,7 +41,7 @@ import { gcWorktreesThrottled } from "../worktree.js";
 import { taskForProvider } from "../local-contract.js";
 import { injectWorld } from "../world-inject.js";
 import { resolveLimit } from "../deadline.js";
-import { initialBudgetMinutes } from "../time-budget.js";
+import { openingBudget } from "../time-budget.js";
 import { stripBrowserArgs } from "../browser-tools.js";
 import { stripServerToolArgs } from "../server-tools.js";
 import { type RunOptions, type ExecuteArgs } from "./types.js";
@@ -377,11 +377,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // an extend's --budget is the whole allowance: it never doubles from there
   const budgetMin =
     parsed.headless && !opts.deadline && !isSmokeLabel(opts.label)
-      ? opts.budgetMin !== undefined
-        ? opts._budgetOverride
-          ? Math.max(1, Math.min(opts.budgetMin, config.timeBudget.cap))
-          : initialBudgetMinutes({ ...config.timeBudget, start: opts.budgetMin }, limit?.minutes ?? null)
-        : initialBudgetMinutes(config.timeBudget, limit?.minutes ?? null)
+      ? openingBudget(config.timeBudget, { bench: opts.bench, benchLabel: isBenchmarkLabel(opts.label), budgetMin: opts.budgetMin, budgetOverride: opts._budgetOverride }, limit?.minutes ?? null)
       : null;
   const label =
     opts.label ??

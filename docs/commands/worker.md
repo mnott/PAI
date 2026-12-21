@@ -77,6 +77,7 @@ Give a worker an MCP tool by naming mcp__server__tool in --allowedTools; the ser
 | `--compact-window TOKENS` | number | — | Auto-compact window of this run in tokens (positive integer; for long-context tasks); sets CLAUDE_CODE_AUTO_COMPACT_WINDOW and wins over the provider's own value; the run is not pooled |
 | `--deadline HH:MM` | string | — | Stop at this local time (tomorrow if already past); not with --max-minutes |
 | `--budget DUR` | string | — | Opening time allowance of the progress-based budget (20m, 1h; default workers.timeBudget.start, 20): at each checkpoint new edits/commits or test runs double it up to the cap, no progress stops the run needs-review with its work on the branch — never an automatic cloud fall-through |
+| `--bench` | flag | — | Benchmark/eval rep: no progress-based time-budget stop; only --max-minutes (the task limit) ends the run |
 | `--no-pool` | flag | — | Start fresh, never use the worker pool. Without it a run whose flags keep it out of the pool (own tool set, MCP, system prompt, stream-json, browser) runs unpooled anyway and says so on stderr |
 | `--browser` | flag | — | Allow browser tools |
 | `--no-browser` | flag | — | Remove every browser tool from this worker |

@@ -214,3 +214,17 @@ export function pollWall(o: { logDir: string; wid: string; status: WorkerStatus;
   o.rearm();
   return true;
 }
+
+/**
+ * The opening allowance of a headless run, or null when it has no progress checkpoints. A benchmark rep
+ * (--bench, or a bench label) is judged by its own task limit and hidden tests: only its --max-minutes ends it.
+ */
+export function openingBudget(
+  cfg: TimeBudgetConfig,
+  o: { bench?: boolean; benchLabel?: boolean; budgetMin?: number; budgetOverride?: boolean },
+  limitMinutes: number | null
+): number | null {
+  if (o.bench || o.benchLabel) return null;
+  if (o.budgetMin === undefined) return initialBudgetMinutes(cfg, limitMinutes);
+  return o.budgetOverride ? Math.max(1, Math.min(o.budgetMin, cfg.cap)) : initialBudgetMinutes({ ...cfg, start: o.budgetMin }, limitMinutes);
+}
