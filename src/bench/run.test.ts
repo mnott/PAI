@@ -205,3 +205,53 @@ describe("pai bench ls parses launchctl list", () => {
     ]);
   });
 });
+
+describe("pai bench preflight", () => {
+  const ok = async () => ({ ok: true, detail: "" });
+  const bad = (why: string) => async () => ({ ok: false, detail: why });
+  const checks = (over: Record<string, () => Promise<{ ok: boolean; detail: string }>> = {}) =>
+    ({ provider: ok, models: ok, preamble: ok, mcp: ok, ...over }) as never;
+  const run = async (over: Record<string, () => Promise<{ ok: boolean; detail: string }>>) => {
+    const lines: string[] = [];
+    const { runPreflight } = await import("./preflight.js");
+    const rc = await runPreflight({ provider: "g13-q4" }, (l) => lines.push(l), checks(over));
+    return { rc, lines };
+  };
+
+  it("all ok -> exit 0, one ok line per check", async () => {
+    const r = await run({});
+    expect(r.rc).toBe(0);
+    expect(r.lines.map((l) => l.split(" ")[0])).toEqual(["ok", "ok", "ok", "ok"]);
+  });
+
+  for (const [name, reason] of [["provider", "no worker provider named \"g13-q4\""], ["models", "does not list model m"], ["preamble", "no .pai/worker.md"], ["mcp", "pai-code is not alwaysLoad"]] as const) {
+    it(`failing ${name} -> exit 1, names the check, last line`, async () => {
+      const r = await run({ [name]: bad(reason) });
+      expect(r.rc).toBe(1);
+      expect(r.lines[r.lines.length - 1]).toBe(`FAIL ${name}: ${reason}`);
+    });
+  }
+
+  it("stops at the first failure", async () => {
+    const r = await run({ models: bad("x"), mcp: bad("y") });
+    expect(r.lines).toHaveLength(2);
+  });
+
+  it("real checks: provider unknown, model missing, preamble missing, mcp alwaysLoad", async () => {
+    const { checkProvider, checkModels, checkPreamble, checkMcp } = await import("./preflight.js");
+    const load = () => ({ raw: {}, workers: cfg({ "gyro-s2": local(true) }) });
+    const o = { provider: "g13-q4", tree: dir };
+    expect((await checkProvider(o, { load })).detail).toContain('no worker provider named "g13-q4"');
+    const fetchOf = (ids: string[]) => (async () => ({ ok: true, status: 200, json: async () => ({ data: ids.map((id) => ({ id })) }) })) as never;
+    const p = { provider: "gyro-s2" };
+    expect((await checkModels(p, { load, fetch: fetchOf(["other"]) })).ok).toBe(false);
+    expect((await checkModels(p, { load, fetch: fetchOf(["m"]) })).ok).toBe(true);
+    expect((await checkPreamble(o)).detail).toContain("no .pai/worker.md");
+    mkdirSync(join(dir, ".pai"), { recursive: true });
+    writeFileSync(join(dir, ".pai", "worker.md"), "rules\n");
+    expect((await checkPreamble(o)).ok).toBe(true);
+    const cj = join(dir, "claude.json");
+    writeFileSync(cj, JSON.stringify({ mcpServers: { "pai-code": { command: "x" } } }));
+    expect((await checkMcp(o, { claudeJson: cj })).ok).toBe(true);
+  });
+});
