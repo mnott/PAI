@@ -438,6 +438,21 @@ export function selectUntracked(cwd: string): { keep: string[]; omitted: string[
 }
 
 /**
+ * Test isolation: under vitest a worker branch or worktree may only be created in a repo that lives
+ * under the OS temp dir. A test that points addWorktree/addSpareWorktree at the real checkout would
+ * leave worker/<id> branches in it (2026-11: worker/startlog1*, startok1*, probeid1).
+ */
+export function assertNotRealRepoInTests(cwd: string): void {
+  if (!process.env.VITEST) return;
+  let top: string;
+  try { top = realpathSync(git(cwd, ["rev-parse", "--show-toplevel"])); } catch { return; }
+  let tmp: string;
+  try { tmp = realpathSync(tmpdir()); } catch { tmp = tmpdir(); }
+  if (top === tmp || top.startsWith(tmp + sep) || top.startsWith("/private/tmp/") || top.startsWith("/tmp/")) return;
+  throw new Error(`refusing to create a worker branch/worktree in ${top} under vitest: use a temp repo`);
+}
+
+/**
  * Create the worktree and branch for `id` from `cwd`'s HEAD — or, when the
  * checkout has uncommitted changes, from a snapshot commit of that dirty
  * state (see `snapshotUncommitted`), so a worktree worker sees the same
@@ -445,6 +460,7 @@ export function selectUntracked(cwd: string): { keep: string[]; omitted: string[
  * refuses (no commits yet, …) — see `worktreeRefusesStart`.
  */
 export function addWorktree(logDir: string, id: string, cwd: string, baseRef?: string): WorktreeInfo {
+  assertNotRealRepoInTests(cwd);
   const dir = worktreePath(logDir, id);
   const head = baseRef ?? git(cwd, ["rev-parse", "HEAD"]);
   const branch = pickBranch(cwd, id, head);
@@ -2255,7 +2271,7 @@ async function mergeWorkerInner(
     : { committed: [], skipped: [] };
   // from here on no gc may reclaim the tree: the merge commit makes its branch look landed
   if (!opts.noCommit && !live && !slot && existsSync(st.worktreeDir!) && keepMarker(st.worktreeDir!) === null) {
-    writeFileSync(join(st.worktreeDir!, KEEP_FILE), `${MERGE_KEEP} ${id}\n`, "utf8");
+    writeFileSync(join(st.worktreeDir!, KEEP_FILE), `${MERGE_KEEP} ${id} pid=${process.pid}\n`, "utf8");
   }
   const incoming = parseInt(git(st.cwd, ["rev-list", "--count", `HEAD..${st.branch}`]), 10) || 0;
   const reapply = findRevertedMerge(st.cwd, st.branch!);
@@ -4145,12 +4161,16 @@ export function setKeep(logDir: string, target: string, reason: string | null): 
  */
 export function staleMergeMarker(logDir: string, dir: string, marker: string, now = Date.now()): boolean {
   if (!marker.startsWith(MERGE_KEEP)) return false;
-  const mid = marker.slice(MERGE_KEEP.length).trim();
+  const m = /^(\S*)(?:\s+pid=(\d+))?/.exec(marker.slice(MERGE_KEEP.length).trim());
+  const mid = m?.[1] ?? "";
+  const mpid = m?.[2] ? Number(m[2]) : 0;
   if (mid && mergeLockHeldBy(dir, mid)) return false;
+  // the merge process that wrote the marker is gone and holds no lock: the merge is over (killed, reverted, finished)
+  if (mpid && mpid !== process.pid && !pidAlive(mpid)) return true;
   const st = mid ? loadStatus(logDir, mid) : null;
   if (st && (st.merged || st.state === "failed" || st.state === "discarded")) return true;
   try {
-    return now - statSync(join(dir, KEEP_FILE)).mtimeMs > STALE_HOURS * 3_600_000;
+    return now - statSync(join(dir, KEEP_FILE)).mtimeMs > (mpid ? STALE_HOURS : 1) * 3_600_000; // pid-less (older) marker, no live lock holder: 1 h is plenty
   } catch {
     return false;
   }
