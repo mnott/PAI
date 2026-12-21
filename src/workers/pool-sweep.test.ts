@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sweepPredecessorSpares } from "./pool-host.js";
+import { poolHostEnv } from "./pool-host-run.js";
 import { poolStatePath, writePoolState, type PoolState } from "./pool.js";
 
 const g = (cwd: string, args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -56,5 +57,12 @@ describe("sweepPredecessorSpares", () => {
     const f = fixture(222);
     expect(sweepPredecessorSpares(f.logDir, 222, true, () => false)).toEqual([]);
     expect(existsSync(f.dir)).toBe(true);
+  });
+});
+
+describe("poolHostEnv", () => {
+  it("drops the private config pointers and keeps the rest", () => {
+    const env = poolHostEnv({ PAI_CONFIG_FILE: "/x/config-eval.yaml", PAI_WORKERS_YAML: "/x/w.yaml", HOME: "/h" });
+    expect(env).toEqual({ HOME: "/h" });
   });
 });

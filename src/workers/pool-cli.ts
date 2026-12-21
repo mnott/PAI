@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { readWorkersSection, writeWorkersSection } from "./config.js";
 import { ledgerPath } from "./paths.js";
 import { appendLedger, parseLedger } from "./ledger.js";
-import { openHostLog } from "./pool-host-run.js";
+import { openHostLog, poolHostEnv } from "./pool-host-run.js";
 import { fmtTokens } from "./status.js";
 import {
   formatCarryByProvider,
@@ -106,6 +106,8 @@ async function startPoolHost(logDir: string, port: number, waitMs: number): Prom
     detached: true,
     stdio: ["ignore", logFd, logFd],
     cwd: logDir,
+    // a worker or benchmark run must not hand its private config to the shared host
+    env: poolHostEnv(),
   });
   child.unref();
   closeSync(logFd);

@@ -8,6 +8,16 @@ import { appendLedger } from "./ledger.js";
 import { ledgerPath } from "./paths.js";
 import { poolDir } from "./pool.js";
 
+/** Env vars that point a process at a private config (benchmark reps, tests); the machine-wide pool host never inherits them. */
+export const HOST_PRIVATE_CONFIG_ENV = ["PAI_CONFIG_FILE", "PAI_WORKERS_YAML"] as const;
+
+/** A copy of `env` without the private-config pointers: the shared host always reads the operator's main config. */
+export function poolHostEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out = { ...env };
+  for (const k of HOST_PRIVATE_CONFIG_ENV) delete out[k];
+  return out;
+}
+
 const LOG_CAP_BYTES = 1_000_000;
 
 export function poolHostLogPath(logDir: string): string {
