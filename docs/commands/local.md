@@ -14,7 +14,7 @@ Shortcut for `pai session --local`.
 
 | Argument | Required | Description |
 |---|---|---|
-| `NAME` | no | A specific running local model (default: the one that resolves); `ane` prints the last hour of ANE / GPU / cloud use instead of starting a session |
+| `NAME` | no | A specific running local model (default: the one that resolves); `ane` prints the last hour of ANE / GPU / cloud use, `accel` lists the accelerators per host |
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
@@ -24,13 +24,13 @@ Shortcut for `pai session --local`.
 | `--new` | flag | — | Start a fresh conversation (default: continue this folder's last conversation) |
 | `--ask-permissions` | flag | — | Keep claude's permission prompts (default: --dangerously-skip-permissions) |
 | `--print-cmd` | flag | — | Print the env, loaded/deferred MCP servers and command instead of starting claude |
-| `--json` | flag | — | pai local ane: print JSON |
+| `--json` | flag | — | pai local ane / accel: print JSON |
 
 ```sh
 pai local ane
 pai local ane --json
-pai local
 pai local accel --json
+pai local
 pai local --mcp lean --context 128k
 pai local --print-cmd
 pai local -- --continue
