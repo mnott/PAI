@@ -125,6 +125,28 @@ export function operatorNamesValue(prompt: string | undefined, value: string): b
   return fams.length > 0 && fams.some((f) => words.has(f));
 }
 
+/**
+ * True when the operator authorised value in the recent prompts (newest first): the newest prompt
+ * naming it wins unless a newer prompt revoked it ("not on <x>", or naming a different model family).
+ */
+export function operatorAuthorisesValue(prompts: string | string[] | undefined, value: string): boolean {
+  const list = typeof prompts === "string" ? [prompts] : prompts ?? [];
+  const v = value.toLowerCase();
+  const others = new Set([...registryFamilies(), ...FALLBACK_FAMILIES]);
+  for (const p of list) {
+    const lower = p.toLowerCase();
+    const words = new Set(lower.match(/[a-z0-9.]+/g) ?? []);
+    const named = operatorNamesValue(p, value);
+    const mine = new Set(v.split(/[^a-z0-9]+/));
+    const revokedByNot = [...words].some((w) => (mine.has(w) || w === v) && new RegExp(`\\b(?:not|no|never|without)\\s+(?:on\\s+|with\\s+|use\\s+|using\\s+)?${w.replace(/\./g, "\\.")}\\b`).test(lower));
+    if (revokedByNot) return false;
+    if (named) return true;
+    // a newer prompt naming a different model family for the work revokes an older authorisation
+    if ([...others].some((f) => words.has(f) && !mine.has(f))) return false;
+  }
+  return false;
+}
+
 /** The shipped fallback for a gate that cannot read the config: the built-in login answers to its name and its tiers answer to theirs. */
 const FALLBACK_FAMILIES = new Set(["anthropic", "opus", "sonnet", "haiku"]);
 
@@ -220,6 +242,26 @@ function operatorTextOf(content: any): string | undefined {
     return !t || isNonOperatorText(t) ? undefined : contentToText(content);
   }
   return undefined;
+}
+
+/** Genuine operator prompts of a transcript's tail JSONL, newest first, at most n. */
+export function recentOperatorPromptsFromJsonl(jsonl: string, n = RECENT_PROMPTS): string[] {
+  const out: string[] = [];
+  const lines = jsonl.split("\n");
+  for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
+    let e: any;
+    try { e = JSON.parse(lines[i]); } catch { continue; }
+    if (!e || e.type !== "user" || e.isMeta) continue;
+    const t = operatorTextOf(e.message?.content);
+    if (t !== undefined) out.push(t);
+  }
+  return out;
+}
+
+/** The last RECENT_PROMPTS operator prompts from a hook transcript file, newest first; read error -> [] (fail closed). */
+export function recentOperatorPrompts(transcriptPath: string | undefined): string[] {
+  const tail = readTail(transcriptPath);
+  return tail === undefined ? [] : recentOperatorPromptsFromJsonl(tail);
 }
 
 /** Last genuine operator prompt in a transcript's tail JSONL (plain text user entries only). */
@@ -357,6 +399,7 @@ function scanBackForWhere(text: string): "cloud" | "local" | undefined {
   return undefined;
 }
 
+const RECENT_PROMPTS = 5;
 const TAIL_BYTES = 2 * 1024 * 1024;
 const SCAN_BLOCK_BYTES = 2 * 1024 * 1024;
 const SCAN_MAX_BYTES = 64 * 1024 * 1024;
@@ -388,7 +431,7 @@ const SEARCH_RES = [
   new RegExp(`${CP}mdfind[ \\t][^;&|)]*-onlyin${RT}`, "m"),
 ];
 
-export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, operatorPrompt?: string, operatorWhere?: "cloud" | "local"): DelegationDecision {
+export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, operatorPrompt?: string | string[], operatorWhere?: "cloud" | "local"): DelegationDecision {
   const sc = dropHeredocBodies(command);
   const sq = blankQuotes(sc);
   if (SEARCH_RES.some((r) => r.test(sq))) return { decision: "deny", reason: SEARCH_ROOT_REASON };
@@ -412,11 +455,11 @@ export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, op
     // back through the tail so an explicit "on the cloud" survives a later prompt that drops it);
     // a --where naming a provider keeps the latest-prompt rule like --provider.
     const whereValues = [...sc.matchAll(/--where(?:=|\s+)["']?([^\s"';|&)]+)/g)].map((m) => m[1]!);
-    const modelBad = overrides.some((o) => !operatorNamesValue(operatorPrompt, o.value));
+    const modelBad = overrides.some((o) => !operatorAuthorisesValue(operatorPrompt, o.value));
     const whereBad = whereValues.some((v) => {
       const vl = v.toLowerCase();
       if (vl === "cloud" || vl === "local") return operatorWhere !== vl;
-      return !operatorNamesValue(operatorPrompt, v);
+      return !operatorAuthorisesValue(operatorPrompt, v);
     });
     if (modelBad || whereBad) {
       return { decision: "deny", reason: MODEL_OVERRIDE_REASON };

@@ -98,6 +98,14 @@ describe("model override rule", () => {
     expect(d("pai worker run --class implement --model sonnet -p x", L0, "fix the bug")).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON });
   });
   it(`allows --provider glm with prompt naming a glm model ("use glm-5.3-flash")`, () => expect(d("pai worker run --class implement --provider glm -p x", L0, "use glm-5.3-flash").decision).toBe("allow"));
+  // a model the operator named stays authorised for follow-ups (newest first prompts)
+  const fable = "pai worker run --class implement --model claude-fable-5-2 -p x";
+  const dm = (prompts: string[]) => decideDelegationGate(fable, L0, prompts);
+  it("allows --model claude-fable-5-2 when 'pass that to fable' is two unrelated prompts back", () => expect(dm(["and I've killed the other worker", "not acceptable, do it again", "pass that to fable"]).decision).toBe("allow"));
+  it("denies when no recent prompt names it", () => expect(dm(["do it again", "fix the bug"])).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON }));
+  it("denies when a newer prompt names a different model", () => expect(dm(["use sonnet for this", "pass that to fable"]).decision).toBe("deny"));
+  it("denies when a newer prompt says 'not on fable'", () => expect(dm(["not on fable", "pass that to fable"]).decision).toBe("deny"));
+  it("'claude' alone in an older prompt still denies", () => expect(dm(["fix it", "use claude"]).decision).toBe("deny"));
 });
 
 describe("placement rule (--where cloud|local)", () => {
