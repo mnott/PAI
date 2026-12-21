@@ -1215,3 +1215,33 @@ describe("blockedMsOf counts only machine sleep during the run (F1)", () => {
     }
   });
 });
+
+describe("freeze reason", () => {
+  const saved = process.env.PAI_FREEZE_FILE;
+  const rows: ProcRow[] = [row(1, 0, "launchd"), row(60, 1, "claude interactive"), row(100, 1, "pai worker run L1"), row(101, 100, "claude")];
+  const deps = (): FreezeDeps => ({ procs: () => rows, statuses: () => [st("L1", 100)], servers: async () => [], signal: () => undefined, owns: () => true, self: 60, now: () => Date.now(), note: () => undefined });
+  beforeEach(() => {
+    process.env.PAI_FREEZE_FILE = join(mkdtempSync(join(tmpdir(), "freeze-")), "freeze.json");
+    delete process.env.PAI_WORKER;
+    clearTestEnv();
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.PAI_FREEZE_FILE;
+    else process.env.PAI_FREEZE_FILE = saved;
+    clearTestEnv();
+  });
+
+  it("is written to the marker, the history, the status and the hold text", async () => {
+    await freezeAll("/nonexistent-log", "load-watch", undefined, deps(), undefined, undefined, false, "benchmark running");
+    expect(readFreeze()!.reason).toBe("benchmark running");
+    expect(freezeStatusLines()[0]).toMatch(/by load-watch: benchmark running/);
+    expect(freezeHold()).toMatch(/^frozen by PAI's load watch since \d\d:\d\d \(benchmark running\) — pai thaw releases$/);
+    expect(readFileSync(freezeHistoryPath(), "utf8")).toMatch(/"reason":"benchmark running"/);
+  });
+
+  it("reads 'no reason given' when absent", async () => {
+    await freezeAll("/nonexistent-log", "operator", undefined, deps());
+    expect(readFreeze()!.reason).toBeUndefined();
+    expect(freezeHold()).toMatch(/^frozen by the operator since \d\d:\d\d \(no reason given\) — pai thaw releases$/);
+  });
+});

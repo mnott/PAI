@@ -17,6 +17,7 @@
  */
 
 import { execFile, execFileSync } from "node:child_process";
+import { BLOCKER_SLOW_GRACE_MS, blockedLine } from "./wait.js";
 import { promisify } from "node:util";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { buildsDir, listBuildsSync, ordered, ticketKind, type BuildTicket } from "../builds/queue.js";
@@ -74,6 +75,8 @@ export interface WaitOnDeps {
   busy?: (pid: number) => Promise<{ busy: boolean; why: string }>;
   /** Worker status of the awaited pid: queued behind the provider cap (capacity gate) or not, and when it left the queue (ms epoch); null = not a worker. Must verify the status still owns its pid: a recycled pid must never be treated as a worker (its exemption would disable the ceiling and stall rules for an unrelated job). */
   queue?: (pid: number) => { queued: boolean; started: number | null; id?: string } | null;
+  /** Blocker of worker `id` (frozen/held/lost/quiet...): when set, a wait-on of that worker's pid returns exit 5 at once. */
+  blocker?: (id: string) => { kind: string; reason: string; sinceMs?: number } | null;
   /** Live build tickets, for the build-lock queue check (default: `listBuildsSync(buildsDir())`). */
   tickets?: () => BuildTicket[];
   /** Live pids of `pid`'s process tree (default: `processTree`). */
@@ -316,6 +319,8 @@ export const isWorkerRunCmd = (cmd: string): boolean => /(?:\bpai|\/dist\/cli\/i
 
 const fmtMinutes = (ms: number): string => `${Math.round((ms / 60_000) * 100) / 100}m`;
 
+const WAIT_BLOCKED_EXIT = 5;
+
 export async function waitOn(o: WaitOnOpts, d: WaitOnDeps = realDeps): Promise<number> {
   const maxMs = Math.min(o.maxSecs ?? WAIT_DEFAULT_SECS, WAIT_CAP_SECS) * 1000;
   const tail = o.tail ?? 20;
@@ -386,6 +391,20 @@ export async function waitOn(o: WaitOnOpts, d: WaitOnDeps = realDeps): Promise<n
     let leftBuildQueueAt = 0;
     // A worker has its own deadline and supervision; stall/ceiling rules are for builds and tests.
     let isWorker = false;
+    const blockedExit = (id: string | undefined): number | null => {
+      if (!id || !d.blocker) return null;
+      const b = d.blocker(id);
+      if (!b) return null;
+      const need = b.kind === "quiet" || b.kind === "queued" ? BLOCKER_SLOW_GRACE_MS : 0;
+      if (b.sinceMs !== undefined ? b.sinceMs < need : need > 0) return null;
+      d.out(blockedLine("pai worker wait-on", id, b));
+      return WAIT_BLOCKED_EXIT;
+    };
+    {
+      const q0 = d.queue?.(o.pid) ?? null;
+      const r0 = blockedExit(q0?.id);
+      if (r0 !== null) return r0;
+    }
     const killed = async (why: string): Promise<number> => {
       await d.killTree?.(o.pid);
       d.out(`wait-on: pid ${o.pid} ${why}, killed process tree; likely hang or infinite loop`);
@@ -400,6 +419,8 @@ export async function waitOn(o: WaitOnOpts, d: WaitOnDeps = realDeps): Promise<n
       // monotonicity plus probe() alone decide liveness; a shifted `now` must not fabricate either answer.
       if (d.probe(o.pid) !== "alive" || (st !== null && st > t0 + REUSE_SLACK_MS)) return finish();
       const q = d.queue?.(o.pid) ?? null;
+      const rb = blockedExit(q?.id);
+      if (rb !== null) return rb;
       queued = q?.queued ?? false;
       // A tree waiting in the build-lock queue is not a worker: only the stall rule is waived; the
       // ceiling still applies from the process start (waiting tickets record no start time).

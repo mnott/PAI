@@ -23,6 +23,9 @@ import { loadBuildsConfig, runsDoor, splitSegments, type BuildsConfig } from "./
 /** Exit code of every wait verb / build-door `--wait` that means "not yet, call again". */
 export const WAIT_EXIT_STILL_RUNNING = 3;
 
+/** Exit code of a wait that returned early because the awaited worker is blocked (frozen/held/lost/quiet): NOT "call again". */
+export const WAIT_EXIT_BLOCKED = 5;
+
 const POLL_VERB = /^(?:pai\s+build\s+(?:run|lock)|pai\s+worker\s+wait[\w-]*)\b/;
 
 const doorCache = new Map<string, BuildsConfig | null>();

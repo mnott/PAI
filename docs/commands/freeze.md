@@ -13,6 +13,7 @@ Testing freeze safely: prove `pai freeze` without touching the live machine with
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--for DURATION` | string | — | Thaw by itself after this long (30m, 2h); the daemon does it, `pai thaw` always works |
+| `--reason TEXT` | string | — | Why the machine is frozen: shown in `pai worker ps`, the freeze status and the hold text of queued runs |
 | `--all` | flag | — | Freeze every local model server too, including the ones marked light (models.runtimes.<name>.freeze: spare) |
 | `--workers-only` | flag | — | Leave the local model server running (freeze the worker trees only) |
 | `--only IDS` | string | — | Freeze only these worker ids (comma list); every other worker stays supervised and new runs are not held; implies --workers-only — the shared model server keeps running for every other worker (add --models to freeze it too) |
