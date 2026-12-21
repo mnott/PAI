@@ -18,6 +18,7 @@
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { Worker, receiveMessageOnPort, MessageChannel } from "node:worker_threads";
 import { loadConfig } from "../daemon/config.js";
@@ -38,6 +39,8 @@ export interface HelperConfig {
   useModels: Record<string, string[]>;
   timeoutMs: number;
   maxInputChars: number;
+  /** Ollama base URL (last-resort GPU-tier fallback). */
+  ollamaUrl: string;
   /** Last resort after the local models: the cloud fast model through the router at low priority. Default true. */
   cloudFallback: boolean;
   /** Per-use switches. */
@@ -49,17 +52,29 @@ export const HELPER_ROLE = "@helper";
 /** The cloud fast model a helper falls back to (router /v1/messages, priority low). */
 export const CLOUD_FAST_MODEL = "claude-haiku-5-5";
 export const CLOUD_SPEC = "cloud-fast";
-const ollamaWarned = new Set<string>();
+/** In a models list: the legacy small default ollama:qwen3:8b, only when that Ollama model is installed here. */
+export const HELPER_LEGACY = "@legacy";
+const LEGACY_SPEC = "ollama:qwen3:8b";
+
+function legacyInstalled(deps: HelperDeps): boolean {
+  if (deps.ollamaInstalled) return deps.ollamaInstalled("qwen3:8b");
+  try {
+    return existsSync(join(process.env.OLLAMA_MODELS ?? join(homedir(), ".ollama", "models"), "manifests", "registry.ollama.ai", "library", "qwen3", "8b"));
+  } catch {
+    return false;
+  }
+}
 /** Use label of a helper call -> its `helper.uses` switch name. */
 const USE_KEY: Record<string, string> = { alert: "toolErrors", tldr: "tldr", gate: "gateSummary", route: "routeClass", report: "reportCheck", topic: "topic", "topic-shift": "topic-shift" };
 
 export const DEFAULT_HELPER: HelperConfig = {
   enabled: true,
-  models: ["apple-fm", HELPER_ROLE],
+  models: ["apple-fm", HELPER_ROLE, HELPER_LEGACY],
   allowMain: false,
   useModels: {},
   timeoutMs: 20_000,
   maxInputChars: 6000,
+  ollamaUrl: "http://127.0.0.1:11434",
   cloudFallback: true,
   uses: { toolErrors: true, tldr: true, gateSummary: true, routeClass: true, reportCheck: true },
 };
@@ -91,6 +106,7 @@ export function helperConfig(raw?: unknown): HelperConfig {
     useModels,
     timeoutMs: num(o.timeoutMs, DEFAULT_HELPER.timeoutMs),
     maxInputChars: num(o.maxInputChars, DEFAULT_HELPER.maxInputChars),
+    ollamaUrl: typeof o.ollamaUrl === "string" && o.ollamaUrl ? o.ollamaUrl : DEFAULT_HELPER.ollamaUrl,
     cloudFallback: bool(o.cloudFallback, true),
     uses: {
       toolErrors: useOn("toolErrors"),
@@ -119,7 +135,7 @@ export interface WireRequest {
   url: string;
   headers: Record<string, string>;
   body: string;
-  kind: "messages";
+  kind: "messages" | "ollama";
   /** Which silicon answers: ane (apple-fm), gpu (local provider), cloud (router fast model). */
   tier: HelperTier;
 }
@@ -146,6 +162,8 @@ export interface HelperDeps {
   stopped?: (name: string) => boolean;
   /** Whether the GPU is reserved (freeze or benchmark run; default: gpuReserved()). */
   gpuReserved?: () => boolean;
+  /** Whether an Ollama model tag is installed (default: its manifest exists under ~/.ollama). */
+  ollamaInstalled?: (tag: string) => boolean;
   /** workers.yaml providers as name -> role (default: the workers config). */
   providerRoles?: () => Record<string, "main" | "helper">;
 }
@@ -215,7 +233,7 @@ export function helperRejected(label: string, model: string, deps: HelperDeps = 
 
 /** Stopped runtime: the router holds the call until timeout and the cool-down is per process, so skip it at once. */
 function stoppedOnPurpose(spec: string, deps: HelperDeps): boolean {
-  if (spec === CLOUD_SPEC) return false;
+  if (spec === CLOUD_SPEC || spec.startsWith("ollama:")) return false;
   try {
     return deps.stopped ? deps.stopped(spec) : isRuntimeStopped(paiHomeDir(), spec);
   } catch {
@@ -298,8 +316,23 @@ function localRouterModel(name: string): string | null {
   }
 }
 
-function wireFor(spec: string, req: HelperRequest, prompt: string, deps: HelperDeps): WireRequest | null {
+function wireFor(spec: string, req: HelperRequest, prompt: string, cfg: HelperConfig, deps: HelperDeps): WireRequest | null {
   const maxTokens = req.maxTokens ?? 200;
+  if (spec.startsWith("ollama:")) {
+    return {
+      url: `${cfg.ollamaUrl.replace(/\/$/, "")}/api/chat`,
+      headers: { "content-type": "application/json" },
+      kind: "ollama",
+      tier: "gpu",
+      body: JSON.stringify({
+        model: spec.slice("ollama:".length),
+        stream: false,
+        think: false,
+        messages: [{ role: "system", content: SYSTEM }, { role: "user", content: prompt }],
+        options: { num_predict: maxTokens, temperature: 0 },
+      }),
+    };
+  }
   const tier = tierOf(spec);
   const model = tier === "cloud" ? CLOUD_FAST_MODEL : (deps.routerModel ?? localRouterModel)(spec);
   if (!model) return null; // not a local provider: skipped, never an arbitrary cloud model
@@ -320,11 +353,12 @@ function wireFor(spec: string, req: HelperRequest, prompt: string, deps: HelperD
   };
 }
 
-function textOf(raw: string): string | null {
+function textOf(raw: string, kind: WireRequest["kind"] = "messages"): string | null {
   try {
     const j = JSON.parse(raw) as Record<string, unknown>;
     let t = "";
-    t = ((j.content as { type: string; text?: string }[] | undefined) ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join("");
+    if (kind === "ollama") t = String((j.message as { content?: string } | undefined)?.content ?? "");
+    else t = ((j.content as { type: string; text?: string }[] | undefined) ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join("");
     t = t.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
     return t || null;
   } catch {
@@ -420,12 +454,9 @@ export function resolveHelperSpecs(label: string, cfg: HelperConfig, deps: Helpe
   for (const m of list) {
     if (m === HELPER_ROLE) {
       for (const [n, r] of Object.entries(roles)) if (r === "helper") add(n);
-    } else if (m.startsWith("ollama:") || m === "@legacy") {
-      if (!ollamaWarned.has(m)) {
-        ollamaWarned.add(m);
-        process.stderr.write(`pai helper: ignoring "${m}" (Ollama is no longer a helper backend; apple-fm, local providers with role: helper, then the cloud fast model)\n`);
-      }
-    } else if (m === "apple-fm" || roles[m] === "helper" || cfg.allowMain) add(m);
+    } else if (m === HELPER_LEGACY) {
+      if (legacyInstalled(deps)) add(LEGACY_SPEC);
+    } else if (m.startsWith("ollama:") || m === "apple-fm" || roles[m] === "helper" || cfg.allowMain) add(m);
     else refused.push(m);
   }
   return { specs, refused };
@@ -546,12 +577,12 @@ function attemptSync(p: Plan, spec: string, req: HelperRequest, deps: HelperDeps
   if (busySkip(spec, req, deps)) return null;
   const prompts = promptsFor(p, spec);
   for (let k = 0; k < prompts.length; k++) {
-    const w = wireFor(spec, req, prompts[k], deps);
+    const w = wireFor(spec, req, prompts[k], p.cfg, deps);
     if (!w) return null;
     const t0 = (deps.now ?? Date.now)();
     let r: { text: string | null } | { err: unknown };
     try {
-      r = { text: textOf(fetchWireSync(w, per)) };
+      r = { text: textOf(fetchWireSync(w, per), w.kind) };
     } catch (err) {
       r = { err };
     }
@@ -564,12 +595,12 @@ async function attemptAsync(p: Plan, spec: string, req: HelperRequest, deps: Hel
   if (busySkip(spec, req, deps)) return null;
   const prompts = promptsFor(p, spec);
   for (let k = 0; k < prompts.length; k++) {
-    const w = wireFor(spec, req, prompts[k], deps);
+    const w = wireFor(spec, req, prompts[k], p.cfg, deps);
     if (!w) return null;
     const t0 = (deps.now ?? Date.now)();
     let r: { text: string | null } | { err: unknown };
     try {
-      r = { text: textOf(await send(w, per)) };
+      r = { text: textOf(await send(w, per), w.kind) };
     } catch (err) {
       r = { err };
     }

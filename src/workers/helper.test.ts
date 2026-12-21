@@ -162,13 +162,24 @@ describe("helperComplete", () => {
     expect(seen?.headers["x-pai-caller"]).toBe("topic-shift");
   });
 
-  it("ollama: and @legacy config entries are ignored, no 11434 anywhere", () => {
-    const c = helperConfig({ models: ["ollama:qwen3:8b", "@legacy", "apple-fm"], uses: { tldr: { models: ["ollama:x"] } } });
-    expect(resolveHelperSpecs("route", c, { providerRoles: () => ({}) }).specs).toEqual(["apple-fm"]);
-    expect(resolveHelperSpecs("tldr", c, { providerRoles: () => ({}) }).specs).toEqual([]);
-    expect(JSON.stringify(c)).not.toContain("11434");
-    expect(JSON.stringify(DEFAULT_HELPER)).not.toContain("11434");
-    expect(helperRoutes("tldr", c, { providerRoles: () => ({}), gpuReserved: () => false, busy: () => false, stopped: () => false }).map((r) => [r.spec, r.tier])).toEqual([["apple-fm", "ane"], ["cloud-fast", "cloud"]]);
+  it("ollama: entries are the last GPU-tier fallback; @legacy only when installed", async () => {
+    const c = helperConfig({ models: ["apple-fm", "ollama:qwen3:8b"] });
+    expect(c.ollamaUrl).toBe("http://127.0.0.1:11434");
+    const o = { providerRoles: () => ({}), gpuReserved: () => false, busy: () => false, stopped: () => false };
+    expect(resolveHelperSpecs("tldr", c, o).specs).toEqual(["apple-fm", "ollama:qwen3:8b"]);
+    const l = helperConfig({});
+    expect(resolveHelperSpecs("tldr", l, { ...o, ollamaInstalled: () => false }).specs).toEqual(["apple-fm"]);
+    expect(resolveHelperSpecs("tldr", l, { ...o, ollamaInstalled: (t) => t === "qwen3:8b" }).specs).toEqual(["apple-fm", "ollama:qwen3:8b"]);
+    expect(helperRoutes("tldr", c, o).map((r) => [r.spec, r.tier])).toEqual([["apple-fm", "ane"], ["ollama:qwen3:8b", "gpu"], ["cloud-fast", "cloud"]]);
+    let seen: WireRequest | undefined;
+    const d = deps(async (w) => {
+      if (w.kind === "messages") throw new Error("HTTP 500");
+      seen = w;
+      return JSON.stringify({ message: { content: "<think>x</think>hello" } });
+    }, { config: c, ...o });
+    expect(await helperComplete({ task: "t", input: "i", label: "tldr" }, d)).toBe("hello");
+    expect(seen?.url).toBe("http://127.0.0.1:11434/api/chat");
+    expect(JSON.parse(seen?.body ?? "{}").think).toBe(false);
   });
 
   it("helperRoutes lists the plan and why a step is skipped", () => {
@@ -414,7 +425,7 @@ describe("uses fall back to rules", () => {
   });
 
   it("config defaults", () => {
-    expect(helperConfig({}).models).toEqual(["apple-fm", "@helper"]);
+    expect(helperConfig({}).models).toEqual(["apple-fm", "@helper", "@legacy"]);
     expect(helperConfig({ uses: { tldr: false } }).uses.tldr).toBe(false);
   });
 });
@@ -624,8 +635,8 @@ describe("helper model resolution (small side-job model)", () => {
   const roles = (r: Record<string, "main" | "helper">): Partial<HelperDeps> => ({ providerRoles: () => r });
 
   it("default order: apple-fm, then role: helper providers; main models never", () => {
-    const r = resolveHelperSpecs("route", cfg(), roles({ "apple-fm": "main", small: "helper", big: "main" }));
-    expect(r.specs).toEqual(["apple-fm", "small"]); // ollama is never a helper backend
+    const r = resolveHelperSpecs("route", cfg(), { ...roles({ "apple-fm": "main", small: "helper", big: "main" }), ollamaInstalled: () => false });
+    expect(r.specs).toEqual(["apple-fm", "small"]);
   });
 
   it("apple-fm absent + role helper: the helper provider serves", async () => {
