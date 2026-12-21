@@ -727,6 +727,8 @@ export interface TickOptions {
   /** Injectable messenger for the digest pass (tests); default the live run messenger. */
   digest?: { msg?: Pick<Messenger, "toSession"> };
   /** Tree progress pulse (tree-pulse.ts): deps (blocker, lastProgress) enable the pass; say delivers to an L1 (default: pai worker say); freeze overrides the live marker. */
+  /** Expectation pass (expect.ts) seams for tests: shell check runner, verdict delivery. */
+  expect?: { runShell?: (cmd: string) => boolean; deliver?: (sender: import("./expect.js").ExpectSender, text: string) => Promise<unknown>; now?: number };
   pulse?: { deps?: PulseDeps; say?: (logDir: string, id: string, text: string) => Promise<unknown>; freeze?: FreezeInfo | null; /** pane-run entries (default: the real registry) */ panes?: PaneRunStatus[]; paneLogDir?: string };
 }
 
@@ -944,6 +946,17 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
         text: p.text,
       });
     }
+  }
+
+  // instruction expectations (`pai worker say --expect`): real-time deadline, verdict to the sender
+  try {
+    const { evaluateExpectations, deliverToSender } = await import("./expect.js");
+    await evaluateExpectations(logDir, statuses, opts.expect?.now ?? Date.now(), {
+      ...(opts.expect?.runShell ? { runShell: opts.expect.runShell } : {}),
+      deliver: opts.expect?.deliver ?? ((sender, text) => deliverToSender(logDir, sender, text)),
+    });
+  } catch {
+    // an unreadable expectation file never stops the tick
   }
 
   const written: SupervisionEvent[] = [];

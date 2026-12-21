@@ -2042,13 +2042,34 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
       id: z.string().describe("Worker id (as shown by worker_ps)."),
       text: z.string().min(1).describe("The message to send (one line)."),
       goal: z.string().optional().describe("Relabel the worker (its ps / pane goal) before sending the message."),
+      expect: z.string().optional().describe("Check that the instruction was carried out: a shell command (exit 0 = met). Needs within. Unmet at the deadline: you are told \"Instruction not carried out\" with the worker's state."),
+      expect_worker: z.string().optional().describe("Check: a worker whose label matches this regex is running or finished. Needs within."),
+      expect_no_worker: z.string().optional().describe("Check: no worker whose label matches this regex is running. Needs within."),
+      within: z.string().optional().describe("Deadline for the check: 90s, 5m, 2h."),
     },
     async (args) => {
       try {
         const { workers } = readWorkersSection();
         const logDir = workersLogDir(workers);
+        const given = [args.expect, args.expect_worker, args.expect_no_worker].filter((v) => v !== undefined).length;
+        if (given > 1) throw new Error("pass one of expect, expect_worker, expect_no_worker");
+        if (given === 1 && !args.within) throw new Error("expect* needs within (90s, 5m, 2h)");
+        let register: (() => void) | null = null;
+        if (given === 1) {
+          const { addExpectation } = await import("../workers/expect.js");
+          const { currentWorkerId } = await import("../workers/worker-id.js");
+          const { originFromEnv, originTarget } = await import("../workers/run-events.js");
+          const mine = currentWorkerId(process.env, logDir);
+          const target = originTarget(originFromEnv(process.env));
+          const sender = mine ? ({ kind: "worker", id: mine } as const) : target ? ({ kind: "session", target } as const) : null;
+          if (!sender) throw new Error("expect: cannot tell who to report to (no worker id and no session in the environment)");
+          const check = args.expect !== undefined ? ({ kind: "shell", cmd: args.expect } as const) : args.expect_worker !== undefined ? ({ kind: "worker", re: args.expect_worker } as const) : ({ kind: "no-worker", re: args.expect_no_worker! } as const);
+          register = () => void addExpectation(logDir, { target: args.id, text: args.text, check, within: args.within!, sender });
+        }
         if (args.goal !== undefined) setWorkerLabel(logDir, args.id, args.goal);
-        return workerText(`${await sayToWorker(logDir, args.id, args.text)} (${args.id})`);
+        const reply = await sayToWorker(logDir, args.id, args.text);
+        register?.();
+        return workerText(`${reply} (${args.id})`);
       } catch (e) {
         return workerError(e);
       }

@@ -56,6 +56,7 @@ import { announceId, fullTaskText, continuedNote, announceRerunId, rerunFromEnv,
 import { runWorkerGc } from "../../workers/gc-run.js";
 import { setKeep } from "../../workers/worktree.js";
 import { sayToWorker } from "../../workers/operator.js";
+import { addExpectation, type ExpectCheck, type ExpectSender } from "../../workers/expect.js";
 import { handoffFromInside } from "../../workers/handoff.js";
 import { gitChangedFiles, HELP_REFUSED_EXIT, readHelpLedger, renderHelpReport, requestHelp, spawnPaiWorker } from "../../workers/help.js";
 import { readMergeVerify } from "../../workers/workers-config.js";
@@ -1132,15 +1133,43 @@ const sayCommand: CommandDef = {
     { name: "ID", required: true, summary: "Worker id (see `pai worker ps`)" },
     { name: "TEXT", required: true, summary: "The message" },
   ],
-  options: [{ name: "goal", type: "string", value: "TEXT", summary: "Record a goal note shown in ps (the label stays) before sending" }],
-  examples: ["pai worker say w-20260101-abc 'Also cover the empty case'", "pai worker say w-20260101-abc 'Go on' --goal 'finish the export'"],
+  options: [
+    { name: "goal", type: "string", value: "TEXT", summary: "Record a goal note shown in ps (the label stays) before sending" },
+    { name: "expect", type: "string", value: "CMD", summary: "Check that the instruction was carried out: a shell command, exit 0 = met. Needs --within" },
+    { name: "expect-worker", type: "string", value: "REGEX", summary: "Check: a worker whose label matches REGEX is running or finished. Needs --within" },
+    { name: "expect-no-worker", type: "string", value: "REGEX", summary: "Check: no worker whose label matches REGEX is running. Needs --within" },
+    { name: "within", type: "string", value: "DUR", summary: "Deadline for the check (90s, 5m, 2h). Unmet at the deadline: the sender is told \"Instruction not carried out\" with the worker's state; met: one confirmation line" },
+  ],
+  examples: ["pai worker say w-20260101-abc 'Also cover the empty case'", "pai worker say w-20260101-abc 'Go on' --goal 'finish the export'", "pai worker say w-20260101-abc 'GO: restart run 1' --expect-worker 'run 1' --within 3m"],
   seeAlso: ["pai worker goal", "pai worker resume"],
   run: (ctx) =>
     guard("pai worker ps", async () => {
       const dir = logDir();
       const goal = str(ctx.opts.goal);
       if (goal !== undefined) setWorkerNote(dir, ctx.args.ID as string, goal);
-      out(await sayToWorker(dir, ctx.args.ID as string, ctx.args.TEXT as string));
+      const id = ctx.args.ID as string;
+      const text = ctx.args.TEXT as string;
+      const shell = str(ctx.opts.expect);
+      const yes = str(ctx.opts["expect-worker"]);
+      const no = str(ctx.opts["expect-no-worker"]);
+      const within = str(ctx.opts.within);
+      const given = [shell, yes, no].filter((v) => v !== undefined).length;
+      if (given > 1) throw new Error("pass one of --expect, --expect-worker, --expect-no-worker");
+      if (given === 1 && !within) throw new Error("--expect* needs --within <dur> (90s, 5m, 2h)");
+      if (given === 0 && within) throw new Error("--within needs --expect, --expect-worker or --expect-no-worker");
+      let pendingExpect: ((logDir: string) => string) | null = null;
+      if (given === 1) {
+        const check: ExpectCheck = shell !== undefined ? { kind: "shell", cmd: shell } : yes !== undefined ? { kind: "worker", re: yes } : { kind: "no-worker", re: no! };
+        const mine = currentWorkerId(process.env, dir);
+        const { originFromEnv, originTarget } = await import("../../workers/run-events.js");
+        const target = originTarget(originFromEnv(process.env));
+        const sender: ExpectSender | null = mine ? { kind: "worker", id: mine } : target ? { kind: "session", target } : null;
+        if (!sender) throw new Error("--expect: cannot tell who to report to (no PAI_WORKER_ID and no session in the environment)");
+        pendingExpect = (d) => addExpectation(d, { target: id, text, check, within: within!, sender }).id;
+      }
+      const reply = await sayToWorker(dir, id, text);
+      if (pendingExpect) pendingExpect(dir); // registered only once the worker took the message
+      out(reply);
     }),
 };
 

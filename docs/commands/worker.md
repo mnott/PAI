@@ -495,10 +495,15 @@ A running worker gets the message on its open input, as if you had typed it in i
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--goal TEXT` | string | — | Record a goal note shown in ps (the label stays) before sending |
+| `--expect CMD` | string | — | Check that the instruction was carried out: a shell command, exit 0 = met. Needs --within |
+| `--expect-worker REGEX` | string | — | Check: a worker whose label matches REGEX is running or finished. Needs --within |
+| `--expect-no-worker REGEX` | string | — | Check: no worker whose label matches REGEX is running. Needs --within |
+| `--within DUR` | string | — | Deadline for the check (90s, 5m, 2h). Unmet at the deadline: the sender is told "Instruction not carried out" with the worker's state; met: one confirmation line |
 
 ```sh
 pai worker say w-20260101-abc 'Also cover the empty case'
 pai worker say w-20260101-abc 'Go on' --goal 'finish the export'
+pai worker say w-20260101-abc 'GO: restart run 1' --expect-worker 'run 1' --within 3m
 ```
 
 See also: `pai worker goal`, `pai worker resume`

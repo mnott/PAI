@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, afterAll, describe, it, expect } from "vitest";
-import { decideDelegationGate, latestOperatorPromptFromJsonl, latestOperatorWhere, latestOperatorWhereFromJsonl, localOnlyRefusal, L0_ROUTE_REASON, MODEL_OVERRIDE_REASON, PANE_REASON, SEARCH_ROOT_REASON, DELEGATION_BLOCK } from "./delegation-gate.js";
+import { decideDelegationGate, latestOperatorPromptFromJsonl, latestOperatorWhere, latestOperatorWhereFromJsonl, localOnlyRefusal, L0_ROUTE_REASON, MODEL_OVERRIDE_REASON, PANE_REASON, SEARCH_ROOT_REASON, DELEGATION_BLOCK, sayExpectNudge } from "./delegation-gate.js";
 import { setLocalOnly, clearLocalOnly, readLocalOnly, localOnlyMessage } from "../../../workers/local-only.js";
 
 const L0 = {} as NodeJS.ProcessEnv;
@@ -321,5 +321,18 @@ describeMb("mailbox reminder vs channel", () => {
     const m = mk(99, true);
     expectMb(await channelEnabled(m.deps)).toBe(true);
     expectMb(m.slept.length).toBe(0);
+  });
+});
+
+describe("say --expect nudge", () => {
+  it("nudges L0 on a start/stop imperative without --expect, never denies", () => {
+    expect(sayExpectNudge(`pai worker say w1 "GO g13c: restart run 1"`, L0)).toContain("--expect");
+    expect(sayExpectNudge(`pai worker say w1 "do not start until GO"`, L0)).not.toBeNull();
+  });
+  it("silent with --expect*, for plain text, inside a worker, or other commands", () => {
+    expect(sayExpectNudge(`pai worker say w1 "STOP" --expect-no-worker x --within 2m`, L0)).toBeNull();
+    expect(sayExpectNudge(`pai worker say w1 "also cover the empty case"`, L0)).toBeNull();
+    expect(sayExpectNudge(`pai worker say w1 "STOP"`, W)).toBeNull();
+    expect(sayExpectNudge(`echo "pai worker say w1 STOP"`, L0)).toBeNull();
   });
 });
