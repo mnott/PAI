@@ -7,7 +7,7 @@ import { loadConfig } from "../daemon/config.js";
 import { openFederation } from "../storage/sqlite/federation-db.js";
 import { SQLiteBackend } from "../storage/sqlite.js";
 import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
-import { overlaySignature } from "./indexer.js";
+import { overlayDelta, overlaySignature, overlayState } from "./indexer.js";
 import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf, symbolsAt } from "./api.js";
 import { toolCodeImpact, toolCodeCallees, toolCodeGrepResult, toolCodeResult } from "../mcp/tools/code.js";
 import { putResultSet, getResultSet, dropOwner, groupByFile, renderResult, clearResultSets, IDLE_MS } from "./result-sets.js";
@@ -371,6 +371,14 @@ describe("worker worktrees share the main checkout's index", () => {
     expect((await Promise.all([ensureFresh(backend, clone), ensureFresh(backend, clone), ensureFresh(backend, root)])).slice(0, 2)).toEqual([null, null]);
     writeFileSync(join(clone, "src/f2.ts"), "export function fn2Local2(){}\n");
     expect(overlaySignature(clone, root)).not.toBe(sig);
+    // an edit re-reads only the edited file: the delta names it, the dirty list lands in the base's rows (never a second index)
+    const st0 = overlayState(clone, root)!;
+    writeFileSync(join(clone, "src/f2.ts"), "export function fn2Local3(){}\nexport const pad = 1;\n");
+    expect(overlayDelta(st0, overlayState(clone, root)!)).toEqual(["src/f2.ts"]);
+    markDirty(root, join(clone, "src/f2.ts"), clone);
+    expect((await ensureFresh(backend, clone))?.changed).toBe(1);
+    expect((await searchSymbols(backend, clone, "fn2Local3")).length).toBe(1);
+    expect((await backend.codeGraph().stats(clone)).files).toBe(0);
     // a clone of an unindexed origin never builds its own index
     const root2 = mkTmpRepo();
     const clone2 = join(tmp(), "clone2");

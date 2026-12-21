@@ -258,16 +258,40 @@ function overlayCandidates(tree: string, base: string): Set<string> | null {
  * Cache key of a clone/worktree overlay: base HEAD + tree HEAD + the changed-file set with
  * their mtimes. Equal key = nothing to re-read; null = could not tell (reconcile in full).
  */
-export function overlaySignature(tree: string, base: string): string | null {
+export interface OverlayState { heads: string; files: Map<string, string> }
+
+/** The overlay's parts: both HEADs and, per changed file, its mtime:size ("gone" = deleted). */
+export function overlayState(tree: string, base: string): OverlayState | null {
   const cand = overlayCandidates(resolve(tree), resolve(base));
   if (!cand) return null;
-  const parts: string[] = [gitHead(base), gitHead(tree)];
+  const files = new Map<string, string>();
   for (const p of [...cand].sort()) {
     let m = "gone";
     try { const st = statSync(join(tree, p)); m = `${Math.round(st.mtimeMs)}:${st.size}`; } catch { /* deleted */ }
-    parts.push(`${p}@${m}`);
+    files.set(p, m);
   }
-  return parts.join("\n");
+  return { heads: `${gitHead(base)}\n${gitHead(tree)}`, files };
+}
+
+export function overlaySignatureOf(s: OverlayState): string {
+  return [s.heads, ...[...s.files].map(([p, m]) => `${p}@${m}`)].join("\n");
+}
+
+export function overlaySignature(tree: string, base: string): string | null {
+  const s = overlayState(tree, base);
+  return s ? overlaySignatureOf(s) : null;
+}
+
+/**
+ * Files whose overlay entry moved between two states of the same HEADs (edited, added,
+ * or back to the base); null = not comparable (HEADs moved, or a file vanished): reconcile in full.
+ */
+export function overlayDelta(prev: OverlayState, next: OverlayState): string[] | null {
+  if (prev.heads !== next.heads) return null;
+  const out: string[] = [];
+  for (const [p, m] of next.files) if (prev.files.get(p) !== m) { if (m === "gone") return null; out.push(p); }
+  for (const [p, m] of prev.files) if (!next.files.has(p)) { if (m === "gone") return null; out.push(p); }
+  return out;
 }
 
 /**
@@ -367,7 +391,7 @@ export async function indexFiles(store: CodeGraphStore, root: string, paths: str
     let st;
     try { st = statSync(abs); } catch { st = null; }
     if (!st || !st.isFile()) {
-      if (stored.has(path)) vanished.push(path);
+      if (stored.has(path) && tree === rootAbs) vanished.push(path); // a second checkout never deletes the base's rows
       continue;
     }
     if (st.size > MAX_FILE_BYTES) continue;

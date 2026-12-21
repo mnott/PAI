@@ -47,11 +47,13 @@ export function formatAge(ms: number): string {
 
 // ---- dirty list (PostToolUse hook: append only, no parsing) ----
 
-export function markDirty(root: string, file: string): void {
+/** `tree` = the checkout the file is in when it is not `root` (a worktree/clone edits files of the rows' repo under its own path) */
+export function markDirty(root: string, file: string, tree?: string): void {
   const rootAbs = resolve(root);
   const real = (p: string): string => { try { return realpathSync(p); } catch { return p; } };
-  const abs = isAbsolute(file) ? file : resolve(rootAbs, file);
-  const rel = relative(real(rootAbs), join(real(dirname(abs)), basename(abs)));
+  const treeAbs = tree ? resolve(tree) : rootAbs;
+  const abs = isAbsolute(file) ? file : resolve(treeAbs, file);
+  const rel = relative(real(treeAbs), join(real(dirname(abs)), basename(abs)));
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) return;
   mkdirSync(stateDir(), { recursive: true });
   appendFileSync(dirtyPath(rootAbs), `${rel}\n`);
