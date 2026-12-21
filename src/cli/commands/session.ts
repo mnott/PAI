@@ -1055,24 +1055,14 @@ export const localTop: CommandDef = {
   name: "local",
   summary: "Start a session on the running local model (= pai session --local)",
   description: LOCAL_DESCRIPTION,
-  args: [{ name: "NAME", summary: "A specific running local model (default: the one that resolves); `ane` prints the last hour of ANE / GPU / cloud use instead of starting a session" }],
-  options: [...LOCAL_FLAGS, { name: "json", type: "boolean" as const, default: false, summary: "pai local ane: print JSON" }],
-  examples: ["pai local ane", "pai local ane --json", "pai local", "pai local --mcp lean --context 128k", "pai local --print-cmd", "pai local -- --continue"],
+  args: [{ name: "NAME", summary: "A specific running local model (default: the one that resolves)" }],
+  options: LOCAL_FLAGS,
+  examples: ["pai local", "pai local --mcp lean --context 128k", "pai local --print-cmd", "pai local -- --continue"],
   seeAlso: ["pai session --local", "pai worker local", "pai NAME --local"],
   aliasOf: "session --local",
   daily: true,
   passthrough: true,
-  run: async (ctx) => {
-    if (ctx.args.NAME === "ane") {
-      const { aneUsage, aneUsageLines } = await import("../../workers/ane-usage.js");
-      const { workersLogDir } = await import("../../workers/paths.js");
-      const { readWorkersSection } = await import("../../workers/config.js");
-      const u = aneUsage(Date.now(), { logDir: workersLogDir(readWorkersSection().workers) });
-      console.log(ctx.opts.json ? JSON.stringify(u, null, 2) : aneUsageLines(u).join("\n"));
-      return;
-    }
-    return runLocalSession({ opts: ctx.opts, rest: ctx.rest, name: ctx.args.NAME as string | undefined });
-  },
+  run: (ctx) => runLocalSession({ opts: ctx.opts, rest: ctx.rest, name: ctx.args.NAME as string | undefined }),
 };
 
 // ---------------------------------------------------------------------------
