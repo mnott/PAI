@@ -396,8 +396,11 @@ export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, op
 
   // `pai worker run --help` / `-h` asks how to start, it starts nothing: never a route denial
   if (/(?:^|[;&|(]|$)\s*pai\s+worker\s+run\s+(?:--help|-h)(?:\s|$)/m.test(sc)) return { decision: "allow" };
-  const run = /pai\s+worker\s+run(?:\s|$)/m.test(sc);
-  const workerCmd = /pai\s+worker\s+(?:run|resume)/.test(sc);
+  // only an invocation counts: `pai worker` in command position of the quote-blanked text
+  // (a message body or sed expression that merely contains the words starts nothing)
+  const POS = "(?:^|[;&|(]|\\$\\()[ \\t]*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*[ \\t]+)*pai[ \\t]+worker[ \\t]+";
+  const run = new RegExp(`${POS}run(?:\\s|$)`, "m").test(sq);
+  const workerCmd = new RegExp(`${POS}(?:run|resume)`, "m").test(sq);
   if (/headless-ok|PAI_HEADLESS_OK_FILE/.test(sc)
     || (workerCmd && /--no-pane|PAI_WORKER_AUTOPANE|PAI_WORKER=/.test(sc))) {
     return { decision: "deny", reason: PANE_REASON };
