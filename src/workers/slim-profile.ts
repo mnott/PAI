@@ -83,13 +83,19 @@ export const WORKER_BRIEF = [
  * this CLI's own dist/hooks (so a build under test delivers with its own
  * hook), else the installed one. null when neither exists.
  */
-export function noteHookPath(from: string = fileURLToPath(import.meta.url), claudeDir: string = claudeHomeDir()): string | null {
+export function noteHookPath(from: string = fileURLToPath(import.meta.url), claudeDir: string = claudeHomeDir(), name = "worker-note.mjs"): string | null {
   for (let dir = dirname(from), i = 0; i < 6; i++, dir = dirname(dir)) {
-    const p = join(dir, "hooks", "worker-note.mjs");
+    const p = join(dir, "hooks", name);
     if (existsSync(p)) return p;
   }
-  const installed = join(claudeDir, "Hooks", "worker-note.mjs");
+  const installed = join(claudeDir, "Hooks", name);
   return existsSync(installed) ? installed : null;
+}
+
+/** The built worker-graph-grep hook (same lookup), as a command; undefined when not built. */
+export function graphGrepHookCommand(from?: string, claudeDir?: string): string | undefined {
+  const p = noteHookPath(from, claudeDir, "worker-graph-grep.mjs");
+  return p ? `node "${p}"` : undefined;
 }
 
 const PROVIDER_KEYS = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"];
@@ -148,6 +154,7 @@ export function slimSettings(
   provider?: WorkerProvider,
   noteHook?: string,
   compactCap?: number,
+  graphHook?: string,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const k of ["env", "permissions", "model"]) if (user[k] !== undefined) out[k] = user[k];
@@ -171,6 +178,8 @@ export function slimSettings(
   if (noteHook) {
     for (const ev of ["PostToolUse", "PostToolUseFailure"]) (hooks[ev] ??= []).push({ matcher: "*", hooks: [{ type: "command", command: noteHook }] });
   }
+  // The worker's own graph-augmented Grep: registered here, not via `pai setup`.
+  if (graphHook) (hooks.PostToolUse ??= []).push({ matcher: "Grep|Bash", hooks: [{ type: "command", command: graphHook }] });
   out.hooks = hooks;
   // Empty strings switch off Claude Code's Co-Authored-By / "Generated with" lines.
   out.attribution = { commit: "", pr: "" };
@@ -229,7 +238,7 @@ export function slimProfileArgs(
   }
   mkdirSync(logDir, { recursive: true });
   const path = join(logDir, `${wid}.settings.json`);
-  const slim = slimSettings(user, env, provider, noteHookCommand(logDir));
+  const slim = slimSettings(user, env, provider, noteHookCommand(logDir), undefined, graphGrepHookCommand());
   if (sandbox) slim.sandbox = sandbox;
   // Claude Code honours one --settings only (the last), so the route pin travels inside this file
   if (pin) Object.assign(slim, { ...pin, env: { ...(slim.env as Record<string, unknown> | undefined), ...pin.env } });
