@@ -88,7 +88,9 @@ import { cachedLowPowerActive, lowPowerFactor } from "../daemon/low-power.js";
 import { endContinuedOrigins, escalateOverdue, escalationMessage } from "./reroute.js";
 import { escalateIfDue } from "./ask.js";
 import { checkLoops, type LoopDeps } from "./loop-watch.js";
-import { activeMsOf, frozenSince, ownMsOf } from "./freeze.js";
+import { activeMsOf, frozenSince, ownMsOf, readFreeze } from "./freeze.js";
+import { sayToWorker } from "./operator.js";
+import { computePulses, PULSE_EVERY_MS, type FreezeInfo, type PulseDeps } from "./tree-pulse.js";
 import { detectSleepGap, monoNow, wallNow } from "./sleep-clock.js";
 import { readSchedFile, type SchedSnapshot } from "../router/scheduler.js";
 import { yieldToLoop } from "./yield.js";
@@ -97,7 +99,7 @@ import { yieldToLoop } from "./yield.js";
 // Events
 // ---------------------------------------------------------------------------
 
-export type SupervisionKind = "finished" | "failed" | "stalled" | "thrashing" | "sleeping" | "toolerror" | "looping" | "rerouted";
+export type SupervisionKind = "finished" | "failed" | "stalled" | "thrashing" | "sleeping" | "toolerror" | "looping" | "rerouted" | "pulse";
 
 /** The kinds that fire mid-run and re-arm on turn progress (see eventId). */
 const MID_RUN_KINDS: readonly SupervisionKind[] = ["stalled", "thrashing", "sleeping", "toolerror", "looping"];
@@ -505,6 +507,9 @@ export interface SupervisionState {
   loopSent?: Record<string, string>;
   /** epoch ms of the last tool-error candidate scan (one per TOOL_ERROR_CANDIDATE_SCAN_MS). */
   toolErrorCandidateAt?: number;
+  /** tree key → epoch ms of its last progress pulse; pulseTickAt = the last pulse pass (tree-pulse.ts). */
+  pulseAt?: Record<string, number>;
+  pulseTickAt?: number;
 }
 
 /** Cap on remembered workers: terminal and delivered is history, not state. */
@@ -649,7 +654,7 @@ export function shouldRelay(
   outputFormat: WorkerStatus["outputFormat"] | undefined,
   restart = false
 ): boolean {
-  if (MID_RUN_KINDS.includes(kind) || kind === "rerouted") return true;
+  if (MID_RUN_KINDS.includes(kind) || kind === "rerouted" || kind === "pulse") return true;
   // a reroute / fall-through / escalation restart is started detached by the daemon: no caller waits on its
   // JSON result (the origin's caller followed the old run), so its end is only ever heard through this notice
   if (restart) return true;
@@ -716,6 +721,8 @@ export interface TickOptions {
   pushPolicy?: "harness" | "all";
   /** Injectable messenger for the digest pass (tests); default the live run messenger. */
   digest?: { msg?: Pick<Messenger, "toSession"> };
+  /** Tree progress pulse (tree-pulse.ts): deps (blocker, lastProgress) enable the pass; say delivers to an L1 (default: pai worker say); freeze overrides the live marker. */
+  pulse?: { deps?: PulseDeps; say?: (logDir: string, id: string, text: string) => Promise<unknown>; freeze?: FreezeInfo | null };
 }
 
 export interface TickResult {
@@ -891,6 +898,37 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
     }
   }
 
+  // tree progress pulse, its own 3-minute gate: an L1 target is said to (pai worker say), an L0 session gets an urgent "pulse" event
+  const pulseDeps = opts.pulse?.deps ?? null; // WIRE: workerBlocker, lastProgressMs
+  if (pulseDeps && now.getTime() - (state.pulseTickAt ?? 0) >= PULSE_EVERY_MS) {
+    state.pulseTickAt = now.getTime();
+    let freeze: FreezeInfo | null = null;
+    try {
+      freeze = opts.pulse && "freeze" in opts.pulse ? (opts.pulse.freeze ?? null) : readFreeze();
+    } catch {
+      freeze = null;
+    }
+    const say = opts.pulse?.say ?? sayToWorker;
+    for (const p of computePulses(statuses, pulseDeps, state, now.getTime(), { ownerKey: ownershipKey, freeze })) {
+      if (p.via === "l1") {
+        await say(logDir, p.target, p.text).catch(() => undefined);
+        continue;
+      }
+      const owner = byId.get(p.worker);
+      pending.push({
+        id: `${p.worker}#pulse@${now.getTime()}`,
+        ts: nowStamp(now),
+        kind: "pulse",
+        worker: p.worker,
+        label: owner?.label ?? "",
+        session: p.target,
+        rc: null,
+        stalledMin: null,
+        text: p.text,
+      });
+    }
+  }
+
   const written: SupervisionEvent[] = [];
   for (const ev of pending) {
     await yieldToLoop();
@@ -902,7 +940,7 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
   // urgent vs routine at the source (notice-triage.ts): only urgent events are
   // pushed now; routine ones queue in the session's digest and leave as ONE
   // mailbox message at most every notices.digest.everyMinutes.
-  for (const ev of written) ev.priority = classifyNotice(ev.text);
+  for (const ev of written) ev.priority = ev.kind === "pulse" ? "urgent" : classifyNotice(ev.text);
 
   const push = opts.push ?? aibrokerPush;
   const pushed: SupervisionEvent[] = [];
