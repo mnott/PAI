@@ -1,3 +1,4 @@
+import { ensureNoindexTmp } from "../workers/no-index.js";
 /**
  * host-build.ts — run build jobs host-side when the caller is inside a worker sandbox.
  *
@@ -349,7 +350,7 @@ export async function runBuildHostSide(
   // PATH entries and resolved tools inside the job's own writable dirs are dropped (the
   // caller could plant a fake go/uv there and steer GOMODCACHE at $HOME).
   const toolchains = deps.toolchains ?? callerToolchainResolver(req.env.PATH, hostBuildUntrustedDirs(cwd, worktreeDir, logDir));
-  const dir = mkdtempSync(join(tmpdir(), "pai-build-sb-"));
+  const dir = mkdtempSync(join(ensureNoindexTmp(), "pai-build-sb-"));
   const profileFile = join(dir, "build.sb");
   writeFileSync(profileFile, hostBuildProfileText(cwd, worktreeDir, logDir, toolchains));
   try {
