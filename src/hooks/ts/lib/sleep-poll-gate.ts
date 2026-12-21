@@ -209,6 +209,32 @@ export function selfMatchingPgrepLoop(command: string): string | null {
   return null;
 }
 
+const CHAIN_READ_RE =
+  /^(?:cat|tail|head|grep|egrep|rg|ls|wc|jq|stat|less)\b|^pai\s+worker\s+(?:ps|status|log)\b|^test\s+-[a-z]\b|^\[\[?\s+-[a-z]\b/;
+
+/** A `sleep N` (N >= 5) in command position followed, in a later chained segment, by a read of a file or command output. */
+export function sleepChainedRead(command: string): boolean {
+  const segs = splitSegments(stripQuotedText(command));
+  let slept = false;
+  for (const seg of segs) {
+    const ws = words(seg);
+    const i = ws.findIndex((w) => !/^\w+=/.test(w));
+    const head = ws.slice(i < 0 ? ws.length : i);
+    if (head[0] === "sleep" && Number(head[1]) >= 5) slept = true;
+    else if (slept && CHAIN_READ_RE.test(head.join(" "))) return true;
+  }
+  return false;
+}
+
+function chainedReadReason(command: string): string {
+  const hint = waitHint(command, " --max 590");
+  return (
+    "Do not chain sleeps with reads (sleep-poll). " +
+    (hint ? `Seen: ${hint}. ` : "") +
+    "Wait with `pai worker wait-file <path>` / `pai worker wait <id>` / `pai worker wait-on <pid>`, or run the command in the foreground."
+  );
+}
+
 export function decideSleepPollGate(
   input: SleepPollGateInput,
   env: Record<string, string | undefined>
@@ -242,6 +268,8 @@ export function decideSleepPollGate(
       return { decision: "deny", reason: L0_LONG_FOREGROUND_REASON };
     }
   }
+
+  if (isWorker && sleepChainedRead(command)) return { decision: "deny", reason: chainedReadReason(command) };
 
   const secs = totalSleepSecs(stripQuotedText(command));
   if (secs <= SLEEP_ALLOWED_SECS) return { decision: "allow" };

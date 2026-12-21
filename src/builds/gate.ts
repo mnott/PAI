@@ -14,6 +14,7 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync, realpathSync } from "node:fs";
 import { cpus } from "node:os";
+import { freezeReason, mustWaitForBench } from "../hooks/ts/lib/bench-hold.js";
 import { recordDuration } from "./durations.js";
 import { basename, dirname, resolve } from "node:path";
 import {
@@ -61,6 +62,8 @@ export interface RunBuildOptions {
   pollMs?: number;
   /** A waiter gives up after this long in the queue (builds.maxWaitMinutes; omitted: never). */
   maxWaitMs?: number;
+  /** Benchmark hold: while it returns a reason the job waits before queueing (default: a non-bench worker during a freeze with a reason). */
+  benchHold?: () => string | null;
   /** Heartbeat line interval while waiting. */
   heartbeatMs?: number;
   out?: (line: string) => void;
@@ -199,6 +202,18 @@ export async function runBuild(o: RunBuildOptions): Promise<number> {
 
   // A door that calls `pai build lock` from inside `pai build run` already holds the slot.
   if (env.PAI_BUILD_TICKET) return exec(wrap(o.command), { ...childEnv }, cwd, null, o, undefined);
+
+  // a benchmark is running: a non-bench worker's job waits for it (before queueing, so it never blocks the bench's own builds)
+  const hold = o.benchHold ?? (() => (mustWaitForBench(env, cwd) ? freezeReason(env) : null));
+  const holdStart = (o.deps?.now ?? Date.now)();
+  for (let beat = -Infinity, why = hold(); why !== null; why = hold()) {
+    if ((o.deps?.now ?? Date.now)() - beat >= (o.heartbeatMs ?? 30_000)) {
+      beat = (o.deps?.now ?? Date.now)();
+      out(`pai build: waiting for the running benchmark (${why}), ${Math.floor((beat - holdStart) / 1000)}s`);
+    }
+    if (o.maxWaitMs !== undefined && (o.deps?.now ?? Date.now)() - holdStart >= o.maxWaitMs) return WAIT_TIMEOUT_EXIT;
+    await new Promise((r) => setTimeout(r, o.pollMs ?? 500));
+  }
 
   const kind: BuildKind = o.kind ?? "build";
   const label = o.label || o.command.slice(0, 2).join(" ");
