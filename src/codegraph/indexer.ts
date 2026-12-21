@@ -246,22 +246,6 @@ function overlayCandidates(tree: string, base: string): Set<string> | null {
 }
 
 /**
- * Cache key of a clone/worktree overlay: base HEAD + tree HEAD + the changed-file set with
- * their mtimes. Equal key = nothing to re-read; null = could not tell (reconcile in full).
- */
-export function overlaySignature(tree: string, base: string): string | null {
-  const cand = overlayCandidates(resolve(tree), resolve(base));
-  if (!cand) return null;
-  const parts: string[] = [gitHead(base), gitHead(tree)];
-  for (const p of [...cand].sort()) {
-    let m = "gone";
-    try { const st = statSync(join(tree, p)); m = `${Math.round(st.mtimeMs)}:${st.size}`; } catch { /* deleted */ }
-    parts.push(`${p}@${m}`);
-  }
-  return parts.join("\n");
-}
-
-/**
  * Cheap reconcile for ensureFresh(): mtime → hash only for files whose mtime
  * moved; deletions are picked up from the git listing. Returns null when
  * nothing changed (the common case). `readFrom` reconciles against a different

@@ -9,13 +9,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, statSync } from "node:fs";
-import { join, resolve as resolvePath } from "node:path";
-import { readWorkersSection } from "../../../workers/config.js";
-import { workersLogDir } from "../../../workers/paths.js";
-
-/** The daemon wait stays under the host's hook timeout (60 s): a slow answer is an error line, never a silent kill. */
-export const GRAPH_DEADLINE_MS = 45_000;
+import { statSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 
 /** One symbol of a held result: its callers stay in the daemon (`pai code result <id>`), only counts come back. */
 export interface GraphSymbol { name: string; kind: string; file: string; line: number; callers: number; callerFiles: number; importOnly: boolean }
@@ -95,46 +90,6 @@ export function formatGraphBlock(a: GraphAnswer): string | null {
  * The block for a grep result text: null for no line-addressed matches or no symbols;
  * "code graph unavailable: <reason>" when the graph cannot be reached.
  */
-export function graphLogLine(tool: string, cwd: string, ms: number, outcome: string, now = new Date()): string {
-  return `${now.toISOString()} tool=${tool} cwd=${cwd} ms=${ms} ${outcome.replace(/\s+/g, " ").slice(0, 300)}\n`;
-}
-
-/** The outcome of a finished call: result id + counts, "no lines" (nothing to map), "no symbols", or the error text. */
-export function graphOutcome(block: string | null, hadLines: boolean): string {
-  if (!hadLines) return "outcome=no lines";
-  if (block === null) return "outcome=no symbols";
-  const m = /^code graph: result (\S+) — (\d+) symbols, (\d+) callers in (\d+) files/.exec(block);
-  if (m) return `outcome=ok id=${m[1]} symbols=${m[2]} callers=${m[3]} files=${m[4]}`;
-  return `outcome=${/unavailable/.test(block) ? "error" : "indexing"} ${block.replace(/\n/g, " ")}`;
-}
-
-/** Append one line to <workers logDir>/<worker id>.graph.log; never throws. */
-export function appendGraphLog(line: string, env: NodeJS.ProcessEnv = process.env): void {
-  try {
-    const id = env.PAI_WORKER_ID || "no-worker-id";
-    const dir = env.PAI_GRAPH_LOG_DIR ?? workersLogDir(readWorkersSection().workers);
-    appendFileSync(join(dir, `${id}.graph.log`), line);
-  } catch { /* a log must never break a grep */ }
-}
-
-/**
- * Run one hook/shim call and leave a line in the worker's graph log for every outcome:
- * answered, nothing to map, error, or killed (a `start` line is written first, so a call
- * the host kills has a start without a result).
- */
-export async function loggedGraphBlock(tool: string, cwd: string, run: () => Promise<{ block: string | null; hadLines: boolean }>): Promise<string | null> {
-  const t0 = Date.now();
-  appendGraphLog(graphLogLine(tool, cwd, 0, "outcome=start"));
-  try {
-    const { block, hadLines } = await run();
-    appendGraphLog(graphLogLine(tool, cwd, Date.now() - t0, graphOutcome(block, hadLines)));
-    return block;
-  } catch (e) {
-    appendGraphLog(graphLogLine(tool, cwd, Date.now() - t0, `outcome=error ${String((e as Error)?.message ?? e).split("\n")[0]}`));
-    return null;
-  }
-}
-
 export async function graphBlockFor(output: string, cwd: string, query: GraphQuery, defaultFile?: string): Promise<string | null> {
   const locs = matchLocations(output, defaultFile);
   if (locs.length === 0) return null;
@@ -167,7 +122,7 @@ function parseJsonText(r: unknown): unknown {
 export const daemonGraphQuery: GraphQuery = async (locs, cwd) => {
   if (await startIndexOnce(cwd)) return { symbols: [], indexing: true };
   const { PaiClient } = await import("../../../daemon/ipc-client.js");
-  const r = await new PaiClient().call("code_grep_result", { root: cwd, owner: process.env.PAI_WORKER_ID ?? "", locs }, GRAPH_DEADLINE_MS);
+  const r = await new PaiClient().call("code_grep_result", { root: cwd, owner: process.env.PAI_WORKER_ID ?? "", locs });
   const a = parseJsonText(r) as { id?: string | null; callerTotal?: number; fileTotal?: number; symbols?: GraphSymbol[] } | null;
   if (!a || !Array.isArray(a.symbols)) return { symbols: [] };
   return { id: a.id ?? undefined, callerTotal: a.callerTotal, fileTotal: a.fileTotal, symbols: a.symbols };

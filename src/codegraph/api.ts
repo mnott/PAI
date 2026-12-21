@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { StorageBackend } from "../storage/interface.js";
 import type { ActivityRecord, CodeGraphStore, SymbolRow, WithdrawnRef } from "./store.js";
 import { findSummary } from "./summaries.js";
-import { indexFiles, indexRoot, overlaySignature, reconcile } from "./indexer.js";
+import { indexFiles, indexRoot, reconcile } from "./indexer.js";
 import { consumeDirty, readDirty, runningIndex } from "./session.js";
 import { extractFile } from "./extract/index.js";
 import { exactNameTokens, pathWords, questionTerms, rankCandidates } from "./rank.js";
@@ -194,11 +194,7 @@ export async function indexRepo(backend: StorageBackend, root: string, opts?: { 
 }
 
 const RECONCILE_TTL_MS = 2000;
-/** a clone overlay (a linked worktree keeps the short TTL): its own edits arrive through the dirty list, the git status check can wait */
-const OVERLAY_TTL_MS = 10_000;
 const lastReconcile = new Map<string, number>();
-/** overlay signature (see overlaySignature) already reconciled, per root + tree */
-const overlayDone = new Map<string, string>();
 
 /**
  * Lazy full index when the repo was never indexed; else a cheap reconcile. Null
@@ -227,25 +223,13 @@ export async function ensureFresh(backend: StorageBackend, root?: string): Promi
   // hot path: a long-lived process (daemon) does the file-system change check at most
   // once per RECONCILE_TTL_MS per tree; edits in between arrive through the dirty list.
   const last = lastReconcile.get(key);
-  if (last !== undefined && t0 - last < (readFrom !== rootAbs && mainCheckoutOf(readFrom) !== rootAbs ? OVERLAY_TTL_MS : RECONCILE_TTL_MS)) {
+  if (last !== undefined && t0 - last < RECONCILE_TTL_MS) {
     return changed ? finishStats(backend, store, rootAbs, { changed, deleted: 0 }, t0) : null;
-  }
-  // a clone/worktree overlay is cached per (root, tree): the same base+tree commits and the
-  // same changed-file set (with mtimes) mean the rows already carry it — no listing, no hashing
-  let sig: string | null = null;
-  if (readFrom !== rootAbs) {
-    sig = overlaySignature(readFrom, rootAbs);
-    if (sig !== null && overlayDone.get(key) === sig) {
-      lastReconcile.set(key, Date.now());
-      return changed ? finishStats(backend, store, rootAbs, { changed, deleted: 0 }, t0) : null;
-    }
   }
   lastReconcile.set(key, t0);
   // reconcile against the caller's tree: a worktree's changed files (git status +
   // mtime walk of its own checkout) land in the parent's rows — never a second index.
   const rec = await reconcile(store, rootAbs, readFrom === rootAbs ? undefined : readFrom);
-  lastReconcile.set(key, Date.now()); // the TTL counts from the end: a slow reconcile must not expire its own window
-  if (sig !== null) overlayDone.set(key, sig);
   const counts = rec ? { changed: rec.changed + changed, deleted: rec.deleted } : changed ? { changed, deleted: 0 } : null;
   if (!counts) return null;
   return finishStats(backend, store, rootAbs, counts, t0);
