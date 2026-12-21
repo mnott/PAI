@@ -190,8 +190,14 @@ export function rmWithVariablePath(command: string): boolean {
  */
 export function selfMatchingPgrepLoop(command: string): string | null {
   if (!/\b(?:while|until)\b/.test(command)) return null;
-  for (const m of command.matchAll(/\bpgrep\s+(?:-\w+\s+)*?-\w*f\w*\s+(?:-\w+\s+)*(?:"([^"]+)"|'([^']+)'|(\S+))/g)) {
-    const pat = m[1] ?? m[2] ?? m[3];
+  // pgrep/pkill with -f anywhere in its flags (-f, -qf, -fl, -xf, --full), also `pkill -0`; the pattern is
+  // the first non-flag word after them. `! pgrep`, `while pgrep` and `until ! pgrep` all reach the same match.
+  const re = /\b(?:pgrep|pkill)\s+((?:-[-\w]+\s+)+)(?:"([^"]+)"|'([^']+)'|([^\s;|&)]+))/g;
+  for (const m of command.matchAll(re)) {
+    const flags = m[1];
+    if (!/(?:^|\s)(?:-\w*f\w*|--full)(?:\s|$)/.test(flags)) continue;
+    const pat = m[2] ?? m[3] ?? m[4];
+    if (!pat) continue;
     let hit: boolean;
     try {
       hit = new RegExp(pat).test(command);
@@ -217,7 +223,7 @@ export function decideSleepPollGate(
     if (pat !== null) {
       return {
         decision: "deny",
-        reason: `pgrep -f "${pat}" in a loop matches the loop's own command line and never ends. Wait on the thing itself: \`pai worker wait <id>\` (workers, merges), \`pai worker wait-on <pid>\` / a status file check, or a bracket pattern ([${pat[0]}]${pat.slice(1)}).`,
+        reason: `pgrep -f "${pat}" in a loop matches the loop's own command line and never ends. Wait on the thing itself: \`pai worker wait <id>\` (workers, merges), \`pai worker wait-on <pid>\` / a status file check, \`kill -0 <pid>\` for a known pid, or a bracket pattern ([${pat[0]}]${pat.slice(1)}).`,
       };
     }
   }

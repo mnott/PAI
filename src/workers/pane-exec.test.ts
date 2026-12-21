@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { exitFilePath, readExit, readPaneExecLines, runPaneExec, strayExitPath } from "./pane-exec.js";
 import { existsSync } from "node:fs";
+import { heartbeatText } from "./pane-exec.js";
+import { runInPane } from "./pane-run.js";
 
 describe("a second wrapper for the same worker id", () => {
   let home: string;
@@ -50,5 +52,29 @@ describe("a second wrapper for the same worker id", () => {
     expect(typeof lines[1].ppid).toBe("number");
     const stray = JSON.parse(readFileSync(strayExitPath("w-two", realPid + 1), "utf8"));
     expect(stray.origin.pid).toBe(realPid + 1);
+  });
+});
+
+describe("pane run tee and heartbeat", () => {
+  it("passes the child's output through to the caller's stdout, then one exit footer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pane-tee-"));
+    const chunks: string[] = [];
+    const code = await runInPane({
+      command: ["/bin/sh", "-c", "echo two >&2; sleep 0.3; echo one; printf three"],
+      logDir: dir,
+      launch: async () => null,
+      out: (s) => void chunks.push(s),
+      err: () => undefined,
+    });
+    rmSync(dir, { recursive: true, force: true });
+    expect(code).toBe(0);
+    const all = chunks.join("");
+    expect(all).toContain("one\n");
+    expect(all).toContain("two\n");
+    expect(all).toMatch(/three\n\[exit 0 after /);
+  });
+  it("formats the heartbeat", () => {
+    expect(heartbeatText(130_000)).toBe("… still running, 2m10s, no output");
+    expect(heartbeatText(3_900_000)).toBe("… still running, 1h05m, no output");
   });
 });
