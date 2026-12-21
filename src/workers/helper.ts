@@ -269,17 +269,20 @@ function failKind(e: unknown): HelperFailKind {
 export interface HelperStats {
   /** Per model: requests in the last hour, median latency of the answered ones (ms), fallbacks. */
   models: Record<string, { perHour: number; medianMs: number | null; fallbacks: number }>;
+  /** Per use label: answered calls in the last hour, median latency (ms), share of calls not answered first-try by apple-fm. */
+  labels: Record<string, { perHour: number; p50Ms: number | null; fallbackRate: number }>;
 }
 
 export function helperStats(deps: HelperDeps = {}): HelperStats {
   const dir = logDirOf(deps);
-  const out: HelperStats = { models: {} };
+  const out: HelperStats = { models: {}, labels: {} };
   if (!dir) return out;
   const file = join(dir, HELPER_CALLS_FILE);
   try {
     if (!existsSync(file) || statSync(file).size > 20_000_000) return out;
     const since = (deps.now ?? Date.now)() - 3_600_000;
     const lat: Record<string, number[]> = {};
+    const lab: Record<string, { ms: number[]; fb: number; failTs: number }> = {};
     for (const line of readFileSync(file, "utf8").split("\n")) {
       if (!line) continue;
       let c: HelperCall;
@@ -292,12 +295,23 @@ export function helperStats(deps: HelperDeps = {}): HelperStats {
       const m = (out.models[c.model] ??= { perHour: 0, medianMs: null, fallbacks: 0 });
       if (c.kind === "skipped-short") continue;
       if (c.ms > 0 || c.ok) m.perHour += 1;
+      const L = c.label ? (lab[c.label] ??= { ms: [], fb: 0, failTs: -Infinity }) : undefined;
+      if (L && c.kind !== "rejected" && c.kind !== "busy-fallback" && !c.ok) L.failTs = c.ts;
+      if (L && c.ok) {
+        L.ms.push(c.ms);
+        const ane = (c.tier ?? (c.model === "apple-fm" ? "ane" : "gpu")) === "ane";
+        if (!ane || c.ts - L.failTs <= 60_000) L.fb += 1;
+      }
       if (!c.ok) m.fallbacks += 1;
       else (lat[c.model] ??= []).push(c.ms);
     }
     for (const [k, v] of Object.entries(lat)) {
       v.sort((a, b) => a - b);
       out.models[k].medianMs = v[Math.floor(v.length / 2)] ?? null;
+    }
+    for (const [k, v] of Object.entries(lab)) {
+      v.ms.sort((a, b) => a - b);
+      out.labels[k] = { perHour: v.ms.length, p50Ms: v.ms.length ? v.ms[Math.floor(v.ms.length / 2)] : null, fallbackRate: v.ms.length ? v.fb / v.ms.length : 0 };
     }
   } catch {
     /* none */
@@ -630,7 +644,7 @@ export function resetHelperState(): void {
 }
 
 /** Side-job uses (labels) that resolve a helper model. */
-export const HELPER_USES = ["alert", "tldr", "gate", "route", "report", "topic", "topic-shift"] as const;
+export const HELPER_USES = ["alert", "tldr", "gate", "route", "report", "topic", "topic-shift", "test-digest", "tool-compress", "diff-summary", "commit-draft", "bash-intent"] as const;
 
 /** Specs of a use that exist here: providers configured in workers.yaml (apple-fm only where its bridge is configured). */
 export function configuredHelperSpecs(label: string, cfg: HelperConfig, deps: HelperDeps = {}): string[] {
@@ -652,6 +666,11 @@ export function helperReport(cfg: HelperConfig = helperConfig(), deps: HelperDep
     const list = configuredHelperSpecs(u, cfg, deps);
     const refused = resolveHelperSpecs(u, cfg, deps).refused;
     lines.push(`  ${u.padEnd(7)} ${list.length ? list.join(" > ") : "none (rules only)"}${refused.length ? `   refused (main model, set role: helper or helper.allowMain): ${refused.join(", ")}` : ""}`);
+  }
+  const labels = Object.entries(helperStats(deps).labels);
+  if (labels.length) {
+    lines.push("per use, last hour: calls  p50  fallback");
+    for (const [k, v] of labels) lines.push(`  ${k.padEnd(13)} ${String(v.perHour).padStart(4)}  ${v.p50Ms === null ? "-" : `${v.p50Ms}ms`}  ${Math.round(v.fallbackRate * 100)}%`);
   }
   const w = helperSetupWarning(cfg, deps);
   if (w) lines.push(`warning: ${w}`);
