@@ -12,8 +12,26 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
+import { statSync, writeSync } from "node:fs";
 import { daemonGraphQuery, graphBlockFor, lineAddressed } from "../lib/graph-grep.js";
+
+/**
+ * Write all of `data` to a file descriptor, synchronously. Matches go to fd 1 and the graph
+ * block to fd 2 by number, never through process.stdout/stderr: a reader that left early
+ * (`| head`) must not take the other stream down with it. False when the reader is gone.
+ */
+function writeFd(fd: 1 | 2, data: Buffer): boolean {
+  let off = 0;
+  while (off < data.length) {
+    try {
+      off += writeSync(fd, data, off);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EAGAIN") return false; // EPIPE, EBADF: nobody reads
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); // a non-blocking pipe that is full
+    }
+  }
+  return true;
+}
 
 function onlyExistingFile(args: string[]): string | undefined {
   const files = args.filter((a) => !a.startsWith("-") && (() => { try { return statSync(a).isFile(); } catch { return false; } })());
@@ -24,22 +42,24 @@ async function main(): Promise<number> {
   const [real, ...args] = process.argv.slice(2);
   if (!real) return 2;
   const r = spawnSync(real, args, { stdio: ["inherit", "pipe", "inherit"], maxBuffer: 1 << 30 });
-  if (r.error) { process.stderr.write(`${real}: ${r.error.message}\n`); return 127; }
+  if (r.error) { writeFd(2, Buffer.from(`${real}: ${r.error.message}\n`)); return 127; }
   const out = r.stdout ?? Buffer.alloc(0);
-  try { process.stdout.write(out); } catch { /* closed pipe: the reader had enough */ }
+  writeFd(1, out); // a closed pipe is fine: the reader had enough, the block below is still owed
   const status = r.status ?? (r.signal ? 128 + 15 : 1);
-  if (process.env.PAI_WORKER !== "1" || process.env.PAI_GRAPH_GREP_AUGMENT === "0") return status;
+  // On whenever the shim is on PATH (only a worker's PATH carries it); PAI_GRAPH_GREP_AUGMENT=0 turns it off.
+  if (process.env.PAI_GRAPH_GREP_AUGMENT === "0") return status;
   if (!lineAddressed(args) || out.length === 0) return status;
+  let block: string | null;
   try {
-    const block = await graphBlockFor(out.toString("utf8"), process.cwd(), daemonGraphQuery, onlyExistingFile(args));
-    if (block) process.stderr.write(block + "\n");
+    block = await graphBlockFor(out.toString("utf8"), process.cwd(), daemonGraphQuery, onlyExistingFile(args));
   } catch (e) {
-    process.stderr.write(`code graph unavailable: ${String((e as Error)?.message ?? e).split("\n")[0]}\n`);
+    block = `code graph unavailable: ${String((e as Error)?.message ?? e).split("\n")[0]}`;
   }
+  if (block) writeFd(2, Buffer.from(block + "\n"));
   return status;
 }
 
-main().then(
-  (code) => { process.stdout.write("", () => process.exit(code)); },
-  () => process.exit(1),
-);
+// A late EPIPE on either stream must never replace the exit code or kill the other stream.
+process.stdout.on("error", () => { /* reader gone */ });
+process.stderr.on("error", () => { /* reader gone */ });
+main().then((code) => process.exit(code), () => process.exit(1));

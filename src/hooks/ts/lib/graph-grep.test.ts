@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { buildSync } from "esbuild";
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatGraphBlock, graphBlockFor, grepResponseText, lineAddressed, matchLocations, type GraphQuery } from "./graph-grep.js";
@@ -85,7 +86,7 @@ describe("grep shim: stdout and exit code identical to the real tool", () => {
   }, 60000);
   const run = (args: string[], input?: string) => {
     const real = spawnSync("grep", args, { cwd: dir, input, encoding: "utf8" });
-    const via = spawnSync(process.execPath, [shim, "/usr/bin/grep", ...args], { cwd: dir, input, encoding: "utf8", env: { ...process.env, PAI_WORKER: "" } });
+    const via = spawnSync(process.execPath, [shim, "/usr/bin/grep", ...args], { cwd: dir, input, encoding: "utf8", env: { ...process.env, PAI_GRAPH_GREP_AUGMENT: "0" } });
     return { real, via };
   };
   it.each([
@@ -100,6 +101,114 @@ describe("grep shim: stdout and exit code identical to the real tool", () => {
     expect(via.stdout).toBe(real.stdout);
     expect(via.status).toBe(0);
   });
+}, 120000);
+
+/**
+ * The live repros of 2026-12-21: the shim as a worker's shell meets it (PATH shim dir → built
+ * grep-shim.mjs → real /usr/bin/grep), with a fake daemon socket answering code_symbols_at.
+ */
+describe("grep shim on PATH against real grep and a fake graph endpoint", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pai-shim-live-"));
+  const sockDir = mkdtempSync("/tmp/pai-gs-"); // short path: a unix socket path is capped near 100 chars
+  const sock = join(sockDir, "d.sock");
+  const shim = join(dir, "grep-shim.mjs");
+  const shimDir = join(dir, "shims");
+  const calls: Array<{ method: string; params: { root: string; locs: Array<{ file: string; lines: number[] }> } }> = [];
+  let fail: string | null = null;
+  let server: Server;
+  const PATTERN = "isBenchmarkRun\\|isBenchmarkLabel";
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "src/gate.ts"), [
+    'import { isBenchmarkRun } from "./guard.js";', "const x = 1;", "if (isBenchmarkRun(a)) run();", "const y = isBenchmarkLabel(b);", "",
+  ].join("\n"));
+  // > 64 KB of matches: a `| head` reader leaves while the shim is still writing
+  writeFileSync(join(dir, "src/big.ts"), Array.from({ length: 4000 }, (_, i) => `const v${i} = isBenchmarkRun("${"x".repeat(40)}");`).join("\n") + "\n");
+
+  beforeAll(async () => {
+    buildSync({ entryPoints: [join(process.cwd(), "src/hooks/ts/worker-shim/grep-shim.ts")], bundle: true, platform: "node", format: "esm", outfile: shim, external: ["onnxruntime-node", "@huggingface/transformers"], banner: { js: "import { createRequire as __r } from 'node:module';\nconst require = __r(import.meta.url);" }, logLevel: "silent" });
+    expect(ensureGrepShimDir({ PATH: "/usr/bin:/bin" }, { shimScript: shim, dir: shimDir })).toBe(shimDir);
+    server = createServer((c) => {
+      let buf = "";
+      c.on("data", (d) => {
+        buf += d.toString();
+        const nl = buf.indexOf("\n");
+        if (nl < 0) return;
+        const req = JSON.parse(buf.slice(0, nl)) as { id: string; method: string; params: { root: string; locs: Array<{ file: string; lines: number[] }> } };
+        calls.push({ method: req.method, params: req.params });
+        const hits = [
+          { symbol: { name: "isBenchmarkRun", kind: "function", file: "src/guard.ts", startLine: 251 }, lines: req.params.locs[0].lines, callers: Array.from({ length: 40 }, (_, i) => ({ file: `src/c${i}.ts`, line: i + 1 })) },
+          { symbol: { name: "isBenchmarkLabel", kind: "function", file: "src/guard.ts", startLine: 246 }, lines: [4], callers: [] },
+        ];
+        c.end(JSON.stringify(fail ? { id: req.id, ok: false, error: fail } : { id: req.id, ok: true, result: { content: [{ type: "text", text: JSON.stringify(hits) }] } }) + "\n");
+      });
+    });
+    await new Promise<void>((res) => server.listen(sock, res));
+  }, 60000);
+  afterAll(() => { server?.close(); rmSync(sockDir, { recursive: true, force: true }); });
+
+  /** Run a shell line with the shim dir first on PATH (async: the fake endpoint lives in this process). */
+  const sh = (line: string, extra: Record<string, string> = {}): Promise<{ stdout: string; stderr: string; status: number | null }> =>
+    new Promise((res) => {
+      const env: Record<string, string> = { PATH: `${shimDir}:/usr/bin:/bin`, HOME: process.env.HOME ?? "", TMPDIR: tmpdir(), PAI_SOCKET_PATH: sock, ...extra };
+      const p = spawn("/bin/sh", ["-c", line], { cwd: dir, env });
+      let stdout = ""; let stderr = "";
+      p.stdout.on("data", (d) => { stdout += d; });
+      p.stderr.on("data", (d) => { stderr += d; });
+      p.on("close", (status) => res({ stdout, stderr, status }));
+    });
+  const realGrep = (file: string) => spawnSync("/usr/bin/grep", ["-n", PATTERN, file], { cwd: dir, encoding: "utf8" }).stdout;
+  const expectBlock = (text: string) => {
+    expect(text).toContain("code graph:\n  function isBenchmarkRun  src/guard.ts:251  (matched at line 1, 3, 4)\n    callers (40):\n      src/c0.ts:1\n");
+    expect(text).toContain("      src/c39.ts:40\n  function isBenchmarkLabel  src/guard.ts:246  (matched at line 4)\n    callers: none\n");
+  };
+
+  it("repro 2: a plain shell with only the shim dir on PATH gets matches on stdout and the block on stderr", async () => {
+    calls.length = 0;
+    const r = await sh(`grep -n "${PATTERN}" src/gate.ts`);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(realGrep("src/gate.ts"));
+    expect(r.stdout).toBe('1:import { isBenchmarkRun } from "./guard.js";\n3:if (isBenchmarkRun(a)) run();\n4:const y = isBenchmarkLabel(b);\n');
+    expectBlock(r.stderr);
+    expect(r.stderr.startsWith("code graph:\n")).toBe(true);
+    expect(calls).toEqual([{ method: "code_symbols_at", params: { root: realpathSync(dir), locs: [{ file: "src/gate.ts", lines: [1, 3, 4] }] } }]);
+  }, 30000);
+
+  it("repro 3: worker env, `2>&1 >/dev/null` shows the block and not one match line", async () => {
+    const r = await sh(`grep -n "${PATTERN}" src/gate.ts 2>&1 >/dev/null`, { PAI_WORKER: "1", PAI_WORKER_ID: "t", PAI_GRAPH_GREP_AUGMENT: "1" });
+    expect(r.status).toBe(0);
+    expect(r.stderr).toBe("");
+    expectBlock(r.stdout);
+    expect(r.stdout.startsWith("code graph:\n")).toBe(true);
+    expect(r.stdout).not.toMatch(/^\d+:/m);
+    const outOnly = await sh(`grep -n "${PATTERN}" src/gate.ts 2>/dev/null`, { PAI_WORKER: "1", PAI_WORKER_ID: "t", PAI_GRAPH_GREP_AUGMENT: "1" });
+    expect(outOnly.stdout).toBe(realGrep("src/gate.ts"));
+  }, 30000);
+
+  it("`| head -3` closes stdout early: the three lines, exit 0, and the block still on stderr", async () => {
+    const small = await sh(`grep -n "${PATTERN}" src/gate.ts | head -3`);
+    expect(small.stdout).toBe(realGrep("src/gate.ts"));
+    expectBlock(small.stderr);
+    const real = realGrep("src/big.ts");
+    expect(real.length).toBeGreaterThan(200_000);
+    const big = await sh(`grep -n "${PATTERN}" src/big.ts 2>err.txt | head -3; echo "rc=$?"`);
+    expect(big.stdout).toBe(real.split("\n").slice(0, 3).join("\n") + "\nrc=0\n");
+    const err = readFileSync(join(dir, "err.txt"), "utf8");
+    expect(err.startsWith("code graph:\n  function isBenchmarkRun  src/guard.ts:251  (matched at line 1, 2, 3, ")).toBe(true);
+    expect(err).toContain("      src/c39.ts:40\n");
+    expect(/EPIPE|Error:|^\s+at \S+ \(/m.test(err)).toBe(false);
+  }, 30000);
+
+  it("a failing graph is one `code graph unavailable:` line on stderr; PAI_GRAPH_GREP_AUGMENT=0 is silent", async () => {
+    fail = "graph store offline";
+    try {
+      const r = await sh(`grep -n "${PATTERN}" src/gate.ts`);
+      expect(r.stdout).toBe(realGrep("src/gate.ts"));
+      expect(r.stderr).toBe("code graph unavailable: graph store offline\n");
+    } finally { fail = null; }
+    const off = await sh(`grep -n "${PATTERN}" src/gate.ts`, { PAI_GRAPH_GREP_AUGMENT: "0" });
+    expect(off.stdout).toBe(realGrep("src/gate.ts"));
+    expect(off.stderr).toBe("");
+  }, 30000);
 }, 120000);
 
 describe("shim dir", () => {

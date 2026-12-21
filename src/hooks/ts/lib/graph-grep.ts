@@ -136,6 +136,8 @@ async function startIndexOnceRaw(cwd: string): Promise<boolean> {
     const { cloneBaseOf } = await import("../../../codegraph/api.js");
     if (cloneBaseOf(resolve(cwd))) return false; // a clone refers to its origin's index, never indexes itself
     const root = graphRoot(cwd);
+    const { existsSync: exists } = await import("node:fs");
+    if (!exists(join(root, ".git"))) return false; // not a repo: nothing to index, the daemon answers (or not)
     if (await isIndexed(await getStorageBackend(), root)) return false;
     const { createHash } = await import("node:crypto");
     const { existsSync, writeFileSync } = await import("node:fs");
