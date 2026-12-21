@@ -96,10 +96,11 @@ export function defaultMcpForClass(
   return members.every((m) => m in available) ? [CODE_SET] : [];
 }
 
-export function readWorkerMcpServers(claudeJson = claudeJsonPath()): Record<string, unknown> {
+/** Servers a worker RUN may name: ~/.claude.json plus the worker-only builtin pai-code. Sessions use readMcpServers. */
+export function readWorkerMcpServers(claudeJson = claudeJsonPath(), moduleUrl?: string): Record<string, unknown> {
   const out = readMcpServers(claudeJson);
   if (!(CODE_SERVER in out)) {
-    const b = builtinCodeServer();
+    const b = builtinCodeServer(moduleUrl);
     if (b) out[CODE_SERVER] = b;
   }
   return out;
@@ -307,7 +308,7 @@ export function describeMcp(config: Pick<WorkersConfig, "mcpSets">, claudeJson =
   const lines: string[] = [];
   if (servers.length) {
     lines.push(`servers (~/.claude.json):`);
-    for (const s of servers) lines.push(`  ${s}`);
+    for (const s of servers) lines.push(`  ${s}${s === CODE_SERVER && !(s in readMcpServers(claudeJson)) ? " (worker-only builtin)" : ""}`);
   } else {
     lines.push(`no MCP servers defined in ~/.claude.json`);
   }

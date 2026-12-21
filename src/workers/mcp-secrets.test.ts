@@ -3,7 +3,8 @@ import { pathToFileURL } from "node:url";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeMcpConfig, gcMcpConfigs, defaultMcpForClass, expandMcpNames, builtinCodeServer } from "./mcp.js";
+import { writeMcpConfig, gcMcpConfigs, defaultMcpForClass, expandMcpNames, builtinCodeServer, readWorkerMcpServers, readMcpServers } from "./mcp.js";
+import { resolveSessionMcp } from "./slim-profile.js";
 import { parseToolFilter, applyToolFilter } from "../daemon-mcp/tool-filter.js";
 
 function setup() {
@@ -76,6 +77,17 @@ describe("default code MCP set", () => {
     const b = builtinCodeServer(pathToFileURL(join(root, "a.js")).href) as { args: string[]; env: Record<string, string> };
     expect(b.args[0]).toBe(join(root, "dist", "daemon-mcp", "index.mjs"));
     expect(b.env.PAI_MCP_TOOLS).toBe("code_explore,code_search,code_callers");
+  });
+  it("with a built bundle, pai-code is worker-only: sessions exclude it, worker runs and mcp list include it", () => {
+    const root = mkdtempSync(join(tmpdir(), "mcpbw-"));
+    mkdirSync(join(root, "dist", "daemon-mcp"), { recursive: true });
+    writeFileSync(join(root, "dist", "daemon-mcp", "index.mjs"), "");
+    const url = pathToFileURL(join(root, "a.js")).href;
+    const own = join(root, "claude.json");
+    writeFileSync(own, JSON.stringify({ mcpServers: { todoist: { command: "x" } } }));
+    expect(Object.keys(readWorkerMcpServers(own, url))).toEqual(["todoist", "pai-code"]);
+    expect(Object.keys(readMcpServers(own))).toEqual(["todoist"]);
+    expect(resolveSessionMcp(own, { mcp: "all" }).loaded).toEqual(["todoist"]);
   });
   it("the code set writes only pai-code", () => {
     const { dir } = setup();
