@@ -16,9 +16,8 @@ while (Date.now() < t) {}
 createSessionNote(process.argv[2], 'race');`);
     const notes = join(dir, 'Notes');
     const start = Date.now() + 4000;
-    const tsx = resolve(__dirname, '../../../../../node_modules/.bin/tsx');
     await Promise.all(Array.from({ length: 8 }, () => new Promise<void>((res, rej) => {
-      const c = spawn(tsx, [script, notes, String(start)], { stdio: 'ignore' });
+      const c = spawn(process.execPath, ['--import', 'tsx', script, notes, String(start)], { stdio: 'ignore', cwd: resolve(__dirname, '../../../../..') });
       c.on('exit', code => (code === 0 ? res() : rej(new Error('child exit ' + code))));
     })));
     const now = new Date();
