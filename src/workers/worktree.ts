@@ -2457,7 +2457,9 @@ async function mergeWorkerInner(
   const text = withGate(swiftLine ? `${verifyLine}\n${swiftLine}` : verifyLine, merged);
   if (related?.status === "failed") {
     // the keep-on-fail path keeps the merge on main: exit 3 with hints, never a MERGE REVERTED line
-    throw new RelatedTestsFailedError([text, related.line, ...failureHints(related, mergeCommit), ...suspect.map((l) => `  ${l}`)].join("\n"));
+    // the kept merge is on main, so its code must go live like a passing merge: same rebuild + restart + health step
+    const keptBuild = await rebuildDist(logDir, id, st.cwd, oldHead, opts);
+    throw new RelatedTestsFailedError([text, related.line, ...(keptBuild ? [keptBuild] : []), ...failureHints(related, mergeCommit), ...suspect.map((l) => `  ${l}`)].join("\n"));
   }
   // the build + restart gate is async: a failed health check rolls dist back and reverts the merge commit too
   return withBuild(`${text}${related ? `\n${related.line}` : ""}`, await rebuildDist(logDir, id, st.cwd, oldHead, opts));

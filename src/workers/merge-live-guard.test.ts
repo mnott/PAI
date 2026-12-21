@@ -510,6 +510,32 @@ describe("a reverted merge gate exits non-zero with MERGE REVERTED last", () => 
   });
 });
 
+describe("keep-on-fail merge still goes live", () => {
+  it("PAI_MERGE_KEEP_ON_FAIL=1 with red tests rebuilds and restarts like a passing merge", async () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "kf", { file: "kf.txt" });
+    const prev = process.env.PAI_MERGE_KEEP_ON_FAIL;
+    process.env.PAI_MERGE_KEEP_ON_FAIL = "1";
+    let built = 0;
+    try {
+      const merge = { generated: [], regenerate: "", union: [], verify: "exit 1", verifyTimeoutSec: 30 };
+      const e = await mergeWorker(logDir, "kf", {
+        merge,
+        cliRoot: repo,
+        build: () => ((built += 1), { ok: true, ms: 1, tail: "" }),
+        restartVerify: () => ({ restarted: true, forced: false, detail: "t" }),
+        restartGate: async () => ({ ok: true, rolledBack: false, failures: [], line: "" }),
+      }).catch((x: unknown) => x);
+      expect((e as Error).name === "RelatedTestsFailedError" || e instanceof Error).toBe(true);
+      expect(built).toBe(1);
+      expect((e as Error).message).toMatch(/build: ok \(dist rebuilt/);
+    } finally {
+      if (prev === undefined) delete process.env.PAI_MERGE_KEEP_ON_FAIL;
+      else process.env.PAI_MERGE_KEEP_ON_FAIL = prev;
+    }
+  });
+});
+
 describe("merge targets the checkout the worker started in", () => {
   /** A worker started in a user's linked worktree of `repo`, recorded the way a real start leaves it. */
   function startInLinked(repo: string, logDir: string, id: string): { linked: string } {
