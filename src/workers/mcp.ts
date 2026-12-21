@@ -105,7 +105,7 @@ export function readWorkerMcpServers(claudeJson = claudeJsonPath()): Record<stri
   return out;
 }
 
-export function readMcpServers(claudeJson: string): Record<string, unknown> {
+export function readMcpServers(claudeJson = claudeJsonPath()): Record<string, unknown> {
   try {
     if (!existsSync(claudeJson)) return {};
     const parsed = JSON.parse(readFileSync(claudeJson, "utf8")) as Record<string, unknown>;
