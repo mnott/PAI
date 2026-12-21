@@ -21,6 +21,7 @@
  *   resources    — reference docs read when needed (guides, constitution).
  */
 
+import { parseToolFilter, applyToolFilter } from "./tool-filter.js";
 import { MODE_SUMMARY, WORK_MODES, effectiveMode, modeLine, readMode, writeMode } from "../workers/mode.js";
 import { clearUrgency, DEFAULT_URGENCY_WINDOW_MIN, recordUrgency, urgencyKeys } from "../workers/urgency.js";
 import { lowPowerActive } from "../daemon/low-power.js";
@@ -226,21 +227,26 @@ const whereArgs = {
 };
 
 
+const SLIM_INSTRUCTIONS =
+  "PAI code graph for this repository: code_explore (map code in one call), code_search (find a definition), code_callers (who uses a symbol). Prefer them to grep/glob; they index this working tree on first use.";
+
 // ---------------------------------------------------------------------------
 // MCP server
 // ---------------------------------------------------------------------------
 
 /** Builds the server with every tool registered (not connected). Also called on a fresh import of a new build to collect its handlers. */
 export function buildServer(): { server: McpServer; handlers: Map<string, ToolHandler> } {
+  const toolAllow = parseToolFilter(process.env.PAI_MCP_TOOLS);
   const server = new McpServer(
     {
       name: "pai",
       version: "0.1.0",
     },
     {
-      instructions: PAI_INSTRUCTIONS,
+      instructions: toolAllow ? SLIM_INSTRUCTIONS : PAI_INSTRUCTIONS,
     }
   );
+  if (toolAllow) applyToolFilter(server, toolAllow);
   const entry = fileURLToPath(import.meta.url);
   const handlers = hotTools(server, {
     readId: () => distBuildId(entry),

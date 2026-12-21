@@ -669,3 +669,12 @@ describe("root guard (daemon hang 2026-12-20)", () => {
     void fs;
   });
 });
+
+describe("slow-parse cap", () => {
+  it("skips only large Swift files", async () => {
+    const { tooSlowToParse, MAX_SWIFT_PARSE_BYTES } = await import("./indexer.js");
+    expect(tooSlowToParse("a/B.swift", MAX_SWIFT_PARSE_BYTES + 1)).toBe(true);
+    expect(tooSlowToParse("a/B.swift", 40_000)).toBe(false);
+    expect(tooSlowToParse("a/b.ts", 900_000)).toBe(false);
+  });
+});
