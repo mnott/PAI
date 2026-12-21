@@ -134,13 +134,14 @@ CREATE INDEX IF NOT EXISTS idx_code_activity_file ON code_activity (repo_root, f
 export async function ensureCodeGraphSchemaPostgres(pool: Pool): Promise<void> {
   // The DDL re-run costs ~3 s per process on a big database; a stored hash of the
   // schema text lets every later process skip it.
-  const hash = createHash("sha256").update(CODEGRAPH_POSTGRES_SQL).update(CODE_SUMMARIES_POSTGRES_SQL).digest("hex");
+  const hash = createHash("sha256").update(CODEGRAPH_POSTGRES_SQL).update(CODE_SUMMARIES_POSTGRES_SQL).update(CODE_EMBEDDINGS_POSTGRES_SQL).digest("hex");
   try {
     const r = await pool.query<{ hash: string }>("SELECT hash FROM code_schema_version WHERE id = 1");
     if (r.rows[0]?.hash === hash) return;
   } catch { /* table missing: first run */ }
   await pool.query(CODEGRAPH_POSTGRES_SQL);
   await pool.query(CODE_SUMMARIES_POSTGRES_SQL);
+  await pool.query(CODE_EMBEDDINGS_POSTGRES_SQL);
   await pool.query("CREATE TABLE IF NOT EXISTS code_schema_version (id INT PRIMARY KEY, hash TEXT NOT NULL)");
   await pool.query(
     "INSERT INTO code_schema_version (id, hash) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET hash = EXCLUDED.hash",
@@ -160,4 +161,16 @@ CREATE TABLE IF NOT EXISTS code_summaries (
   generated_at BIGINT NOT NULL,
   PRIMARY KEY (repo_root, key)
 );
+`;
+
+/** Symbol embeddings for semantic search (src/codegraph/semantic.ts); vec = little-endian float32. */
+export const CODE_EMBEDDINGS_POSTGRES_SQL = `
+CREATE TABLE IF NOT EXISTS symbol_embeddings (
+  symbol_id  BIGINT PRIMARY KEY,
+  repo_root  TEXT NOT NULL,
+  hash       TEXT NOT NULL,
+  backend_id TEXT NOT NULL,
+  vec        BYTEA NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_symbol_embeddings_root ON symbol_embeddings (repo_root);
 `;

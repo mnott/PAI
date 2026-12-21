@@ -11,10 +11,12 @@ import { loadConfig, type PaiDaemonConfig } from "../../daemon/config.js";
 import type { EmbeddingBackend } from "./types.js";
 import { TRANSFORMERS_ID, createTransformersBackend } from "./transformers-cpu.js";
 import { OLLAMA_ID, OLLAMA_DEFAULT_MODEL, ollamaDefaultUrl, createOllamaBackend, probeOllama } from "./ollama.js";
+import { COREML_ANE_ID, createCoremlAneBackend } from "./coreml-ane.js";
+import { ONNX_FP32_ID, createOnnxFp32Backend } from "./onnx-cpu.js";
 import { ollamaBinaryPath } from "./ollama-provision.js";
 
-export const BACKEND_IDS = [OLLAMA_ID, TRANSFORMERS_ID] as const;
-export { OLLAMA_ID, TRANSFORMERS_ID, OLLAMA_DEFAULT_MODEL, ollamaDefaultUrl };
+export const BACKEND_IDS = [OLLAMA_ID, COREML_ANE_ID, ONNX_FP32_ID, TRANSFORMERS_ID] as const;
+export { COREML_ANE_ID, OLLAMA_ID, TRANSFORMERS_ID, OLLAMA_DEFAULT_MODEL, ollamaDefaultUrl };
 
 export function createBackend(
   id: string,
@@ -27,6 +29,10 @@ export function createBackend(
         baseUrl: cfg.embedding?.ollama?.baseUrl,
         model: modelOverride ?? cfg.embedding?.model ?? OLLAMA_DEFAULT_MODEL,
       });
+    case COREML_ANE_ID:
+      return createCoremlAneBackend();
+    case ONNX_FP32_ID:
+      return createOnnxFp32Backend();
     case TRANSFORMERS_ID:
       return createTransformersBackend(cfg.embeddingModel || "Snowflake/snowflake-arctic-embed-m-v1.5");
     default:
@@ -34,8 +40,44 @@ export function createBackend(
   }
 }
 
+/**
+ * ollama-f16 routed through the Neural Engine when the CoreML model + runner
+ * are installed. Keeps the id (and so the index binding) "ollama-f16": coreml
+ * vectors are the same space (cosine >= 0.999). When CoreML is missing or a
+ * call fails, falls back to ollama; transformers-cpu is a different space and
+ * is never a fallback here.
+ */
+export function createRoutedBackend(
+  ollama: EmbeddingBackend,
+  coreml: EmbeddingBackend,
+  warn: (m: string) => void = (m) => process.stderr.write(`${m}\n`),
+): EmbeddingBackend {
+  return {
+    id: ollama.id,
+    model: ollama.model,
+    dims: ollama.dims,
+    maxTokens: ollama.maxTokens,
+    async available() {
+      const c = await coreml.available();
+      return c.ok ? c : ollama.available();
+    },
+    async embed(texts) {
+      if ((await coreml.available()).ok) {
+        try {
+          return await coreml.embed(texts);
+        } catch (e) {
+          warn(`[pai-embed] coreml-ane failed (${e instanceof Error ? e.message : String(e)}); falling back to ${ollama.id}`);
+        }
+      }
+      return ollama.embed(texts);
+    },
+  };
+}
+
 export function getConfiguredBackend(cfg: PaiDaemonConfig = loadConfig()): EmbeddingBackend {
-  return createBackend(cfg.embedding?.backend || TRANSFORMERS_ID, cfg);
+  const id = cfg.embedding?.backend || TRANSFORMERS_ID;
+  const b = createBackend(id, cfg);
+  return id === OLLAMA_ID ? createRoutedBackend(b, createCoremlAneBackend()) : b;
 }
 
 export interface Detection {
@@ -62,6 +104,9 @@ export async function detectBackends(
   } else {
     results.push({ id: OLLAMA_ID, ok: false, reason: `${p.detail}; ollama is not installed` });
   }
+
+  const ane = await createBackend(COREML_ANE_ID, cfg).available();
+  results.push({ id: COREML_ANE_ID, ...ane });
 
   const t = await createBackend(TRANSFORMERS_ID, cfg).available();
   results.push({ id: TRANSFORMERS_ID, ...t });

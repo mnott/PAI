@@ -8,13 +8,13 @@ Start a session on the running local model (= pai session --local)
 pai local [NAME] [options]
 ```
 
-Opens Claude Code in the current folder talking only to the local model, so work continues when the cloud subscription is exhausted. The route goes through the PAI router; requests carry x-pai-interactive=1 and are served before queued worker requests on the same engine (never preempting one in flight). The session runs a slim profile: guard hooks kept, heavy context injectors off. It loads your whole MCP server set (--mcp lean = aibroker + pai only) with tool definitions deferred behind tool search, so they do not fill the context; only aibroker and pai stay always-loaded. The autocompact window is session.localContextTokens (default 262144, --context to override; never below 100000). Permission prompts are off (--dangerously-skip-permissions) unless --ask-permissions. --local <name> picks a specific running local model; --model overrides its default; everything after `--` goes to claude verbatim. No ANTHROPIC_API_KEY is ever passed.
+Opens Claude Code in the current folder talking only to the local model, so work continues when the cloud subscription is exhausted. The route goes through the PAI router; requests carry x-pai-interactive=1 and are served before queued worker requests on the same engine (never preempting one in flight). The session runs a slim profile: guard hooks kept, heavy context injectors off. It loads your whole MCP server set (--mcp lean = aibroker + pai only) with tool definitions deferred behind tool search, so they do not fill the context; only aibroker and pai stay always-loaded. The autocompact window is session.localContextTokens (default 262144, --context to override; never below 100000). Permission prompts are off (--dangerously-skip-permissions) unless --ask-permissions. `pai local accel [--json]` lists the recorded hosts and their compute units (ANE, GPU, CPU) instead. --local <name> picks a specific running local model; --model overrides its default; everything after `--` goes to claude verbatim. No ANTHROPIC_API_KEY is ever passed.
 
 Shortcut for `pai session --local`.
 
 | Argument | Required | Description |
 |---|---|---|
-| `NAME` | no | A specific running local model (default: the one that resolves) |
+| `NAME` | no | A specific running local model (default: the one that resolves); `ane` prints the last hour of ANE / GPU / cloud use, `accel` lists the accelerators per host |
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
@@ -24,8 +24,12 @@ Shortcut for `pai session --local`.
 | `--new` | flag | — | Start a fresh conversation (default: continue this folder's last conversation) |
 | `--ask-permissions` | flag | — | Keep claude's permission prompts (default: --dangerously-skip-permissions) |
 | `--print-cmd` | flag | — | Print the env, loaded/deferred MCP servers and command instead of starting claude |
+| `--json` | flag | — | pai local ane / accel: print JSON |
 
 ```sh
+pai local ane
+pai local ane --json
+pai local accel --json
 pai local
 pai local --mcp lean --context 128k
 pai local --print-cmd

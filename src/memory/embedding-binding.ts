@@ -20,9 +20,20 @@ export function isInferredBinding(b: EmbeddingBinding): boolean {
   return b.model === "";
 }
 
+/**
+ * Backend ids that produce the same vector space (coreml-ane is the same
+ * arctic-embed-m-v1.5 weights as ollama-f16, cosine >= 0.999), so an index
+ * bound to one stays valid for the other.
+ */
+const SAME_SPACE: string[][] = [["ollama-f16", "coreml-ane", "onnx-fp32"]];
+
+export function sameVectorSpace(a: string, b: string): boolean {
+  return a === b || SAME_SPACE.some((g) => g.includes(a) && g.includes(b));
+}
+
 export function bindingMatches(b: EmbeddingBinding, cur: { id: string; model: string; dims: number }): boolean {
   return (
-    b.backend === cur.id &&
+    sameVectorSpace(b.backend, cur.id) &&
     (b.model === "" || b.model === cur.model) &&
     (b.dims === 0 || b.dims === cur.dims)
   );

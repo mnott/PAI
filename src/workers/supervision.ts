@@ -93,6 +93,7 @@ import { checkLoops, type LoopDeps } from "./loop-watch.js";
 import { activeMsOf, frozenSince, ownMsOf, readFreeze } from "./freeze.js";
 import { sayToWorker } from "./operator.js";
 import { appendLedger } from "./ledger.js";
+import { aneShareLedger, gpuUpAneIdle } from "./ane-usage.js";
 import { eventsPath, ledgerPath } from "./paths.js";
 import { BEHAVIOUR_DEDUP_MS, BEHAVIOUR_EVERY_MS, behaviourText, computeBehaviourFlags, type RecentCall } from "./behaviour-digest.js";
 import { LOOP_TAIL_BYTES, readTail } from "./loop-watch.js";
@@ -520,6 +521,8 @@ export interface SupervisionState {
   /** tree key → epoch ms of its last progress pulse; pulseTickAt = the last pulse pass (tree-pulse.ts). */
   pulseAt?: Record<string, number>;
   pulseTickAt?: number;
+  /** start (epoch ms) of the last hour that got an ane-share ledger line. */
+  aneShareAt?: number;
   /** epoch ms of the last behaviour digest pass; behaviourAt = "worker:kind" → epoch ms of its last flag (behaviour-digest.ts). */
   behaviourTickAt?: number;
   behaviourAt?: Record<string, number>;
@@ -989,6 +992,18 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
   return { events: written, pushed };
 }
 
+/** Hourly ane-share ledger line and the "GPU up and ANE idle" flag (PULSE-FLAG); best effort, never stops the pulse. */
+function aneWatch(logDir: string, state: SupervisionState, now: Date): void {
+  try {
+    const last = { at: state.aneShareAt };
+    aneShareLedger(logDir, now, last);
+    state.aneShareAt = last.at;
+    if (gpuUpAneIdle(now.getTime(), { logDir })) pulseLedger(logDir, "PULSE-FLAG", { flag: "gpu-up-ane-idle" }, now);
+  } catch {
+    // metrics only
+  }
+}
+
 /** Best-effort ledger line of the pulse path (PULSE-COMPUTED / PULSE-DELIVERED): a pulse is never invisible, a ledger failure never stops it. */
 function pulseLedger(logDir: string, event: string, kv: Record<string, string | number | null | undefined>, now: Date): void {
   try {
@@ -1089,6 +1104,7 @@ async function pulsePass(logDir: string, statuses: WorkerStatus[], state: Superv
   const pulseDeps = opts.pulse?.deps ?? null; // deps come from the daemon scheduler (realPulseDeps)
   if (!pulseDeps || now.getTime() - (state.pulseTickAt ?? 0) < PULSE_EVERY_MS) return [];
   state.pulseTickAt = now.getTime();
+  aneWatch(logDir, state, now);
   let freeze: FreezeInfo | null = null;
   try {
     freeze = opts.pulse && "freeze" in opts.pulse ? (opts.pulse.freeze ?? null) : readFreeze();

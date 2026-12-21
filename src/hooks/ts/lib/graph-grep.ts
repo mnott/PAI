@@ -19,7 +19,7 @@ import { paiHomeDir } from "../../../config/pai-home.js";
 export const GRAPH_DEADLINE_MS = 45_000;
 
 /** One symbol of a held result: its callers stay in the daemon (`pai code result <id>`), only counts come back. */
-export interface GraphSymbol { name: string; kind: string; file: string; line: number; callers: number; callerFiles: number; importOnly: boolean }
+export interface GraphSymbol { name: string; kind: string; file: string; line: number; callers: number; callerFiles: number; importOnly: boolean; /** same-named local/generic symbol that is probably not what the pattern means */ collision?: boolean }
 export interface GraphAnswer {
   /** the daemon-held result set (gr-xxxx) */
   id?: string;
@@ -29,9 +29,13 @@ export interface GraphAnswer {
   symbols: GraphSymbol[];
   /** the tree has no index yet; one is being built */
   indexing?: boolean;
+  /** symbols related to the pattern by meaning (embedding search), max 5 */
+  related?: Array<{ kind: string; name: string; file: string; line: number }>;
 }
+/** The grep that produced the matches: its pattern and a few matched line texts (for relevance ranking). */
+export interface GrepHint { pattern?: string; context?: string }
 export interface MatchLoc { file: string; lines: number[]; /** the matched lines that are import / export-from lines */ importLines?: number[] }
-export type GraphQuery = (locs: MatchLoc[], cwd: string) => Promise<GraphAnswer | null>;
+export type GraphQuery = (locs: MatchLoc[], cwd: string, hint?: GrepHint) => Promise<GraphAnswer | null>;
 
 /** An import / re-export / require line (or the closing `} from "x"` of a multi-line import). */
 export function isImportLine(text: string): boolean {
@@ -86,7 +90,11 @@ export function formatGraphBlock(a: GraphAnswer): string | null {
   const files = a.fileTotal ?? a.symbols.reduce((n, s) => n + s.callerFiles, 0);
   const lines = [`code graph: result ${a.id ?? "-"} — ${a.symbols.length} symbols, ${callers} callers in ${files} files`];
   for (const s of a.symbols) {
-    lines.push(`  ${s.kind} ${s.name}  ${s.file}:${s.line}  (${s.callers} callers in ${s.callerFiles} files${s.importOnly ? ", import only" : ""})`);
+    lines.push(`  ${s.kind} ${s.name}  ${s.file}:${s.line}  (${s.callers} callers in ${s.callerFiles} files${s.importOnly ? ", import only" : ""})${s.collision ? " (likely name collision)" : ""}`);
+  }
+  if (a.related?.length) {
+    lines.push("  related by meaning:");
+    for (const r of a.related.slice(0, 5)) lines.push(`    ${r.kind} ${r.name}  ${r.file}:${r.line}`);
   }
   if (a.id) lines.push(`  callers by file: pai code result ${a.id} [symbol] [--file path]  (MCP: code_result)`);
   return lines.join("\n");
@@ -142,11 +150,36 @@ export async function loggedGraphBlock(tool: string, cwd: string, run: () => Pro
   }
 }
 
-export async function graphBlockFor(output: string, cwd: string, query: GraphQuery, defaultFile?: string): Promise<string | null> {
+/** A few matched line texts of a grep result (the context the relevance ranking embeds). */
+export function matchContext(output: string, max = 8): string {
+  const out: string[] = [];
+  for (const raw of output.split("\n")) {
+    const m = /^(?:.+?:)?\d+:(.*)$/.exec(raw);
+    const t = m?.[1]?.trim();
+    if (t && !isImportLine(t)) out.push(t.slice(0, 100));
+    if (out.length >= max) break;
+  }
+  return out.join(" ");
+}
+
+/** The pattern of a grep/rg argv: the -e/--regexp value, else the first non-option word. */
+export function patternOfArgs(argv: string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--") return argv[i + 1];
+    if ((a === "-e" || a === "--regexp") && argv[i + 1]) return argv[i + 1];
+    if (a.startsWith("--regexp=")) return a.slice(9);
+    if (/^-[ABCmgtTdD]$|^--(max-count|glob|type|file|after-context|before-context|context)$/.test(a)) { i++; continue; }
+    if (!a.startsWith("-")) return a;
+  }
+  return undefined;
+}
+
+export async function graphBlockFor(output: string, cwd: string, query: GraphQuery, defaultFile?: string, pattern?: string): Promise<string | null> {
   const locs = matchLocations(output, defaultFile);
   if (locs.length === 0) return null;
   try {
-    const a = await query(locs, cwd);
+    const a = await (pattern ? query(locs, cwd, { pattern, context: matchContext(output) }) : query(locs, cwd));
     return a ? formatGraphBlock(a) : null;
   } catch (e) {
     return `code graph unavailable: ${String((e as Error)?.message ?? e).split("\n")[0].slice(0, 200)}`;
@@ -175,13 +208,13 @@ function parseJsonText(r: unknown): unknown {
 }
 
 /** Live query through the daemon (code_grep_result: maps the matches, holds the full answer in memory, returns the summary + id). */
-export const daemonGraphQuery: GraphQuery = async (locs, cwd) => {
+export const daemonGraphQuery: GraphQuery = async (locs, cwd, hint) => {
   if (await startIndexOnce(cwd)) return { symbols: [], indexing: true };
   const { PaiClient } = await import("../../../daemon/ipc-client.js");
-  const r = await new PaiClient().call("code_grep_result", { root: cwd, owner: process.env.PAI_WORKER_ID ?? "", locs }, GRAPH_DEADLINE_MS);
-  const a = parseJsonText(r) as { id?: string | null; callerTotal?: number; fileTotal?: number; symbols?: GraphSymbol[] } | null;
+  const r = await new PaiClient().call("code_grep_result", { root: cwd, owner: process.env.PAI_WORKER_ID ?? "", locs, ...(hint?.pattern ? { pattern: hint.pattern, context: hint.context } : {}) }, GRAPH_DEADLINE_MS);
+  const a = parseJsonText(r) as { id?: string | null; callerTotal?: number; fileTotal?: number; symbols?: GraphSymbol[]; related?: GraphAnswer["related"] } | null;
   if (!a || !Array.isArray(a.symbols)) return { symbols: [] };
-  return { id: a.id ?? undefined, callerTotal: a.callerTotal, fileTotal: a.fileTotal, symbols: a.symbols };
+  return { id: a.id ?? undefined, callerTotal: a.callerTotal, fileTotal: a.fileTotal, symbols: a.symbols, related: a.related };
 };
 
 /**

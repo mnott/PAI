@@ -223,7 +223,13 @@ export interface PaiDaemonConfig {
   indexIntervalSecs: number;
 
   /** Session summaries: `model` = local (default) | <provider> | <provider>/<model> | haiku | sonnet. */
-  sessionSummary?: { model?: string };
+  sessionSummary?: {
+    model?: string;
+    /** Per-prompt topic-change detection (topic-drift.ts). */
+    topicDrift?: { threshold?: number; minPrompts?: number; hysteresis?: number; minChars?: number; maxTokens?: number };
+    /** Incremental summary every N new prompts (default 8) and on a topic change. */
+    incrementalEvery?: number;
+  };
 
   /** Embedding schedule interval in seconds (default: 600 = 10 minutes) */
   embedIntervalSecs: number;
@@ -314,7 +320,7 @@ export interface PaiDaemonConfig {
   vaultIndex: VaultIndexConfig;
 
   /** Small bounded tasks on a small local model (src/workers/helper.ts); never the cloud. */
-  helper?: { enabled?: boolean; models?: string[]; timeoutMs?: number; maxInputChars?: number; ollamaUrl?: string; uses?: { toolErrors?: boolean; tldr?: boolean; gateSummary?: boolean } };
+  helper?: { enabled?: boolean; models?: string[]; timeoutMs?: number; maxInputChars?: number; ollamaUrl?: string; cloudFallback?: boolean; uses?: { toolErrors?: boolean; tldr?: boolean; gateSummary?: boolean } };
 
   /** Model router supervised by the daemon (src/router/supervisor.ts). */
   router: RouterConfig;

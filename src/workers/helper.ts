@@ -3,7 +3,7 @@
  *
  * `helperComplete({ task, input, maxTokens, timeoutMs })` sends one short prompt
  * to the first usable model of `helper.models` (default: apple-fm on the Neural
- * Engine, then ollama qwen3:8b) and returns the text, or null on timeout, error
+ * Engine, then GPU-backed role: helper providers when the GPU is idle, then the cloud fast model) and returns the text, or null on timeout, error
  * or when every model is down/busy: the caller then keeps its rule-based path.
  *
  * Low priority by construction: at most ONE helper request in flight in this
@@ -31,7 +31,7 @@ import { gpuReserved } from "./gpu-reserved.js";
 
 export interface HelperConfig {
   enabled: boolean;
-  /** Ordered: a provider name served by the router ("apple-fm") or "ollama:<model>". */
+  /** Ordered: a provider name served by the router ("apple-fm") or local provider with `role: helper`. An `ollama:` entry is ignored. */
   models: string[];
   /** Opt in: a provider that is a main worker model (no `role: helper`) may serve side jobs. Default false. */
   allowMain: boolean;
@@ -39,13 +39,19 @@ export interface HelperConfig {
   useModels: Record<string, string[]>;
   timeoutMs: number;
   maxInputChars: number;
+  /** Ollama base URL (last-resort GPU-tier fallback). */
   ollamaUrl: string;
+  /** Last resort after the local models: the cloud fast model through the router at low priority. Default true. */
+  cloudFallback: boolean;
   /** Per-use switches. */
   uses: { toolErrors: boolean; tldr: boolean; gateSummary: boolean; routeClass: boolean; reportCheck: boolean };
 }
 
 /** In a models list: every enabled local provider of workers.yaml marked `role: helper`. */
 export const HELPER_ROLE = "@helper";
+/** The cloud fast model a helper falls back to (router /v1/messages, priority low). */
+export const CLOUD_FAST_MODEL = "claude-haiku-5-5";
+export const CLOUD_SPEC = "cloud-fast";
 /** In a models list: the legacy small default ollama:qwen3:8b, only when that Ollama model is installed here. */
 export const HELPER_LEGACY = "@legacy";
 const LEGACY_SPEC = "ollama:qwen3:8b";
@@ -69,6 +75,7 @@ export const DEFAULT_HELPER: HelperConfig = {
   timeoutMs: 20_000,
   maxInputChars: 6000,
   ollamaUrl: "http://127.0.0.1:11434",
+  cloudFallback: true,
   uses: { toolErrors: true, tldr: true, gateSummary: true, routeClass: true, reportCheck: true },
 };
 
@@ -100,6 +107,7 @@ export function helperConfig(raw?: unknown): HelperConfig {
     timeoutMs: num(o.timeoutMs, DEFAULT_HELPER.timeoutMs),
     maxInputChars: num(o.maxInputChars, DEFAULT_HELPER.maxInputChars),
     ollamaUrl: typeof o.ollamaUrl === "string" && o.ollamaUrl ? o.ollamaUrl : DEFAULT_HELPER.ollamaUrl,
+    cloudFallback: bool(o.cloudFallback, true),
     uses: {
       toolErrors: useOn("toolErrors"),
       tldr: useOn("tldr"),
@@ -128,6 +136,14 @@ export interface WireRequest {
   headers: Record<string, string>;
   body: string;
   kind: "messages" | "ollama";
+  /** Which silicon answers: ane (apple-fm), gpu (local provider), cloud (router fast model). */
+  tier: HelperTier;
+}
+
+export type HelperTier = "ane" | "gpu" | "cloud";
+
+export function tierOf(spec: string): HelperTier {
+  return spec === "apple-fm" ? "ane" : spec === CLOUD_SPEC ? "cloud" : "gpu";
 }
 
 export interface HelperDeps {
@@ -142,13 +158,13 @@ export interface HelperDeps {
   routerModel?: (name: string) => string | null;
   /** Whether a router-served model is busy with a foreign request (default: the router's scheduler snapshot). */
   busy?: (name: string) => boolean;
-  /** Whether a runtime was stopped on purpose (`pai models stop`; default: its stopped marker under the PAI home). Never true for ollama: specs. */
+  /** Whether a runtime was stopped on purpose (`pai models stop`; default: its stopped marker under the PAI home). */
   stopped?: (name: string) => boolean;
   /** Whether the GPU is reserved (freeze or benchmark run; default: gpuReserved()). */
   gpuReserved?: () => boolean;
-  /** workers.yaml providers as name -> role (default: the workers config). */
   /** Whether an Ollama model tag is installed (default: its manifest exists under ~/.ollama). */
   ollamaInstalled?: (tag: string) => boolean;
+  /** workers.yaml providers as name -> role (default: the workers config). */
   providerRoles?: () => Record<string, "main" | "helper">;
 }
 
@@ -191,6 +207,11 @@ export interface HelperCall {
   /** Rejected calls: why the caller could not use the answer, and a short excerpt of it. */
   reason?: string;
   sample?: string;
+  /** Which tier answered or was tried: ane (apple-fm), gpu, cloud. */
+  tier?: HelperTier;
+  /** Prompt and answer size in chars. */
+  inChars?: number;
+  outChars?: number;
 }
 
 export function recordHelperCall(c: HelperCall, deps: HelperDeps = {}): void {
@@ -212,7 +233,7 @@ export function helperRejected(label: string, model: string, deps: HelperDeps = 
 
 /** Stopped runtime: the router holds the call until timeout and the cool-down is per process, so skip it at once. */
 function stoppedOnPurpose(spec: string, deps: HelperDeps): boolean {
-  if (spec.startsWith("ollama:")) return false;
+  if (spec === CLOUD_SPEC || spec.startsWith("ollama:")) return false;
   try {
     return deps.stopped ? deps.stopped(spec) : isRuntimeStopped(paiHomeDir(), spec);
   } catch {
@@ -248,17 +269,20 @@ function failKind(e: unknown): HelperFailKind {
 export interface HelperStats {
   /** Per model: requests in the last hour, median latency of the answered ones (ms), fallbacks. */
   models: Record<string, { perHour: number; medianMs: number | null; fallbacks: number }>;
+  /** Per use label: answered calls in the last hour, median latency (ms), share of calls not answered first-try by apple-fm. */
+  labels: Record<string, { perHour: number; p50Ms: number | null; fallbackRate: number }>;
 }
 
 export function helperStats(deps: HelperDeps = {}): HelperStats {
   const dir = logDirOf(deps);
-  const out: HelperStats = { models: {} };
+  const out: HelperStats = { models: {}, labels: {} };
   if (!dir) return out;
   const file = join(dir, HELPER_CALLS_FILE);
   try {
     if (!existsSync(file) || statSync(file).size > 20_000_000) return out;
     const since = (deps.now ?? Date.now)() - 3_600_000;
     const lat: Record<string, number[]> = {};
+    const lab: Record<string, { ms: number[]; fb: number; failTs: number }> = {};
     for (const line of readFileSync(file, "utf8").split("\n")) {
       if (!line) continue;
       let c: HelperCall;
@@ -271,12 +295,23 @@ export function helperStats(deps: HelperDeps = {}): HelperStats {
       const m = (out.models[c.model] ??= { perHour: 0, medianMs: null, fallbacks: 0 });
       if (c.kind === "skipped-short") continue;
       if (c.ms > 0 || c.ok) m.perHour += 1;
+      const L = c.label ? (lab[c.label] ??= { ms: [], fb: 0, failTs: -Infinity }) : undefined;
+      if (L && c.kind !== "rejected" && c.kind !== "busy-fallback" && !c.ok) L.failTs = c.ts;
+      if (L && c.ok) {
+        L.ms.push(c.ms);
+        const ane = (c.tier ?? (c.model === "apple-fm" ? "ane" : "gpu")) === "ane";
+        if (!ane || c.ts - L.failTs <= 60_000) L.fb += 1;
+      }
       if (!c.ok) m.fallbacks += 1;
       else (lat[c.model] ??= []).push(c.ms);
     }
     for (const [k, v] of Object.entries(lat)) {
       v.sort((a, b) => a - b);
       out.models[k].medianMs = v[Math.floor(v.length / 2)] ?? null;
+    }
+    for (const [k, v] of Object.entries(lab)) {
+      v.ms.sort((a, b) => a - b);
+      out.labels[k] = { perHour: v.ms.length, p50Ms: v.ms.length ? v.ms[Math.floor(v.ms.length / 2)] : null, fallbackRate: v.ms.length ? v.fb / v.ms.length : 0 };
     }
   } catch {
     /* none */
@@ -302,6 +337,7 @@ function wireFor(spec: string, req: HelperRequest, prompt: string, cfg: HelperCo
       url: `${cfg.ollamaUrl.replace(/\/$/, "")}/api/chat`,
       headers: { "content-type": "application/json" },
       kind: "ollama",
+      tier: "gpu",
       body: JSON.stringify({
         model: spec.slice("ollama:".length),
         stream: false,
@@ -311,8 +347,9 @@ function wireFor(spec: string, req: HelperRequest, prompt: string, cfg: HelperCo
       }),
     };
   }
-  const model = (deps.routerModel ?? localRouterModel)(spec);
-  if (!model) return null; // not a local provider: skipped, never cloud
+  const tier = tierOf(spec);
+  const model = tier === "cloud" ? CLOUD_FAST_MODEL : (deps.routerModel ?? localRouterModel)(spec);
+  if (!model) return null; // not a local provider: skipped, never an arbitrary cloud model
   let base = deps.routerUrl;
   if (!base) {
     try {
@@ -323,13 +360,14 @@ function wireFor(spec: string, req: HelperRequest, prompt: string, cfg: HelperCo
   }
   return {
     url: `${base}/v1/messages`,
-    headers: { "content-type": "application/json", "x-pai-priority": "low", "x-pai-session": "pai-helper", "x-pai-worker": "pai-helper" },
+    headers: { "content-type": "application/json", "x-pai-priority": "low", "x-pai-session": "pai-helper", "x-pai-worker": "pai-helper", "x-pai-caller": req.label || "helper" },
     kind: "messages",
+    tier,
     body: JSON.stringify({ model, max_tokens: maxTokens, temperature: 0, system: SYSTEM, messages: [{ role: "user", content: prompt }] }),
   };
 }
 
-function textOf(kind: WireRequest["kind"], raw: string): string | null {
+function textOf(raw: string, kind: WireRequest["kind"] = "messages"): string | null {
   try {
     const j = JSON.parse(raw) as Record<string, unknown>;
     let t = "";
@@ -381,6 +419,8 @@ function fetchWireSync(w: WireRequest, timeoutMs: number): string {
 
 interface Plan {
   prompt: string;
+  /** Shorter prompt (~40% of the input) for the one apple-fm retry after a context error. */
+  short: string;
   cfg: HelperConfig;
   specs: string[];
   start: number;
@@ -391,8 +431,10 @@ function plan(req: HelperRequest, deps: HelperDeps): Plan | null {
   if (!deps.config && process.env.VITEST) return null;
   const cfg = deps.config ?? helperConfig();
   if (!cfg.enabled) return null;
-  const prompt = `${req.task}\n\n---\n${truncateInput(req.input, cfg.maxInputChars, req.keep ?? "tail")}`;
-  return { prompt, cfg, specs: resolveHelperSpecs(req.label ?? "", cfg, deps).specs, start: (deps.now ?? Date.now)() };
+  const keep = req.keep ?? "tail";
+  const prompt = `${req.task}\n\n---\n${truncateInput(req.input, cfg.maxInputChars, keep)}`;
+  const short = `${req.task}\n\n---\n${truncateInput(req.input, Math.max(200, Math.floor(Math.min(req.input.length, cfg.maxInputChars) * 0.4)), keep)}`;
+  return { prompt, short, cfg, specs: orderedSpecs(req.label ?? "", cfg, deps), start: (deps.now ?? Date.now)() };
 }
 
 function providerRoles(deps: HelperDeps): Record<string, "main" | "helper"> {
@@ -410,7 +452,7 @@ function providerRoles(deps: HelperDeps): Record<string, "main" | "helper"> {
 
 /**
  * The ordered model specs one use may try: the use's own list, else `helper.models`. `@helper` expands to
- * the `role: helper` providers; `ollama:<model>` is the user's explicit small model; apple-fm is the
+ * the `role: helper` providers; an `ollama:` entry is ignored; apple-fm is the
  * built-in helper; any other provider only with `role: helper`, or when `allowMain` is set. A main
  * worker model never serves a side job by default (a context swap or slot taken just to classify).
  */
@@ -434,9 +476,32 @@ export function resolveHelperSpecs(label: string, cfg: HelperConfig, deps: Helpe
   return { specs, refused };
 }
 
-/** apple-fm runs on the Neural Engine; every other helper model (ollama:, local providers) is GPU-backed. */
+/** The attempt order: apple-fm (Neural Engine) always first, then GPU-backed specs, then the cloud fast model. */
+function orderedSpecs(label: string, cfg: HelperConfig, deps: HelperDeps): string[] {
+  const gpu = resolveHelperSpecs(label, cfg, deps).specs.filter((s) => s !== "apple-fm");
+  return ["apple-fm", ...gpu, ...(cfg.cloudFallback ? [CLOUD_SPEC] : [])];
+}
+
+export interface HelperRoute {
+  spec: string;
+  tier: HelperTier;
+  /** Why this step is skipped right now (gpu-reserved, busy, stopped, cooling-down), else absent. */
+  skip?: string;
+}
+
+/** Diagnostics: the ordered plan of one use (apple-fm, GPU specs when idle, cloud fast model) and what is skipped now. */
+export function helperRoutes(label: string, cfg: HelperConfig = helperConfig(), deps: HelperDeps = {}): HelperRoute[] {
+  const now = (deps.now ?? Date.now)();
+  return orderedSpecs(label, cfg, deps).map((spec) => {
+    const tier = tierOf(spec);
+    const skip = !usable(spec, now) ? "cooling-down" : stoppedOnPurpose(spec, deps) ? "stopped" : skipForGpu(spec, deps) ? "gpu-reserved" : tier !== "cloud" && engineBusy(spec, deps) ? "busy" : undefined;
+    return { spec, tier, ...(skip ? { skip } : {}) };
+  });
+}
+
+/** apple-fm runs on the Neural Engine; local providers are GPU-backed, the cloud fast model is neither. */
 function gpuBacked(spec: string): boolean {
-  return spec !== "apple-fm";
+  return tierOf(spec) === "gpu";
 }
 
 function skipForGpu(spec: string, deps: HelperDeps): boolean {
@@ -471,32 +536,18 @@ export async function helperComplete(req: HelperRequest, deps: HelperDeps = {}):
 export function helperCompleteSync(req: HelperRequest, deps: HelperDeps = {}): string | null {
   const p = plan(req, deps);
   if (!p) return null;
-  let out: string | null = null;
   const budget = p.cfg.timeoutMs;
   const deadline = p.start + budget;
   const now = deps.now ?? Date.now;
-  for (let i = 0; i < p.specs.length && !out; i++) {
+  for (let i = 0; i < p.specs.length; i++) {
     const spec = p.specs[i];
     if (!usable(spec, now()) || stoppedOnPurpose(spec, deps) || skipForGpu(spec, deps)) continue;
-    const w = wireFor(spec, req, p.prompt, p.cfg, deps);
-    if (!w) continue;
-    const t0 = now();
-    if (w.kind === "messages" && engineBusy(spec, deps)) {
-      recordHelperCall({ ts: t0, model: spec, label: req.label ?? "", ms: 0, ok: false, kind: "busy-fallback" }, deps);
-      continue;
-    }
-    const per = attemptBudget(deadline - t0, p.specs.length - i);
+    const per = attemptBudget(deadline - now(), p.specs.length - i);
     if (per < 500) break;
-    try {
-      const text = textOf(w.kind, fetchWireSync(w, per));
-      recordHelperCall({ ts: t0, model: spec, label: req.label ?? "", ms: now() - t0, ok: !!text, ...(text ? {} : { kind: "empty" as const }) }, deps);
-      if (text) out = text;
-    } catch (e) {
-      coolUntil.set(spec, now() + COOLDOWN_MS);
-      recordHelperCall({ ts: t0, model: spec, label: req.label ?? "", ms: now() - t0, ok: false, kind: failKind(e) }, deps);
-    }
+    const out = attemptSync(p, spec, req, deps, per);
+    if (out) return out;
   }
-  return out;
+  return null;
 }
 
 /**
@@ -509,30 +560,79 @@ function attemptBudget(remaining: number, modelsLeft: number): number {
   return modelsLeft > 1 ? Math.max(5000, Math.floor((remaining * 3) / 5)) : remaining;
 }
 
+/** The attempts of one spec: apple-fm gets ONE retry with the input cut to ~40% after an error (HTTP 400 "context too small" or a transport failure, not a timeout). */
+function promptsFor(p: Plan, spec: string): string[] {
+  return tierOf(spec) === "ane" && p.short !== p.prompt ? [p.prompt, p.short] : [p.prompt];
+}
+
+/** Log one attempt; returns true when the spec should stop (answered, timed out, or out of attempts). */
+function settle(spec: string, req: HelperRequest, deps: HelperDeps, t0: number, inChars: number, r: { text: string | null } | { err: unknown }, last: boolean): boolean {
+  const now = deps.now ?? Date.now;
+  const base = { ts: t0, model: spec, label: req.label ?? "", tier: tierOf(spec), inChars };
+  if ("err" in r) {
+    const kind = failKind(r.err);
+    recordHelperCall({ ...base, ms: now() - t0, ok: false, kind }, deps);
+    if (kind !== "timeout" && !last) return false;
+    // down, busy behind a normal-priority request (timed out) or failed: skip it for a while
+    coolUntil.set(spec, now() + COOLDOWN_MS);
+    return true;
+  }
+  recordHelperCall({ ...base, ms: now() - t0, ok: !!r.text, ...(r.text ? {} : { kind: "empty" as const }), outChars: r.text?.length ?? 0 }, deps);
+  return true;
+}
+
+function busySkip(spec: string, req: HelperRequest, deps: HelperDeps): boolean {
+  if (tierOf(spec) === "cloud" || !engineBusy(spec, deps)) return false;
+  recordHelperCall({ ts: (deps.now ?? Date.now)(), model: spec, label: req.label ?? "", ms: 0, ok: false, kind: "busy-fallback", tier: tierOf(spec) }, deps);
+  return true;
+}
+
+function attemptSync(p: Plan, spec: string, req: HelperRequest, deps: HelperDeps, per: number): string | null {
+  if (busySkip(spec, req, deps)) return null;
+  const prompts = promptsFor(p, spec);
+  for (let k = 0; k < prompts.length; k++) {
+    const w = wireFor(spec, req, prompts[k], p.cfg, deps);
+    if (!w) return null;
+    const t0 = (deps.now ?? Date.now)();
+    let r: { text: string | null } | { err: unknown };
+    try {
+      r = { text: textOf(fetchWireSync(w, per), w.kind) };
+    } catch (err) {
+      r = { err };
+    }
+    if (settle(spec, req, deps, t0, prompts[k].length, r, k === prompts.length - 1)) return "text" in r ? r.text : null;
+  }
+  return null;
+}
+
+async function attemptAsync(p: Plan, spec: string, req: HelperRequest, deps: HelperDeps, per: number, send: (w: WireRequest, t: number) => Promise<string>): Promise<string | null> {
+  if (busySkip(spec, req, deps)) return null;
+  const prompts = promptsFor(p, spec);
+  for (let k = 0; k < prompts.length; k++) {
+    const w = wireFor(spec, req, prompts[k], p.cfg, deps);
+    if (!w) return null;
+    const t0 = (deps.now ?? Date.now)();
+    let r: { text: string | null } | { err: unknown };
+    try {
+      r = { text: textOf(await send(w, per), w.kind) };
+    } catch (err) {
+      r = { err };
+    }
+    if (settle(spec, req, deps, t0, prompts[k].length, r, k === prompts.length - 1)) return "text" in r ? r.text : null;
+  }
+  return null;
+}
+
 async function run(p: Plan, req: HelperRequest, deps: HelperDeps, send: (w: WireRequest, t: number) => Promise<string>): Promise<string | null> {
   const now = deps.now ?? Date.now;
   const deadline = p.start + (req.timeoutMs ?? p.cfg.timeoutMs);
   for (let i = 0; i < p.specs.length; i++) {
     const spec = p.specs[i];
     if (!usable(spec, now()) || stoppedOnPurpose(spec, deps) || skipForGpu(spec, deps)) continue;
-    const w = wireFor(spec, req, p.prompt, p.cfg, deps);
-    if (!w) continue;
-    const t0 = now();
-    if (w.kind === "messages" && engineBusy(spec, deps)) {
-      recordHelperCall({ ts: t0, model: spec, label: req.label ?? "", ms: 0, ok: false, kind: "busy-fallback" }, deps);
-      continue;
-    }
-    const per = attemptBudget(deadline - t0, p.specs.length - i);
+    const per = attemptBudget(deadline - now(), p.specs.length - i);
     if (per < 500) break;
-    try {
-      const text = textOf(w.kind, await send(w, per));
-      recordHelperCall({ ts: t0, model: spec, label: req.label ?? "", ms: now() - t0, ok: !!text, ...(text ? {} : { kind: "empty" as const }) }, deps);
-      if (text) return text;
-    } catch (e) {
-      // down, busy behind a normal-priority request (timed out) or failed: skip it for a while
-      coolUntil.set(spec, now() + COOLDOWN_MS);
-      recordHelperCall({ ts: t0, model: spec, label: req.label ?? "", ms: now() - t0, ok: false, kind: failKind(e) }, deps);
-    }
+    const out = await attemptAsync(p, spec, req, deps, per, send);
+    if (out) return out;
   }
   return null;
 }
@@ -544,18 +644,18 @@ export function resetHelperState(): void {
 }
 
 /** Side-job uses (labels) that resolve a helper model. */
-export const HELPER_USES = ["alert", "tldr", "gate", "route", "report", "topic", "topic-shift"] as const;
+export const HELPER_USES = ["alert", "tldr", "gate", "route", "report", "topic", "topic-shift", "test-digest", "tool-compress", "diff-summary", "commit-draft", "bash-intent"] as const;
 
-/** Specs of a use that exist here: ollama:<m> entries and providers configured in workers.yaml (apple-fm only where its bridge is configured). */
+/** Specs of a use that exist here: providers configured in workers.yaml (apple-fm only where its bridge is configured). */
 export function configuredHelperSpecs(label: string, cfg: HelperConfig, deps: HelperDeps = {}): string[] {
   const roles = providerRoles(deps);
-  return resolveHelperSpecs(label, cfg, deps).specs.filter((s) => s.startsWith("ollama:") || s in roles);
+  return resolveHelperSpecs(label, cfg, deps).specs.filter((s) => s in roles);
 }
 
-/** Setup/doctor warning: no helper model at all (no apple-fm, no `role: helper` provider, no ollama entry). Null when fine or helpers are off. */
+/** Setup/doctor warning: no helper model at all (no apple-fm, no `role: helper` provider). Null when fine or helpers are off. */
 export function helperSetupWarning(cfg: HelperConfig = helperConfig(), deps: HelperDeps = {}): string | null {
   if (!cfg.enabled || HELPER_USES.some((u) => configuredHelperSpecs(u, cfg, deps).length)) return null;
-  return "no helper model: apple-fm is absent and no provider has `role: helper` in workers.yaml, so route classifier, TL;DR, topic and alert checks run on rules only. Add a small instruct model (0.6-4B, Ollama / llama.cpp / MLX) as a provider with `role: helper`; see docs/local-models/helper-model.md";
+  return "no helper model: apple-fm is absent and no provider has `role: helper` in workers.yaml, so route classifier, TL;DR, topic and alert checks run on rules only. Add a small instruct model (0.6-4B, llama.cpp / MLX) as a provider with `role: helper`; see docs/local-models/helper-model.md";
 }
 
 /** `pai worker helper-check`: which helper model each use resolves to, and why a listed one was refused. */
@@ -566,6 +666,11 @@ export function helperReport(cfg: HelperConfig = helperConfig(), deps: HelperDep
     const list = configuredHelperSpecs(u, cfg, deps);
     const refused = resolveHelperSpecs(u, cfg, deps).refused;
     lines.push(`  ${u.padEnd(7)} ${list.length ? list.join(" > ") : "none (rules only)"}${refused.length ? `   refused (main model, set role: helper or helper.allowMain): ${refused.join(", ")}` : ""}`);
+  }
+  const labels = Object.entries(helperStats(deps).labels);
+  if (labels.length) {
+    lines.push("per use, last hour: calls  p50  fallback");
+    for (const [k, v] of labels) lines.push(`  ${k.padEnd(13)} ${String(v.perHour).padStart(4)}  ${v.p50Ms === null ? "-" : `${v.p50Ms}ms`}  ${Math.round(v.fallbackRate * 100)}%`);
   }
   const w = helperSetupWarning(cfg, deps);
   if (w) lines.push(`warning: ${w}`);

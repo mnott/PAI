@@ -8,7 +8,7 @@
  */
 
 import type { Database } from "better-sqlite3";
-import { CODEGRAPH_SQLITE_SQL, CODE_SUMMARIES_SQLITE_SQL } from "./schema-sqlite.js";
+import { CODEGRAPH_SQLITE_SQL, CODE_SUMMARIES_SQLITE_SQL, CODE_EMBEDDINGS_SQLITE_SQL } from "./schema-sqlite.js";
 import { symbolFtsText } from "./fts.js";
 import { debugUnit } from "./yield.js";
 import { WITHDRAWN_RETENTION_MS } from "./store.js";
@@ -17,6 +17,7 @@ import { EdgeCarry, type OldEdge } from "./edges.js";
 
 /** rows (symbols + refs) per SQLite write transaction of a large file; ~10-30 ms each */
 const WRITE_CHUNK_ROWS = 150;
+import type { EmbeddingState, EmbeddingRow } from "./store.js";
 import type {
   CodeGraphStore, CodeFileRow, CodeGraphStats, FileRecord, RefRecord, RefRow, SymbolRecord,
   ResolvedRefRow, SymbolRow, TripleSpec, TripleRow, SummaryRow,
@@ -146,7 +147,40 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
       if (!has) this.db.exec(sql);
     }
     this.db.exec(CODE_SUMMARIES_SQLITE_SQL);
+    this.db.exec(CODE_EMBEDDINGS_SQLITE_SQL);
     this.ready = true;
+  }
+
+  async embeddingStates(repoRoot: string): Promise<EmbeddingState[]> {
+    this.ensure();
+    return (this.db.prepare("SELECT symbol_id, hash, backend_id FROM symbol_embeddings WHERE repo_root = ?").all(repoRoot) as Array<{ symbol_id: number; hash: string; backend_id: string }>)
+      .map((r) => ({ symbolId: r.symbol_id, hash: r.hash, backendId: r.backend_id }));
+  }
+
+  async embeddingRows(repoRoot: string, ids?: number[]): Promise<EmbeddingRow[]> {
+    this.ensure();
+    const map = (r: { symbol_id: number; hash: string; backend_id: string; vec: Buffer }): EmbeddingRow =>
+      ({ symbolId: r.symbol_id, hash: r.hash, backendId: r.backend_id, vec: new Uint8Array(r.vec.buffer.slice(r.vec.byteOffset, r.vec.byteOffset + r.vec.byteLength)) });
+    type R = { symbol_id: number; hash: string; backend_id: string; vec: Buffer };
+    if (!ids) return (this.db.prepare("SELECT * FROM symbol_embeddings WHERE repo_root = ?").all(repoRoot) as R[]).map(map);
+    const out: EmbeddingRow[] = [];
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      out.push(...(this.db.prepare(`SELECT * FROM symbol_embeddings WHERE repo_root = ? AND symbol_id IN (${chunk.map(() => "?").join(",")})`).all(repoRoot, ...chunk) as R[]).map(map));
+    }
+    return out;
+  }
+
+  async putEmbeddings(repoRoot: string, rows: EmbeddingRow[]): Promise<void> {
+    this.ensure();
+    const ins = this.db.prepare("INSERT OR REPLACE INTO symbol_embeddings (symbol_id, repo_root, hash, backend_id, vec) VALUES (?, ?, ?, ?, ?)");
+    this.db.transaction(() => { for (const r of rows) ins.run(r.symbolId, repoRoot, r.hash, r.backendId, Buffer.from(r.vec.buffer, r.vec.byteOffset, r.vec.byteLength)); })();
+  }
+
+  async deleteEmbeddings(repoRoot: string, ids: number[]): Promise<void> {
+    this.ensure();
+    const del = this.db.prepare("DELETE FROM symbol_embeddings WHERE repo_root = ? AND symbol_id = ?");
+    this.db.transaction(() => { for (const id of ids) del.run(repoRoot, id); })();
   }
 
   async upsertFile(repoRoot: string, file: FileRecord): Promise<{ fileId: number; brokenRefIds: number[] }> {

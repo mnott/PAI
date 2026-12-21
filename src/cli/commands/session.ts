@@ -1029,12 +1029,26 @@ export async function runLocalSession(o: {
   return r.status ?? 0;
 }
 
+/** `pai local accel`: every recorded host and its compute units (ANE / GPU / CPU). */
+async function runLocalAccel(json: boolean): Promise<number> {
+  const { readHostAccels, probeAccelerators, recordHostAccel } = await import("../../workers/accel-probe.js");
+  let hosts = await readHostAccels().catch(() => []);
+  if (!hosts.length) hosts = [await recordHostAccel().catch(() => probeAccelerators())];
+  if (json) { console.log(JSON.stringify(hosts, null, 2)); return 0; }
+  for (const h of hosts) {
+    const ane = h.ane.ok ? `ane${h.ane.coreml ? "+coreml" : ""}${h.ane.appleFm ? "+apple-fm" : ""}` : "no-ane";
+    const gpu = h.gpu.kind ? `${h.gpu.kind}${h.gpu.name ? ` (${h.gpu.name})` : ""}` : "no-gpu";
+    console.log(`${h.host}  ${ane}  ${gpu}  cpu x${h.cpu.cores}  probed ${new Date(h.ts).toISOString()}`);
+  }
+  return 0;
+}
+
 const LOCAL_DESCRIPTION =
   "Opens Claude Code in the current folder talking only to the local model, so work continues when the cloud subscription is exhausted. " +
   "The route goes through the PAI router; requests carry x-pai-interactive=1 and are served before queued worker requests on the same engine (never preempting one in flight). " +
   "The session runs a slim profile: guard hooks kept, heavy context injectors off. It loads your whole MCP server set (--mcp lean = aibroker + pai only) with tool definitions deferred behind tool search, so they do not fill the context; only aibroker and pai stay always-loaded. " +
   "The autocompact window is session.localContextTokens (default 262144, --context to override; never below 100000). Permission prompts are off (--dangerously-skip-permissions) unless --ask-permissions. " +
-  "--local <name> picks a specific running local model; --model overrides its default; everything after `--` goes to claude verbatim. No ANTHROPIC_API_KEY is ever passed.";
+  "`pai local accel [--json]` lists the recorded hosts and their compute units (ANE, GPU, CPU) instead. --local <name> picks a specific running local model; --model overrides its default; everything after `--` goes to claude verbatim. No ANTHROPIC_API_KEY is ever passed.";
 
 const localCommand: CommandDef = {
   name: "local",
@@ -1055,14 +1069,25 @@ export const localTop: CommandDef = {
   name: "local",
   summary: "Start a session on the running local model (= pai session --local)",
   description: LOCAL_DESCRIPTION,
-  args: [{ name: "NAME", summary: "A specific running local model (default: the one that resolves)" }],
-  options: LOCAL_FLAGS,
-  examples: ["pai local", "pai local --mcp lean --context 128k", "pai local --print-cmd", "pai local -- --continue"],
+  args: [{ name: "NAME", summary: "A specific running local model (default: the one that resolves); `ane` prints the last hour of ANE / GPU / cloud use, `accel` lists the accelerators per host" }],
+  options: [...LOCAL_FLAGS, { name: "json", type: "boolean" as const, default: false, summary: "pai local ane / accel: print JSON" }],
+  examples: ["pai local ane", "pai local ane --json", "pai local accel --json", "pai local", "pai local --mcp lean --context 128k", "pai local --print-cmd", "pai local -- --continue"],
   seeAlso: ["pai session --local", "pai worker local", "pai NAME --local"],
   aliasOf: "session --local",
   daily: true,
   passthrough: true,
-  run: (ctx) => runLocalSession({ opts: ctx.opts, rest: ctx.rest, name: ctx.args.NAME as string | undefined }),
+  run: async (ctx) => {
+    if (ctx.args.NAME === "ane") {
+      const { aneUsage, aneUsageLines } = await import("../../workers/ane-usage.js");
+      const { workersLogDir } = await import("../../workers/paths.js");
+      const { readWorkersSection } = await import("../../workers/config.js");
+      const u = aneUsage(Date.now(), { logDir: workersLogDir(readWorkersSection().workers) });
+      console.log(ctx.opts.json ? JSON.stringify(u, null, 2) : aneUsageLines(u).join("\n"));
+      return;
+    }
+    if (ctx.args.NAME === "accel") return runLocalAccel(ctx.opts.json === true || ctx.rest.includes("--json"));
+    return runLocalSession({ opts: ctx.opts, rest: ctx.rest, name: ctx.args.NAME as string | undefined });
+  },
 };
 
 // ---------------------------------------------------------------------------

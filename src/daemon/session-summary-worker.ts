@@ -49,6 +49,9 @@ import { storageBackend, daemonConfig } from "./daemon/state.js";
 import { recordSystemJobStart } from "../workers/pane-waiver.js";
 import { planSummarySpawn, DAEMON_LLM_ENV_MARKER, type ModelTier } from "../workers/daemon-llm.js";
 import { helperComplete } from "../workers/helper.js";
+import { observePrompt, takePendingShift, markSummarized, loadDriftState, topicDriftConfigFrom, type TopicDriftDeps } from "./topic-drift.js";
+import { loadStatus } from "../workers/status.js";
+import { loadConfig } from "./config.js";
 import { claudeProjectsDir, legacyConfigDir, paiHomePath, resolvePaiFile, migratePaiFile, type MigrateFileResult } from "../config/pai-home.js";
 import { findClaudeBinary } from "../memory/kg-extraction.js";
 import { addNoteSession } from "../session/note-sessions.js";
@@ -1602,4 +1605,181 @@ async function handleSessionSummaryNow(payload: SessionSummaryPayload): Promise<
   }
 
   process.stderr.write("[session-summary] Done.\n");
+}
+
+// ---------------------------------------------------------------------------
+// Incremental summaries (apple-fm first) and per-prompt topic drift
+// ---------------------------------------------------------------------------
+
+/** apple-fm's window is 8192 tokens: about 12k chars of transcript per chunk. */
+export const INCREMENTAL_CHUNK_CHARS = 12_000;
+/** Newest transcript text one incremental run looks at (older text is left to the compaction summary). */
+const INCREMENTAL_MAX_CHARS = 120_000;
+const INCREMENTAL_EVERY_DEFAULT = 8;
+const INCREMENTAL_MARK = "<!-- INCREMENTAL -->";
+
+const CHUNK_TASK =
+  "Summarize this part of a coding session transcript as 2-5 terse bullet points (what was asked, done, decided). " +
+  "Reply with the bullets only, each starting with '- '.";
+
+/** Split text into pieces of at most `size` chars, preferably at line breaks. */
+export function chunkText(text: string, size = INCREMENTAL_CHUNK_CHARS): string[] {
+  const out: string[] = [];
+  let rest = text;
+  while (rest.length > size) {
+    let cut = rest.lastIndexOf("\n", size);
+    if (cut < size / 2) cut = size;
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^\n/, "");
+  }
+  if (rest.trim()) out.push(rest);
+  return out;
+}
+
+/** "User: ..." / "Assistant: ..." text of the transcript from `fromOffset`; returns the next offset. */
+export function transcriptSince(jsonlPath: string, fromOffset: number): { text: string; endOffset: number } {
+  const parts: string[] = [];
+  const endOffset = scanLines(jsonlPath, fromOffset, (line) => {
+    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) return;
+    try {
+      const e = JSON.parse(line) as { type?: string; message?: { content?: unknown } };
+      if (e.type !== "user" && e.type !== "assistant") return;
+      const t = conversationText(e.message?.content);
+      if (t && !isNoise(t)) parts.push(`${e.type === "user" ? "User" : "Assistant"}: ${t.slice(0, 1500)}`);
+    } catch { /* skip */ }
+  });
+  return { text: parts.join("\n"), endOffset };
+}
+
+function incStateFile(): string {
+  return paiHomePath("summary-incremental.json");
+}
+function loadIncOffset(key: string): number {
+  try {
+    const f = incStateFile();
+    if (existsSync(f)) return (JSON.parse(readFileSync(f, "utf-8")) as Record<string, { offset: number }>)[key]?.offset ?? 0;
+  } catch { /* none */ }
+  return 0;
+}
+function saveIncOffset(key: string, offset: number): void {
+  try {
+    const f = incStateFile();
+    let all: Record<string, { offset: number; at: number }> = {};
+    try { if (existsSync(f)) all = JSON.parse(readFileSync(f, "utf-8")); } catch { /* fresh */ }
+    all[key] = { offset, at: Date.now() };
+    const cutoff = Date.now() - 7 * 24 * 3600_000;
+    for (const k of Object.keys(all)) if (all[k].at < cutoff) delete all[k];
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, JSON.stringify(all), "utf-8");
+  } catch { /* ignore */ }
+}
+
+/** The section label of a worker transcript: the topic of its status file (topic.ts). */
+export function workerSectionLabel(logDir: string, workerId: string): string | undefined {
+  try { return loadStatus(logDir, workerId)?.topic || undefined; } catch { return undefined; }
+}
+
+export interface IncrementalSession {
+  sessionId: string;
+  cwd: string;
+  transcriptPath?: string;
+  /** Section label to use when no topic change is pending (a worker's topic label). */
+  label?: string;
+  /** Note to append to; default: the session's own note. */
+  notePath?: string;
+}
+
+export interface IncrementalDeps {
+  helper?: typeof helperComplete;
+  /** Fallback summarizer (the sessionSummary.model path); default spawnSummarizer. */
+  fallback?: (prompt: string) => Promise<string | null>;
+  chunkChars?: number;
+  now?: () => Date;
+  drift?: TopicDriftDeps;
+}
+
+export interface IncrementalResult { ran: boolean; reason: string; chunks?: number; viaFallback?: number; section?: string }
+
+/**
+ * Summarize only the transcript text added since the last incremental mark, in chunks sized to
+ * apple-fm's context, and append the merged bullets to the session note: under a new
+ * "## Topic: <label> (<timestamp>)" heading when a topic change is pending (or the label
+ * changed), else to the current topic section. The existing sessionSummary.model path is used
+ * for a chunk only when the helper returns null.
+ */
+export async function incrementalSummary(session: IncrementalSession, deps: IncrementalDeps = {}): Promise<IncrementalResult> {
+  const { sessionId, cwd } = session;
+  const jsonl = session.transcriptPath ?? findLatestJsonl(cwd);
+  if (!jsonl || !existsSync(jsonl)) return { ran: false, reason: "no transcript" };
+  const notePath = session.notePath ?? loadSessionStates()[sessionId]?.note ?? findNoteBySessionId(findNotesDir(cwd).path, sessionId);
+  if (!notePath || !existsSync(notePath)) return { ran: false, reason: "no note" };
+
+  const from = loadIncOffset(sessionId);
+  const { text, endOffset } = transcriptSince(jsonl, from);
+  if (!text.trim()) { saveIncOffset(sessionId, endOffset); return { ran: false, reason: "no new text" }; }
+  const body = text.length > INCREMENTAL_MAX_CHARS ? text.slice(-INCREMENTAL_MAX_CHARS) : text;
+
+  const helper = deps.helper ?? helperComplete;
+  const fallback = deps.fallback ?? ((p: string) => spawnSummarizer(p, "haiku", configuredSummaryModel()));
+  const bullets: string[] = [];
+  let viaFallback = 0;
+  const chunks = chunkText(body, deps.chunkChars ?? INCREMENTAL_CHUNK_CHARS);
+  for (const chunk of chunks) {
+    let s = await helper({ label: "summary-chunk", maxTokens: 300, timeoutMs: 30_000, keep: "head", task: CHUNK_TASK, input: chunk }).catch(() => null);
+    if (s === null) {
+      viaFallback++;
+      s = await fallback(`${CHUNK_TASK}\n\n---\n${chunk}`).catch(() => null);
+    }
+    if (s && s.trim()) bullets.push(s.trim());
+  }
+  if (!bullets.length) return { ran: false, reason: "no summary produced", chunks: chunks.length, viaFallback };
+
+  const shift = takePendingShift(sessionId, deps.drift);
+  const label = shift?.label ?? session.label ?? "";
+  let content = readFileSync(notePath, "utf-8");
+  const lastHeading = [...content.matchAll(/^## Topic: (.+?) \(\d{4}-\d\d-\d\dT[^)]*\)$/gm)].pop()?.[1];
+  const needHeading = !content.includes(INCREMENTAL_MARK) || !!shift || (!!label && label !== lastHeading);
+  let add = "";
+  if (!content.includes(INCREMENTAL_MARK)) add += `\n${INCREMENTAL_MARK}\n`;
+  if (needHeading) add += `\n## Topic: ${label || "session"} (${(deps.now ?? (() => new Date()))().toISOString()})\n\n`;
+  add += `${bullets.join("\n")}\n`;
+  content = content.replace(/\n*$/, "\n") + add;
+  writeFileSync(notePath, redactSecrets(content), "utf-8");
+  saveIncOffset(sessionId, endOffset);
+  markSummarized(sessionId, deps.drift);
+  return { ran: true, reason: shift ? "topic shift" : "new prompts", chunks: chunks.length, viaFallback, section: needHeading ? label || "session" : undefined };
+}
+
+export interface PromptObservePayload {
+  sessionId: string;
+  cwd: string;
+  prompt: string;
+  transcriptPath?: string;
+}
+
+/**
+ * A user prompt reached the daemon: feed the topic-drift detector; on a change log it and
+ * summarize incrementally now, else every N prompts (sessionSummary.incrementalEvery, default 8).
+ */
+export async function handlePromptObserve(
+  p: PromptObservePayload,
+  deps: { drift?: TopicDriftDeps; incremental?: IncrementalDeps } = {}
+): Promise<{ changed: boolean; summarized: boolean }> {
+  if (!p.sessionId || !p.prompt) return { changed: false, summarized: false };
+  const cfg = (() => { try { return loadConfig(); } catch { return undefined; } })();
+  const drift: TopicDriftDeps = { config: topicDriftConfigFrom(cfg), ...(deps.drift ?? {}) };
+  const prevLabel = loadDriftState(p.sessionId, drift)?.label ?? "";
+  const r = await observePrompt(p.sessionId, p.prompt, drift);
+  if (r.changed) {
+    process.stderr.write(`[topic-shift] session=${p.sessionId} cosine=${(r.cosine ?? 0).toFixed(3)} label="${r.label}" prev="${r.prev ?? prevLabel}"\n`);
+  }
+  const every = Math.max(1, (cfg as { sessionSummary?: { incrementalEvery?: number } } | undefined)?.sessionSummary?.incrementalEvery ?? INCREMENTAL_EVERY_DEFAULT);
+  const due = (loadDriftState(p.sessionId, drift)?.sinceSummary ?? 0) >= every;
+  if (!r.changed && !due) return { changed: false, summarized: false };
+  const res = await incrementalSummary(
+    { sessionId: p.sessionId, cwd: p.cwd, transcriptPath: p.transcriptPath },
+    { ...(deps.incremental ?? {}), drift }
+  ).catch((e) => ({ ran: false, reason: String(e) }) as IncrementalResult);
+  process.stderr.write(`[session-summary] Incremental ${p.sessionId}: ${res.ran ? "ok" : "skipped"} (${res.reason})\n`);
+  return { changed: r.changed, summarized: res.ran };
 }

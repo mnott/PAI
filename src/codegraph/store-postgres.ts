@@ -14,6 +14,7 @@ import { sanitize } from "./sanitize.js";
 import { randomUUID } from "node:crypto";
 import { EdgeCarry, type OldEdge } from "./edges.js";
 import { WITHDRAWN_RETENTION_MS } from "./store.js";
+import type { EmbeddingState, EmbeddingRow } from "./store.js";
 import type {
   CodeGraphStore, CodeFileRow, CodeGraphStats, FileRecord, RefRow,
   ResolvedRefRow, SymbolRow, TripleSpec, TripleRow, SummaryRow,
@@ -110,6 +111,36 @@ export class PostgresCodeGraphStore implements CodeGraphStore {
   private ensure(): Promise<void> {
     if (!this.ready) this.ready = ensureCodeGraphSchemaPostgres(this.pool);
     return this.ready;
+  }
+
+  async embeddingStates(repoRoot: string): Promise<EmbeddingState[]> {
+    await this.ensure();
+    const r = await this.pool.query<{ symbol_id: string; hash: string; backend_id: string }>("SELECT symbol_id, hash, backend_id FROM symbol_embeddings WHERE repo_root = $1", [sanitize(repoRoot)]);
+    return r.rows.map((x) => ({ symbolId: Number(x.symbol_id), hash: x.hash, backendId: x.backend_id }));
+  }
+
+  async embeddingRows(repoRoot: string, ids?: number[]): Promise<EmbeddingRow[]> {
+    await this.ensure();
+    const r = ids
+      ? await this.pool.query<{ symbol_id: string; hash: string; backend_id: string; vec: Buffer }>("SELECT * FROM symbol_embeddings WHERE repo_root = $1 AND symbol_id = ANY($2::bigint[])", [sanitize(repoRoot), ids])
+      : await this.pool.query<{ symbol_id: string; hash: string; backend_id: string; vec: Buffer }>("SELECT * FROM symbol_embeddings WHERE repo_root = $1", [sanitize(repoRoot)]);
+    return r.rows.map((x) => ({ symbolId: Number(x.symbol_id), hash: x.hash, backendId: x.backend_id, vec: new Uint8Array(x.vec.buffer.slice(x.vec.byteOffset, x.vec.byteOffset + x.vec.byteLength)) }));
+  }
+
+  async putEmbeddings(repoRoot: string, rows: EmbeddingRow[]): Promise<void> {
+    await this.ensure();
+    for (const r of rows) {
+      await this.pool.query(
+        `INSERT INTO symbol_embeddings (symbol_id, repo_root, hash, backend_id, vec) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (symbol_id) DO UPDATE SET repo_root = EXCLUDED.repo_root, hash = EXCLUDED.hash, backend_id = EXCLUDED.backend_id, vec = EXCLUDED.vec`,
+        [r.symbolId, sanitize(repoRoot), r.hash, r.backendId, Buffer.from(r.vec.buffer, r.vec.byteOffset, r.vec.byteLength)],
+      );
+    }
+  }
+
+  async deleteEmbeddings(repoRoot: string, ids: number[]): Promise<void> {
+    await this.ensure();
+    if (ids.length) await this.pool.query("DELETE FROM symbol_embeddings WHERE repo_root = $1 AND symbol_id = ANY($2::bigint[])", [sanitize(repoRoot), ids]);
   }
 
   async upsertFile(repoRoot: string, file: FileRecord): Promise<{ fileId: number; brokenRefIds: number[] }> {

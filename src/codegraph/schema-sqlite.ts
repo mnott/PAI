@@ -151,3 +151,15 @@ CREATE TABLE IF NOT EXISTS code_summaries (
   PRIMARY KEY (repo_root, key)
 );
 `;
+
+/** Symbol embeddings for semantic search (src/codegraph/semantic.ts); vec = little-endian float32. */
+export const CODE_EMBEDDINGS_SQLITE_SQL = `
+CREATE TABLE IF NOT EXISTS symbol_embeddings (
+  symbol_id  INTEGER PRIMARY KEY,
+  repo_root  TEXT NOT NULL,
+  hash       TEXT NOT NULL,
+  backend_id TEXT NOT NULL,
+  vec        BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_symbol_embeddings_root ON symbol_embeddings(repo_root);
+`;

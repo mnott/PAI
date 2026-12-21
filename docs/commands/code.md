@@ -81,7 +81,7 @@ Find symbols by name
 pai code search QUERY... [options]
 ```
 
-Lists definitions whose name matches the query.
+Lists definitions whose name matches the query. A natural-language query (or one without a name hit) also lists "related by meaning" symbols when symbol embeddings exist (PAI_CODE_SEMANTIC=1 builds them on index).
 
 | Argument | Required | Description |
 |---|---|---|

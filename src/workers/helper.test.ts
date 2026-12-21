@@ -4,19 +4,18 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { RequestScheduler } from "../router/scheduler.js";
 import { readFileSync } from "node:fs";
-import { DEFAULT_HELPER, HELPER_CALLS_FILE, resolveHelperSpecs, configuredHelperSpecs, helperSetupWarning, helperReport, helperComplete, helperConfig, helperStats, resetHelperState, truncateInput, type HelperCall, type HelperDeps, type WireRequest } from "./helper.js";
+import { DEFAULT_HELPER, HELPER_CALLS_FILE, resolveHelperSpecs, configuredHelperSpecs, helperSetupWarning, helperReport, helperComplete, helperConfig, helperStats, resetHelperState, truncateInput, helperRoutes, type HelperCall, type HelperDeps, type WireRequest } from "./helper.js";
 import { gpuReserved } from "./gpu-reserved.js";
 import { classifyRouteAssisted } from "./route-classifier.js";
-import { parseProofVerdict, proofIsEmpty, routeSecondOpinion, cachedTldr, classifyAlert, cleanGateSummary, cleanTldr, parseAlertVerdict, resetTldrState, trimTldrInput } from "./helper-uses.js";
+import { testFailureDigest, extractTestFailure, compressToolOutput, diffSummary, commitMessageDraft, classifyBashIntent, parseProofVerdict, proofIsEmpty, routeSecondOpinion, cachedTldr, classifyAlert, cleanGateSummary, cleanTldr, parseAlertVerdict, resetTldrState, trimTldrInput } from "./helper-uses.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { helperPickTopic, parseTopicWord, pickTopicAsync, resolveTopic, resetTopicPickState, TOPIC_WORDS } from "./topic.js";
 
 const msg = (text: string): string => JSON.stringify({ content: [{ type: "text", text }] });
-const ollama = (text: string): string => JSON.stringify({ message: { content: text } });
 
 function deps(fetch: HelperDeps["fetch"], over: Partial<HelperDeps> = {}): HelperDeps {
   return {
-    config: { ...DEFAULT_HELPER, models: ["apple-fm", "ollama:qwen3:8b"] },
+    config: { ...DEFAULT_HELPER, models: ["apple-fm"] },
     logDir: mkdtempSync(join(tmpdir(), "helper-")),
     routerUrl: "http://127.0.0.1:1",
     routerModel: (n) => (n === "apple-fm" ? "apple-fm" : null),
@@ -80,29 +79,113 @@ describe("helperComplete", () => {
     expect(st.models["apple-fm"].fallbacks).toBe(0);
   });
 
-  it("returns null on timeout or error everywhere (no cloud fallback), counted as fallbacks", async () => {
+  it("returns null on timeout everywhere, counted as fallbacks; every url is the router, never 11434", async () => {
     const urls: string[] = [];
     const d = deps(async (w) => {
       urls.push(w.url);
       throw new Error("aborted");
     });
     expect(await helperComplete({ task: "t", input: "i" }, d)).toBeNull();
-    expect(urls.every((u) => u.includes("127.0.0.1"))).toBe(true);
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.every((u) => u.includes("127.0.0.1:1/") && !u.includes("11434"))).toBe(true);
     expect(helperStats(d).models["apple-fm"].fallbacks).toBe(1);
+    expect(helperStats(d).models["cloud-fast"].fallbacks).toBe(1);
   });
 
-  it("skips the GPU-backed fallback while the GPU is reserved, keeps apple-fm", async () => {
-    const kinds: string[] = [];
+  it("ANE first: with the GPU busy a GPU spec is never asked, apple-fm answers", async () => {
+    const tiers: string[] = [];
+    const cfg = { ...DEFAULT_HELPER, models: ["apple-fm", "small"] };
+    const d = deps(async (w) => (tiers.push(w.tier), msg("ane ok")), { config: cfg, gpuReserved: () => true, providerRoles: () => ({ small: "helper" }), routerModel: (n) => n });
+    expect(await helperComplete({ task: "t", input: "i", label: "topic" }, d)).toBe("ane ok");
+    expect(tiers).toEqual(["ane"]);
+    expect(callsOf(d)[0]).toMatchObject({ tier: "ane", label: "topic" });
+  });
+
+  it("GPU busy and apple-fm down: GPU spec skipped, the cloud fast model answers; GPU idle: the GPU spec is tried before the cloud", async () => {
+    const cfg = { ...DEFAULT_HELPER, models: ["apple-fm", "small"] };
+    const seen: string[] = [];
     const down = deps(async (w) => {
-      kinds.push(w.kind);
-      if (w.kind === "messages") throw new Error("down");
-      return ollama("from ollama");
-    }, { gpuReserved: () => true });
-    expect(await helperComplete({ task: "t", input: "i" }, down)).toBeNull();
-    expect(kinds).toEqual(["messages"]); // apple-fm tried, ollama never
+      seen.push(w.tier);
+      if (w.tier !== "cloud") throw new Error("down");
+      return msg("from cloud");
+    }, { config: cfg, gpuReserved: () => true, providerRoles: () => ({ small: "helper" }), routerModel: (n) => n });
+    expect(await helperComplete({ task: "t", input: "i" }, down)).toBe("from cloud");
+    expect(seen).not.toContain("gpu");
     resetHelperState();
-    const free = deps(async (w) => (w.kind === "messages" ? Promise.reject(new Error("down")) : ollama("from ollama")), { gpuReserved: () => false });
-    expect(await helperComplete({ task: "t", input: "i" }, free)).toBe("from ollama");
+    seen.length = 0;
+    const idle = deps(async (w) => {
+      seen.push(w.tier);
+      if (w.tier === "ane") throw new Error("down");
+      return msg(`from ${w.tier}`);
+    }, { config: cfg, gpuReserved: () => false, providerRoles: () => ({ small: "helper" }), routerModel: (n) => n });
+    expect(await helperComplete({ task: "t", input: "i" }, idle)).toBe("from gpu");
+    expect(seen.filter((t) => t !== "ane")).toEqual(["gpu"]);
+  });
+
+  it("apple-fm HTTP 400 (context too small): retried once with ~40% of the input, then answers", async () => {
+    const prompts: string[] = [];
+    const d = deps(async (w) => {
+      const p = String(JSON.parse(w.body).messages[0].content);
+      prompts.push(p);
+      if (prompts.length === 1) throw new Error("HTTP 400");
+      return msg("short ok");
+    });
+    const input = "x".repeat(5000);
+    expect(await helperComplete({ task: "t", input, label: "report", keep: "head" }, d)).toBe("short ok");
+    expect(prompts.length).toBe(2);
+    expect(prompts[1].length).toBeLessThan(prompts[0].length * 0.5);
+    expect(prompts[1]).toContain("truncated");
+    const c = callsOf(d);
+    expect(c.map((x) => [x.tier, x.ok])).toEqual([["ane", false], ["ane", true]]);
+    expect(c[1].inChars).toBe(prompts[1].length);
+    expect(c[1].outChars).toBe("short ok".length);
+  });
+
+  it("apple-fm fails twice: the cloud fast model answers via the router at low priority, tier cloud", async () => {
+    let cloud: WireRequest | undefined;
+    const d = deps(async (w) => {
+      if (w.tier === "ane") throw new Error("HTTP 400");
+      cloud = w;
+      return msg("cloud ok");
+    });
+    expect(await helperComplete({ task: "t", input: "x".repeat(500), label: "tldr" }, d)).toBe("cloud ok");
+    expect(callsOf(d).map((x) => x.tier)).toEqual(["ane", "ane", "cloud"]);
+    expect(cloud?.url).toBe("http://127.0.0.1:1/v1/messages");
+    expect(cloud?.headers["x-pai-priority"]).toBe("low");
+    expect(JSON.parse(cloud!.body).model).toMatch(/haiku/);
+  });
+
+  it("the apple-fm wire carries x-pai-caller = the use label", async () => {
+    let seen: WireRequest | undefined;
+    const d = deps(async (w) => ((seen = w), msg("ok")));
+    await helperComplete({ task: "t", input: "i", label: "topic-shift" }, d);
+    expect(seen?.headers["x-pai-caller"]).toBe("topic-shift");
+  });
+
+  it("ollama: entries are the last GPU-tier fallback; @legacy only when installed", async () => {
+    const c = helperConfig({ models: ["apple-fm", "ollama:qwen3:8b"] });
+    expect(c.ollamaUrl).toBe("http://127.0.0.1:11434");
+    const o = { providerRoles: () => ({}), gpuReserved: () => false, busy: () => false, stopped: () => false };
+    expect(resolveHelperSpecs("tldr", c, o).specs).toEqual(["apple-fm", "ollama:qwen3:8b"]);
+    const l = helperConfig({});
+    expect(resolveHelperSpecs("tldr", l, { ...o, ollamaInstalled: () => false }).specs).toEqual(["apple-fm"]);
+    expect(resolveHelperSpecs("tldr", l, { ...o, ollamaInstalled: (t) => t === "qwen3:8b" }).specs).toEqual(["apple-fm", "ollama:qwen3:8b"]);
+    expect(helperRoutes("tldr", c, o).map((r) => [r.spec, r.tier])).toEqual([["apple-fm", "ane"], ["ollama:qwen3:8b", "gpu"], ["cloud-fast", "cloud"]]);
+    let seen: WireRequest | undefined;
+    const d = deps(async (w) => {
+      if (w.kind === "messages") throw new Error("HTTP 500");
+      seen = w;
+      return JSON.stringify({ message: { content: "<think>x</think>hello" } });
+    }, { config: c, ...o });
+    expect(await helperComplete({ task: "t", input: "i", label: "tldr" }, d)).toBe("hello");
+    expect(seen?.url).toBe("http://127.0.0.1:11434/api/chat");
+    expect(JSON.parse(seen?.body ?? "{}").think).toBe(false);
+  });
+
+  it("helperRoutes lists the plan and why a step is skipped", () => {
+    const c = helperConfig({ models: ["apple-fm", "small"] });
+    const r = helperRoutes("route", c, { providerRoles: () => ({ small: "helper" }), gpuReserved: () => true, busy: () => false, stopped: () => false });
+    expect(r).toEqual([{ spec: "apple-fm", tier: "ane" }, { spec: "small", tier: "gpu", skip: "gpu-reserved" }, { spec: "cloud-fast", tier: "cloud" }]);
   });
 
   it("gpuReserved: a live pid in the marker reserves, a dead or absent one does not", () => {
@@ -130,20 +213,20 @@ describe("helperComplete", () => {
     let n = 0;
     const d = deps(async (w) => {
       n++;
-      if (w.kind === "messages") throw new Error("down");
-      return ollama("from ollama");
+      if (w.tier === "ane") throw new Error("down");
+      return msg("from cloud");
     });
-    expect(await helperComplete({ task: "t", input: "i" }, d)).toBe("from ollama");
+    expect(await helperComplete({ task: "t", input: "i" }, d)).toBe("from cloud");
     n = 0;
-    expect(await helperComplete({ task: "t", input: "i" }, d)).toBe("from ollama");
+    expect(await helperComplete({ task: "t", input: "i" }, d)).toBe("from cloud");
     expect(n).toBe(1); // apple-fm is cooling down, not retried
   });
 
   it("never routes a non-local provider name", async () => {
     let called = 0;
     const d = deps(async () => (called++, msg("x")), { config: { ...DEFAULT_HELPER, models: ["cloud-thing"] } });
-    expect(await helperComplete({ task: "t", input: "i" }, d)).toBeNull();
-    expect(called).toBe(0);
+    expect(await helperComplete({ task: "t", input: "i" }, d)).toBe("x");
+    expect(called).toBe(1); // apple-fm only: the non-local name was never sent
   });
 
   it("has at most one request in flight", async () => {
@@ -307,11 +390,11 @@ describe("uses fall back to rules", () => {
   it("cachedTldr trims its input and retries once inside the call when the model answers empty", async () => {
     const inputs: string[] = [];
     let n = 0;
-    // apple-fm answers empty (the real failure mode); the retry skips the cooling-down model and ollama answers
+    // apple-fm answers empty (the real failure mode); the retry skips the cooling-down model and the cloud answers
     const d = deps(async (w) => {
       inputs.push(String(w.body));
       n++;
-      return w.kind === "messages" ? msg("") : ollama("Trims the spec input. Retries an empty answer.");
+      return w.tier === "ane" ? msg("") : msg("Trims the spec input. Retries an empty answer.");
     });
     const spec = "Local worker rules:\n1. Type-check first.\n\nFix the TL;DR lane. " + LONG_SPEC;
     cachedTldr(d.logDir!, "job3", spec, d);
@@ -324,7 +407,7 @@ describe("uses fall back to rules", () => {
     expect(existsSync(join(d.logDir!, "job3.tldr"))).toBe(true);
     const st = helperStats(d);
     expect(st.models["apple-fm"].fallbacks).toBe(1); // the empty answer, kind "empty"
-    expect(st.models["ollama:qwen3:8b"].perHour).toBe(1);
+    expect(st.models["cloud-fast"].perHour).toBe(1);
   });
 
   it("cachedTldr still returns null when both attempts fail (helper down)", async () => {
@@ -334,10 +417,10 @@ describe("uses fall back to rules", () => {
     cachedTldr(d.logDir!, "job4", LONG_SPEC, d);
     await new Promise((r) => setTimeout(r, 50));
     expect(cachedTldr(d.logDir!, "job4", LONG_SPEC, d)).toBeNull();
-    // the retry skipped the cooling-down apple-fm and fell to ollama: one call per model, not two
+    // apple-fm: first try + its one truncated retry; the second ask skipped the cooling-down model; cloud: once per ask
     const by = callsOf(d);
-    expect(by.filter((c) => c.model === "apple-fm").length).toBe(1);
-    expect(by.filter((c) => c.model === "ollama:qwen3:8b").length).toBe(1);
+    expect(by.filter((c) => c.model === "apple-fm").length).toBe(2);
+    expect(by.filter((c) => c.model === "cloud-fast").length).toBe(1);
     expect(by.every((c) => c.ok === false && c.kind === "error")).toBe(true);
   });
 
@@ -462,28 +545,28 @@ describe("apple-fm rejections and contention (#31)", () => {
   it("a busy apple-fm is skipped at once (busy-fallback) and the next model answers", async () => {
     const urls: string[] = [];
     const d = deps(async (w) => {
-      urls.push(w.kind);
-      return JSON.stringify({ message: { content: "from ollama" } });
+      urls.push(w.tier);
+      return msg("from cloud");
     }, { busy: (n) => n === "apple-fm" });
-    expect(await helperComplete({ task: "t", input: "i", label: "tldr" }, d)).toBe("from ollama");
-    expect(urls).toEqual(["ollama"]);
+    expect(await helperComplete({ task: "t", input: "i", label: "tldr" }, d)).toBe("from cloud");
+    expect(urls).toEqual(["cloud"]);
     expect(callsOf(d)[0]).toMatchObject({ model: "apple-fm", ok: false, kind: "busy-fallback", ms: 0 });
   });
 
   it("a runtime stopped on purpose is skipped without a call or log line", async () => {
     const kinds: string[] = [];
     const d = deps(async (w) => {
-      kinds.push(w.kind);
-      return JSON.stringify({ message: { content: "from ollama" } });
+      kinds.push(w.tier);
+      return msg("from cloud");
     }, { busy: () => false, stopped: (n) => n === "apple-fm" });
-    expect(await helperComplete({ task: "t", input: "i", label: "tldr" }, d)).toBe("from ollama");
-    expect(kinds).toEqual(["ollama"]);
+    expect(await helperComplete({ task: "t", input: "i", label: "tldr" }, d)).toBe("from cloud");
+    expect(kinds).toEqual(["cloud"]);
     expect(callsOf(d).map((c) => c.model)).not.toContain("apple-fm");
   });
 
   it("only a stopped apple-fm: no fetch at all, null", async () => {
     let n = 0;
-    const d = deps(async () => { n++; return msg("x"); }, { config: { ...DEFAULT_HELPER, models: ["apple-fm"] }, stopped: () => true });
+    const d = deps(async () => { n++; return msg("x"); }, { config: { ...DEFAULT_HELPER, models: ["apple-fm"], cloudFallback: false }, stopped: () => true });
     expect(await helperComplete({ task: "t", input: "i" }, d)).toBeNull();
     expect(n).toBe(0);
   });
@@ -506,7 +589,7 @@ describe("route classifier and report check on apple-fm", () => {
   });
 
   it("the model may move a default-local task to the cloud, same shape", async () => {
-    const d = deps(async (w) => (w.kind === "messages" ? msg("cloud: touches several services") : ollama("local")));
+    const d = deps(async () => msg("cloud: touches several services"));
     const r = await classifyRouteAssisted(bounded, d);
     expect(r).toEqual({ where: "cloud", reason: "model: touches several services" });
     expect(callsOf(d)[0]).toMatchObject({ label: "route", model: "apple-fm", ok: true });
@@ -552,9 +635,8 @@ describe("helper model resolution (small side-job model)", () => {
   const roles = (r: Record<string, "main" | "helper">): Partial<HelperDeps> => ({ providerRoles: () => r });
 
   it("default order: apple-fm, then role: helper providers; main models never", () => {
-    const r = resolveHelperSpecs("route", cfg(), roles({ "apple-fm": "main", small: "helper", big: "main" }));
-    expect(r.specs).toEqual(["apple-fm", "small"]); // qwen3:8b not installed here: no legacy entry
-    expect(resolveHelperSpecs("route", cfg(), { ...roles({ small: "helper" }), ollamaInstalled: (t) => t === "qwen3:8b" }).specs).toEqual(["apple-fm", "small", "ollama:qwen3:8b"]);
+    const r = resolveHelperSpecs("route", cfg(), { ...roles({ "apple-fm": "main", small: "helper", big: "main" }), ollamaInstalled: () => false });
+    expect(r.specs).toEqual(["apple-fm", "small"]);
   });
 
   it("apple-fm absent + role helper: the helper provider serves", async () => {
@@ -565,7 +647,7 @@ describe("helper model resolution (small side-job model)", () => {
 
   it("apple-fm absent + none: skip (null), the main model is not asked", async () => {
     let asked = 0;
-    const d = deps(async () => (asked++, msg("x")), { config: cfg(), ...roles({ big: "main" }), routerModel: (n) => (n === "big" ? "big-model" : null) });
+    const d = deps(async () => (asked++, msg("x")), { config: { ...cfg(), cloudFallback: false }, ...roles({ big: "main" }), routerModel: (n) => (n === "big" ? "big-model" : null) });
     expect(await helperComplete({ task: "t", input: "i", label: "tldr" }, d)).toBeNull();
     expect(asked).toBe(0);
   });
@@ -577,19 +659,19 @@ describe("helper model resolution (small side-job model)", () => {
   });
 
   it("per-use override wins over helper.models", () => {
-    const c = cfg({ models: ["apple-fm"], uses: { tldr: { models: ["ollama:qwen3:1.7b"] }, routeClass: false } });
-    expect(resolveHelperSpecs("tldr", c, roles({})).specs).toEqual(["ollama:qwen3:1.7b"]);
+    const c = cfg({ models: ["apple-fm"], uses: { tldr: { models: ["small"] }, routeClass: false } });
+    expect(resolveHelperSpecs("tldr", c, roles({ small: "helper" })).specs).toEqual(["small"]);
     expect(resolveHelperSpecs("route", c, roles({})).specs).toEqual(["apple-fm"]);
     expect(c.uses.routeClass).toBe(false);
   });
 
   it("a busy or down helper is skipped at once and the next one answers", async () => {
-    const c = cfg({ models: ["apple-fm", "small", "ollama:tiny"] });
+    const c = cfg({ models: ["apple-fm", "small", "tiny"] });
     const d = deps(async () => msg("small"), { config: c, ...roles({ small: "helper" }), routerModel: (n) => n, busy: (n) => n === "apple-fm" });
     expect(await helperComplete({ task: "t", input: "i", label: "gate" }, d)).toBe("small");
     expect(callsOf(d).map((x) => [x.model, x.kind ?? "ok"])).toEqual([["apple-fm", "busy-fallback"], ["small", "ok"]]);
     resetHelperState();
-    const d2 = deps(async (w) => { if (w.kind === "messages") throw new Error("down"); return ollama("tiny"); }, { config: c, ...roles({ small: "helper" }), routerModel: (n) => n });
+    const d2 = deps(async (w) => { if (w.tier !== "cloud") throw new Error("down"); return msg("tiny"); }, { config: c, ...roles({ small: "helper" }), routerModel: (n) => n });
     expect(await helperComplete({ task: "t", input: "i", label: "gate" }, d2)).toBe("tiny");
   });
 });
@@ -602,23 +684,73 @@ describe("helper report and setup warning", () => {
     expect(helperSetupWarning(helperConfig({}), roles({ "apple-fm": "main" }))).toBeNull();
   });
   it("report names the model per use", () => {
-    const r = helperReport(helperConfig({ uses: { tldr: { models: ["ollama:q"] } } }), roles({ small: "helper" })).join("\n");
-    expect(r).toMatch(/tldr\s+ollama:q/);
+    const r = helperReport(helperConfig({ uses: { tldr: { models: ["q"] } } }), roles({ small: "helper", q: "helper" })).join("\n");
+    expect(r).toMatch(/tldr\s+q/);
     expect(r).toMatch(/route\s+small/);
   });
 });
 
-describe("legacy ollama:qwen3:8b default", () => {
-  it("no helper config, qwen3:8b installed: a failed apple-fm falls back to it", async () => {
-    const d = deps(async (w) => { if (w.kind === "messages") throw new Error("aborted"); return ollama("legacy ok"); }, {
-      config: helperConfig({}), providerRoles: () => ({ "apple-fm": "main" }), ollamaInstalled: (t) => t === "qwen3:8b",
-    });
-    expect(await helperComplete({ task: "t", input: "i", label: "tldr" }, d)).toBe("legacy ok");
-    expect(callsOf(d).map((x) => [x.model, x.ok])).toEqual([["apple-fm", false], ["ollama:qwen3:8b", true]]);
+describe("P5 coding helpers", () => {
+  beforeEach(() => resetHelperState());
+  const off = (): HelperDeps => deps(async () => { throw new Error("down"); });
+
+  it("per-label stats: calls, p50, fallback rate", async () => {
+    const d = deps(async () => msg("ok"));
+    await helperComplete({ task: "t", input: "i", label: "tldr" }, d);
+    const st = helperStats(d);
+    expect(st.labels.tldr.perHour).toBe(1);
+    expect(st.labels.tldr.fallbackRate).toBe(0);
+    expect(st.labels.tldr.p50Ms).not.toBeNull();
+    const f = deps(async (w) => { if (w.tier === "ane") throw new Error("down"); return msg("ok"); });
+    await helperComplete({ task: "t", input: "i", label: "gate" }, f);
+    expect(helperStats(f).labels.gate.fallbackRate).toBe(1);
+    expect(helperReport(DEFAULT_HELPER, f).join("\n")).toContain("per use");
   });
-  it("not installed: skipped, and the setup warning stays", () => {
-    const d: Partial<HelperDeps> = { providerRoles: () => ({}), ollamaInstalled: () => false };
-    expect(configuredHelperSpecs("tldr", helperConfig({}), d)).toEqual([]);
-    expect(helperSetupWarning(helperConfig({}), d)).toMatch(/no helper model/);
+
+  it("testFailureDigest extracts vitest and tsc facts without a model", async () => {
+    const out = "FAIL src/a.test.ts > x\nAssertionError: expected 'a' to be 'b'\n  Expected: \"b\"\n  Received: \"a\"\n ❯ src/a.test.ts:12:5";
+    const r = await testFailureDigest(out, off());
+    expect(r.location).toBe("src/a.test.ts:12");
+    expect(r.expected).toBe('"b"');
+    expect(r.received).toBe('"a"');
+    expect(r.summary).toContain("at src/a.test.ts:12");
+    expect(extractTestFailure("src/x.ts(3,4): error TS2322: no").firstError).toContain("TS2322");
+  });
+
+  it("compressToolOutput keeps error lines, falls back without a model", async () => {
+    const text = [...Array(400).fill("noise line here"), "ERROR: boom at x.ts:1", ...Array(400).fill("more noise"), "Tests: 1 failed"].join("\n");
+    const r = await compressToolOutput(text, "test", 2000, off());
+    expect(r.length).toBeLessThanOrEqual(2000);
+    expect(r).toContain("ERROR: boom");
+    expect(r).toContain("Tests: 1 failed");
+    expect(await compressToolOutput("short", "log", 100, off())).toBe("short");
+  });
+
+  it("diffSummary and commitMessageDraft fall back deterministically", async () => {
+    const diff = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-x\n+y\n+z\n";
+    const s = await diffSummary(diff, off());
+    expect(s.split("\n").length).toBeLessThanOrEqual(8);
+    expect(s).toContain("+2/-1");
+    const c = await commitMessageDraft(diff, "worker/fix-parser-2026", off());
+    expect(c.subject).toMatch(/^fix: /);
+    expect(c.subject.length).toBeLessThanOrEqual(72);
+    resetHelperState();
+    const ok = await commitMessageDraft(diff, "", deps(async () => msg("feat: add y\n\nbody line")));
+    expect(ok.subject).toBe("feat: add y");
+    resetHelperState();
+    const bad = await commitMessageDraft(diff, "", deps(async () => msg("Added y")));
+    expect(bad.subject).toMatch(/^chore: /);
+  });
+
+  it("classifyBashIntent: rules first, helper only for the unknown", async () => {
+    let calls = 0;
+    const d = deps(async () => { calls++; return msg("deploy"); });
+    expect(await classifyBashIntent("git status", d)).toBe("git-read");
+    expect(await classifyBashIntent("npx vitest run x", d)).toBe("test");
+    expect(await classifyBashIntent("rm -rf dist", d)).toBe("delete");
+    expect(await classifyBashIntent("git push origin main", d)).toBe("git-write");
+    expect(calls).toBe(0);
+    expect(await classifyBashIntent("./ship.sh prod", d)).toBe("deploy");
+    expect(await classifyBashIntent("./ship.sh prod", off())).toBe("other");
   });
 });

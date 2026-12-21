@@ -298,3 +298,164 @@ export function proofIsEmpty(proof: string, deps: HelperDeps = {}): boolean {
   }
   return v;
 }
+
+// ---- P5: coding helpers (apple-fm first; every one has a deterministic fallback) -------------
+
+/** ~8192 tokens of context is about 20k chars; leave room for the task text. */
+export const HELPER_MAX_CHARS = 18_000;
+
+function clip(s: string, max = HELPER_MAX_CHARS): string {
+  return s.length <= max ? s : `${s.slice(0, Math.floor(max / 2))}\n...[cut]...\n${s.slice(-Math.floor(max / 2))}`;
+}
+
+export interface TestFailureDigest {
+  firstError: string;
+  location: string | null;
+  expected: string | null;
+  received: string | null;
+  /** One-line phrasing (helper when available, else assembled from the fields). */
+  summary: string;
+}
+
+/** Deterministic extraction for vitest/jest/tsc/pytest/go output. */
+export function extractTestFailure(output: string): Omit<TestFailureDigest, "summary"> {
+  const lines = output.replace(/\x1b\[[0-9;]*m/g, "").split("\n");
+  let firstError = "";
+  let location: string | null = null;
+  let expected: string | null;
+  let received: string | null;
+  const errRe = /(AssertionError|TypeError|ReferenceError|SyntaxError|Error:|error TS\d+|^E\s+\w*Error|^--- FAIL|^FAIL\b|panic:|FAILED)/;
+  for (const l of lines) if (errRe.test(l)) { firstError = l.trim().replace(/^E\s+/, ""); break; }
+  const locRes = [/([\w./\\-]+\.(?:ts|tsx|js|jsx|mjs|py|go|swift|rs)):(\d+)(?::(\d+))?/, /\(([\w./\\-]+\.\w+):(\d+)(?:,\d+)?\)/];
+  for (const re of locRes) {
+    const m = lines.map((l) => re.exec(l)).find((x) => x && !/node_modules/.test(x[1]));
+    if (m) { location = `${m[1]}:${m[2]}`; break; }
+  }
+  const pick = (res: RegExp[]): string | null => {
+    for (const re of res) for (const l of lines) { const m = re.exec(l); if (m) return m[1].trim().slice(0, 200); }
+    return null;
+  };
+  expected = pick([/(?:^|\s)Expected:?\s+(.+)$/, /expected\s+(.+?)\s+(?:to|but|,|got)/i, /^E\s+assert .*==\s*(.+)$/]);
+  received = pick([/(?:^|\s)Received:?\s+(.+)$/, /\bgot:?\s+(.+)$/i, /but (?:got|received)\s+(.+)$/i]);
+  return { firstError: firstError.slice(0, 240), location, expected, received };
+}
+
+export async function testFailureDigest(output: string, deps: HelperDeps = {}): Promise<TestFailureDigest> {
+  const d = extractTestFailure(output);
+  const det = [d.firstError || "no error line found", d.location ? `at ${d.location}` : "", d.expected !== null ? `expected ${d.expected}` : "", d.received !== null ? `received ${d.received}` : ""].filter(Boolean).join("; ");
+  if (!d.firstError) return { ...d, summary: det };
+  const text = await helperComplete(
+    { label: "test-digest", maxTokens: 80, keep: "head", task: "Phrase this extracted test failure as ONE plain sentence of at most 30 words: what failed, where, expected vs received. Use only the facts given.", input: clip(det) },
+    deps
+  );
+  return { ...d, summary: text?.split("\n")[0].trim() || det };
+}
+
+const KEEP_LINE = /\b(error|warn(?:ing)?|fail(?:ed|ure)?|panic|exception|fatal|passed|tests?:|test files|duration|exit code|✗|✖|×)\b/i;
+
+/** Keep errors/warnings/summary lines verbatim; the helper summarizes the middle. Deterministic fallback: head and tail marker. */
+export async function compressToolOutput(text: string, kind: "build" | "test" | "log", maxChars: number, deps: HelperDeps = {}): Promise<string> {
+  if (text.length <= maxChars) return text;
+  const lines = text.split("\n");
+  const keep = new Set<number>();
+  lines.forEach((l, i) => { if (KEEP_LINE.test(l)) keep.add(i); });
+  for (let i = 0; i < 3; i++) { keep.add(i); keep.add(lines.length - 1 - i); }
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  let budget = Math.floor(maxChars * 0.7);
+  lines.forEach((l, i) => {
+    if (keep.has(i) && budget - l.length >= 0) { budget -= l.length + 1; kept.push(l); }
+    else if (!keep.has(i)) dropped.push(l);
+  });
+  let note = `[${dropped.length} ${kind} lines omitted]`;
+  if (dropped.length) {
+    const s = await helperComplete({ label: "tool-compress", maxTokens: 100, task: `Summarize these omitted ${kind} output lines in at most 2 short sentences.`, input: clip(dropped.join("\n"), 12_000) }, deps);
+    if (s) note = `[${kind} output, ${dropped.length} lines summarized: ${s.replace(/\s+/g, " ").slice(0, 300)}]`;
+  }
+  const out = `${note}\n${kept.join("\n")}`;
+  return out.length <= maxChars ? out : `${out.slice(0, maxChars - 20)}\n...[cut]`;
+}
+
+/** Local-model workers only: fold a long Bash result before it re-enters context. */
+export const TOOL_COMPRESS_MIN_CHARS = 6000;
+
+function diffFiles(diff: string): string[] {
+  return [...diff.matchAll(/^diff --git a\/(\S+) b\//gm)].map((m) => m[1]);
+}
+
+export function diffStat(diff: string): { files: string[]; added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const l of diff.split("\n")) {
+    if (l.startsWith("+") && !l.startsWith("+++")) added++;
+    else if (l.startsWith("-") && !l.startsWith("---")) removed++;
+  }
+  return { files: diffFiles(diff), added, removed };
+}
+
+function limitLines(s: string, n: number): string {
+  return s.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, n).join("\n");
+}
+
+/** <= 8 lines for L0 reviews and merge messages. */
+export async function diffSummary(diff: string, deps: HelperDeps = {}): Promise<string> {
+  const st = diffStat(diff);
+  const shown = st.files.slice(0, 6);
+  const det = `${st.files.length} file(s), +${st.added}/-${st.removed}\n${shown.join("\n")}${st.files.length > shown.length ? `\n... and ${st.files.length - shown.length} more` : ""}`;
+  if (!diff.trim()) return "empty diff";
+  const t = await helperComplete({ label: "diff-summary", maxTokens: 160, keep: "head", task: "Summarize this git diff in at most 8 short lines: what changed and why it matters. Plain lines, no markdown.", input: clip(diff) }, deps);
+  return t ? limitLines(t, 8) : limitLines(det, 8);
+}
+
+export interface CommitDraft {
+  subject: string;
+  body: string;
+}
+
+const CC_RE = /^(feat|fix|refactor|chore|docs|test|perf|build|ci|style)(\([^)]*\))?!?: \S/;
+
+export function deterministicCommit(diff: string, branchHint = ""): CommitDraft {
+  const st = diffStat(diff);
+  const hint = branchHint.replace(/^worker\//, "").replace(/[-_\d]{6,}.*$/, "").replace(/[-_]+/g, " ").trim();
+  const type = st.files.length && st.files.every((f) => /\.test\.|\/tests?\//.test(f)) ? "test" : st.files.length && st.files.every((f) => /\.md$|^docs\//.test(f)) ? "docs" : /^fix|bug/i.test(hint) ? "fix" : "chore";
+  const what = hint || (st.files.length === 1 ? `update ${st.files[0].split("/").pop()}` : `update ${st.files.length} files`);
+  return { subject: `${type}: ${what}`.slice(0, 72), body: `${st.files.length} file(s), +${st.added}/-${st.removed}` };
+}
+
+/** Conventional commit subject <= 72 chars plus a short body. */
+export async function commitMessageDraft(diff: string, branchHint = "", deps: HelperDeps = {}): Promise<CommitDraft> {
+  const det = deterministicCommit(diff, branchHint);
+  if (!diff.trim()) return det;
+  const t = await helperComplete({ label: "commit-draft", maxTokens: 160, keep: "head", task: `Write a git commit message for this diff${branchHint ? ` (branch: ${branchHint})` : ""}: first line a conventional commit subject ("type: description", type in feat|fix|refactor|chore|docs|test, at most 72 chars), a blank line, then at most 3 short body lines. No markdown, no attribution.`, input: clip(diff) }, deps);
+  if (!t) return det;
+  const [subject, ...rest] = t.split("\n");
+  const s = subject.trim().replace(/^["'`]|["'`]$/g, "");
+  if (!CC_RE.test(s) || s.length > 72) return det;
+  return { subject: s, body: limitLines(rest.join("\n"), 3) || det.body };
+}
+
+export type BashIntent = "read" | "build" | "test" | "git-read" | "git-write" | "install" | "network" | "delete" | "deploy" | "other";
+const BASH_INTENTS: BashIntent[] = ["read", "build", "test", "git-read", "git-write", "install", "network", "delete", "deploy", "other"];
+
+/** Deterministic classifier for known commands; null for the unknown. */
+export function classifyBashIntentRules(command: string): BashIntent | null {
+  const c = command.trim().replace(/^(?:[A-Z_][A-Z0-9_]*=\S+\s+)+/, "").replace(/^(?:sudo|time|env)\s+/, "");
+  if (/\b(rm|rmdir|unlink|trash)\b|git\s+clean\b|git\s+branch\s+-D/.test(c)) return "delete";
+  if (/^git\s+(status|log|diff|show|branch|blame|ls-files|rev-parse|remote|describe|stash\s+list|config\s+--get)\b/.test(c)) return "git-read";
+  if (/^git\s+(add|commit|push|pull|merge|rebase|checkout|switch|reset|stash|tag|cherry-pick|fetch|clone|restore|mv|rm)\b/.test(c)) return "git-write";
+  if (/\b(deploy|kubectl\s+apply|terraform\s+apply|docker\s+push|fly\s+deploy|vercel|npm\s+publish|pai\s+release)\b/.test(c)) return "deploy";
+  if (/^(npm|pnpm|yarn|bun)\s+(i|install|add|ci)\b|^(pip3?|uv|brew|cargo)\s+(install|add)\b|^go\s+(get|install)\b|^apt(-get)?\s+install\b/.test(c)) return "install";
+  if (/\b(vitest|jest|pytest|mocha)\b|^go\s+test\b|^cargo\s+test\b|^(npm|pnpm|yarn|bun)\s+(run\s+)?test\b|^swift\s+test\b/.test(c)) return "test";
+  if (/\b(tsc|tsdown|webpack|vite\s+build|esbuild|make|xcodebuild)\b|^go\s+build\b|^cargo\s+build\b|^swift\s+build\b|^(npm|pnpm|yarn|bun)\s+run\s+(build|lint)\b/.test(c)) return "build";
+  if (/^(curl|wget|ssh|scp|rsync|nc|ping|gh|dig)\b/.test(c)) return "network";
+  if (/^(ls|cat|head|tail|wc|grep|rg|find|stat|file|pwd|echo|which|sed\s+-n|jq|tree|du|df|ps|date|diff)\b/.test(c)) return "read";
+  return null;
+}
+
+export async function classifyBashIntent(command: string, deps: HelperDeps = {}): Promise<BashIntent> {
+  const r = classifyBashIntentRules(command);
+  if (r) return r;
+  const t = await helperComplete({ label: "bash-intent", maxTokens: 8, keep: "head", task: `Classify this shell command with exactly one word from: ${BASH_INTENTS.join(", ")}.`, input: clip(command, 2000) }, deps);
+  const w = t?.toLowerCase().match(/[a-z-]+/)?.[0] as BashIntent | undefined;
+  return w && BASH_INTENTS.includes(w) ? w : "other";
+}

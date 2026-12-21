@@ -13,6 +13,8 @@ import { related, formatRelated, type Domain } from "../../codegraph/graph.js";
 import { explore, searchSymbols, callers, callees, impact, activityFor, symbolsAt } from "../../codegraph/api.js";
 import { requireRoot } from "../../codegraph/root-guard.js";
 import { findSummary } from "../../codegraph/summaries.js";
+import { rankGrepSymbols, relatedByMeaning, semanticSearch, isNaturalLanguage } from "../../codegraph/semantic.js";
+import { graphRoot } from "../../codegraph/api.js";
 import { putResultSet, getResultSet, renderResult, type ResultSymbol } from "../../codegraph/result-sets.js";
 
 function ok(text: string): ToolResult {
@@ -60,6 +62,16 @@ export async function toolCodeSearch(backend: StorageBackend, params: CodeSearch
   try {
     const root = await requireRoot(params.root);
     const hits = await searchSymbols(backend, root, params.query, params.limit);
+    // natural language, or no exact hit: append what the embeddings find (silent when no vectors/backend)
+    if (isNaturalLanguage(params.query) || hits.length === 0) {
+      const related = await semanticSearch(backend.codeGraph(), graphRoot(root), params.query, params.limit ?? 10).catch(() => []);
+      if (related.length) {
+        const seen = new Set(hits.map((h) => `${h.file}:${h.startLine}:${h.name}`));
+        const extra = related.filter((r) => !seen.has(`${r.symbol.file}:${r.symbol.startLine}:${r.symbol.name}`))
+          .map((r) => ({ name: r.symbol.qualifiedName || r.symbol.name, kind: r.symbol.kind, file: r.symbol.file, line: r.symbol.startLine, score: Math.round(r.score * 1000) / 1000 }));
+        if (extra.length) return ok(JSON.stringify({ hits, relatedByMeaning: extra }, null, 2));
+      }
+    }
     return ok(JSON.stringify(hits, null, 2));
   } catch (e) {
     return fail("code_search", e);
@@ -119,6 +131,9 @@ export interface CodeGrepResultParams {
   /** the worker that owns the held result */
   owner?: string;
   locs: Array<{ file: string; lines: number[]; importLines?: number[] }>;
+  /** the grep pattern and a few matched line texts: symbols are ranked by relevance to them */
+  pattern?: string;
+  context?: string;
 }
 
 /**
@@ -129,11 +144,26 @@ export async function toolCodeGrepResult(backend: StorageBackend, params: CodeGr
   try {
     const root = await requireRoot(params.root);
     const hits = await symbolsAt(backend, root, params.locs);
-    const symbols: ResultSymbol[] = hits.map((h) => ({
+    let symbols: ResultSymbol[] = hits.map((h) => ({
       name: h.symbol.name, kind: h.symbol.kind, file: h.symbol.file, line: h.symbol.startLine, importOnly: h.importOnly === true,
       callers: [...new Map(h.callers.map((c) => [`${c.file}:${c.line}`, c])).values()],
     }));
     if (symbols.length === 0) return ok(JSON.stringify({ id: null, symbols: [] }));
+    // relevance order + collision marks (bi-encoder + heuristics; semantic part skipped when no backend)
+    const collision = new Set<ResultSymbol>();
+    let related: Array<{ kind: string; name: string; file: string; line: number }> = [];
+    if (params.pattern) {
+      try {
+        const store = backend.codeGraph();
+        const rows = graphRoot(root);
+        const ranked = await rankGrepSymbols(store, rows, symbols.map((x, i) => ({
+          ...x, exported: hits[i].symbol.exported, callers: x.callers.length, id: hits[i].symbol.id, ref: x,
+        })), params.pattern, { context: params.context });
+        symbols = ranked.map((r) => r.item.ref);
+        for (const r of ranked) if (r.collision) collision.add(r.item.ref);
+        related = await relatedByMeaning(store, rows, params.pattern, new Set(symbols.map((x) => x.name)));
+      } catch (e) { if (process.env.PAI_DEBUG_SEMANTIC) console.error(e); }
+    }
     const set = putResultSet(params.owner ?? "", root, symbols);
     return ok(JSON.stringify({
       id: set.id,
@@ -142,7 +172,9 @@ export async function toolCodeGrepResult(backend: StorageBackend, params: CodeGr
       symbols: symbols.map((x) => ({
         name: x.name, kind: x.kind, file: x.file, line: x.line, importOnly: x.importOnly,
         callers: x.callers.length, callerFiles: new Set(x.callers.map((c) => c.file)).size,
+        ...(collision.has(x) ? { collision: true } : {}),
       })),
+      ...(related.length ? { related } : {}),
     }));
   } catch (e) {
     return fail("code_grep_result", e);

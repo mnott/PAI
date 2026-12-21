@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, appendFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { shouldSummarize, summarizedOffset, noteRenameTitle, capPrompt, extractFromJsonl, probeTopicShift, resetTopicProbeState, isDaemonLlmTranscript } from "./session-summary-worker.js";
+import { shouldSummarize, summarizedOffset, noteRenameTitle, capPrompt, extractFromJsonl, probeTopicShift, resetTopicProbeState, isDaemonLlmTranscript, incrementalSummary, chunkText } from "./session-summary-worker.js";
 import { planSummarySpawn, DAEMON_LLM_ENV_MARKER } from "../workers/daemon-llm.js";
+import { observePrompt } from "./topic-drift.js";
 import { enqueueDedupedPerSession, resetQueueForTests } from "./work-queue.js";
 
 const line = (type: string, text: string) =>
@@ -330,5 +331,105 @@ describe("pai notes audit (read-only)", () => {
     expect(kinds("0005")).toEqual([]);
     expect(readdirSync(dir).map((f) => rf(join(dir, f), "utf-8"))).toEqual(before);
     rmSync(root, { recursive: true });
+  });
+});
+
+describe("incremental summary", () => {
+  let dir: string;
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "inc-sum-"));
+    for (const k of ["PAI_HOME"]) saved[k] = process.env[k];
+    process.env.PAI_HOME = dir;
+  });
+  afterEach(() => {
+    for (const k of Object.keys(saved)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const mkSession = (n: number, textLen = 300) => {
+    const jsonl = join(dir, "t.jsonl");
+    let s = "";
+    for (let i = 0; i < n; i++) s += line(i % 2 ? "assistant" : "user", `message ${i} ${"w".repeat(textLen)}`);
+    writeFileSync(jsonl, s);
+    const note = join(dir, "note.md");
+    writeFileSync(note, "# Session 1: x\n\n## Next Steps\n");
+    return { jsonl, note };
+  };
+
+  it("chunkText splits at ~size on line breaks and loses nothing", () => {
+    const text = Array.from({ length: 50 }, (_, i) => `line ${i} ${"a".repeat(100)}`).join("\n");
+    const parts = chunkText(text, 1000);
+    expect(parts.length).toBeGreaterThan(5);
+    expect(parts.every((p) => p.length <= 1000)).toBe(true);
+    expect(parts.join("\n").replace(/\s+/g, "")).toBe(text.replace(/\s+/g, ""));
+  });
+
+  it("summarizes only text added since the last mark, in chunks, via the helper", async () => {
+    const { jsonl, note } = mkSession(40, 600);
+    const inputs: string[] = [];
+    const helper = async (r: { input: string; label?: string }) => { expect(r.label).toBe("summary-chunk"); inputs.push(r.input); return "- did a thing"; };
+    const r1 = await incrementalSummary({ sessionId: "s1", cwd: dir, transcriptPath: jsonl, notePath: note, label: "Router work" }, { helper, chunkChars: 5000 });
+    expect(r1.ran).toBe(true);
+    expect(r1.chunks).toBeGreaterThan(2);
+    expect(r1.viaFallback).toBe(0);
+    expect(inputs.every((i) => i.length <= 5000)).toBe(true);
+    const content = readFileSync(note, "utf-8");
+    expect(content).toContain("## Topic: Router work (");
+    expect((content.match(/- did a thing/g) ?? []).length).toBe(r1.chunks);
+
+    // nothing new: no call
+    inputs.length = 0;
+    const r2 = await incrementalSummary({ sessionId: "s1", cwd: dir, transcriptPath: jsonl, notePath: note, label: "Router work" }, { helper });
+    expect(r2.ran).toBe(false);
+    expect(inputs).toHaveLength(0);
+
+    // new text only: the earlier text is not summarized again, same label appends to the section
+    appendFileSync(jsonl, line("user", "brand new question about caching"));
+    const r3 = await incrementalSummary({ sessionId: "s1", cwd: dir, transcriptPath: jsonl, notePath: note, label: "Router work" }, { helper });
+    expect(r3.ran).toBe(true);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toContain("brand new question");
+    expect(inputs[0]).not.toContain("message 0 ");
+    expect((readFileSync(note, "utf-8").match(/^## Topic:/gm) ?? []).length).toBe(1);
+  });
+
+  it("a pending topic shift opens a new section with the label and a timestamp", async () => {
+    const { jsonl, note } = mkSession(4);
+    const drift = { dir: join(dir, "drift"), embed: async (t: string) => { const m = /\[(-?\d+)\]/.exec(t); const a = Number(m?.[1] ?? 0) * Math.PI / 180; return [Math.cos(a), Math.sin(a), 0]; }, helper: async () => "Caching layer design" };
+    const helper = async () => "- bullet";
+    for (const g of [0, 5, 10, 90, 92]) await observePrompt("s2", `a long enough prompt text [${g}]`, drift);
+    const r = await incrementalSummary({ sessionId: "s2", cwd: dir, transcriptPath: jsonl, notePath: note, label: "Old" }, { helper, drift });
+    expect(r.reason).toBe("topic shift");
+    expect(readFileSync(note, "utf-8")).toMatch(/## Topic: Caching layer design \(\d{4}-\d\d-\d\dT[\d:.]+Z\)/);
+  });
+
+  it("falls back to the sessionSummary.model path only when the helper returns null", async () => {
+    const { jsonl, note } = mkSession(4);
+    let fb = 0;
+    const r = await incrementalSummary(
+      { sessionId: "s3", cwd: dir, transcriptPath: jsonl, notePath: note },
+      { helper: async () => null, fallback: async () => { fb++; return "- from fallback"; } }
+    );
+    expect(r.viaFallback).toBe(1);
+    expect(fb).toBe(1);
+    expect(readFileSync(note, "utf-8")).toContain("- from fallback");
+
+    appendFileSync(jsonl, line("user", "one more message here"));
+    fb = 0;
+    const r2 = await incrementalSummary(
+      { sessionId: "s3", cwd: dir, transcriptPath: jsonl, notePath: note },
+      { helper: async () => "- helper ok", fallback: async () => { fb++; return "- nope"; } }
+    );
+    expect(r2.viaFallback).toBe(0);
+    expect(fb).toBe(0);
+  });
+
+  it("no summary at all leaves the note and the mark untouched", async () => {
+    const { jsonl, note } = mkSession(4);
+    const before = readFileSync(note, "utf-8");
+    const r = await incrementalSummary({ sessionId: "s4", cwd: dir, transcriptPath: jsonl, notePath: note }, { helper: async () => null, fallback: async () => null });
+    expect(r.ran).toBe(false);
+    expect(readFileSync(note, "utf-8")).toBe(before);
   });
 });

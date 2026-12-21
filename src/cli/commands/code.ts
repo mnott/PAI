@@ -1,5 +1,6 @@
 /** `pai code ...`: the code graph of a repository (symbols, references, blast radius). */
 
+import { semanticSearch, isNaturalLanguage } from "../../codegraph/semantic.js";
 import { OPT, CliError, type CommandDef, type OptDef, type RunContext } from "../define.js";
 import { getStorageBackend } from "../../storage/factory.js";
 import * as cg from "../../codegraph/api.js";
@@ -111,7 +112,7 @@ export const codeCommand: CommandDef = {
     {
       name: "search",
       summary: "Find symbols by name",
-      description: "Lists definitions whose name matches the query.",
+      description: "Lists definitions whose name matches the query. A natural-language query (or one without a name hit) also lists \"related by meaning\" symbols when symbol embeddings exist (PAI_CODE_SEMANTIC=1 builds them on index).",
       args: [{ name: "QUERY", summary: "Part of a symbol name", required: true, variadic: true }],
       options: [root, limit, json],
       examples: ["pai code search tunnel", "pai code search Storage --limit 5 --json"],
@@ -120,7 +121,21 @@ export const codeCommand: CommandDef = {
         const backend = await getStorageBackend();
         const r = rootOf(ctx);
         const hits = await cg.searchSymbols(backend, r, words(ctx, "QUERY"), num(ctx.opts.limit));
+        const query = words(ctx, "QUERY");
+        const related = isNaturalLanguage(query) || hits.length === 0
+          ? await semanticSearch(backend.codeGraph(), cg.graphRoot(r), query, num(ctx.opts.limit) ?? 10).catch(() => [])
+          : [];
+        const seen = new Set(hits.map((h) => `${h.file}:${h.startLine}:${h.name}`));
+        const extra = related.filter((x) => !seen.has(`${x.symbol.file}:${x.symbol.startLine}:${x.symbol.name}`));
+        if (ctx.opts.json && extra.length) {
+          console.log(JSON.stringify({ hits, relatedByMeaning: extra.map((x) => ({ name: x.symbol.qualifiedName, kind: x.symbol.kind, file: x.symbol.file, line: x.symbol.startLine, score: x.score })) }, null, 2));
+          return;
+        }
         print(ctx, hits, hits.map(sym));
+        if (extra.length) {
+          console.log("\nrelated by meaning:");
+          for (const x of extra) console.log(`  ${x.symbol.kind} ${x.symbol.qualifiedName}  ${x.symbol.file}:${x.symbol.startLine}  (${x.score.toFixed(2)})`);
+        }
       },
     },
     {

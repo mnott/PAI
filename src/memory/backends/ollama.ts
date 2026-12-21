@@ -12,6 +12,7 @@
 import { defaults } from "../../daemon/config.js";
 import type { EmbeddingBackend } from "./types.js";
 import { LOCAL_PROBE_TIMEOUT_MS } from "../../utils/timeouts.js";
+import { logEmbedCall } from "./embed-log.js";
 import { brokenRunnerReason, EMBED_HEAL_MIN_GAP_MS, liveSelfHeal, type SelfHeal } from "./ollama-self-heal.js";
 
 /** The runtime name under models.runtimes that serves this backend. */
@@ -172,7 +173,10 @@ export function createOllamaBackend(
 
       const out: Float32Array[] = [];
       for (let i = 0; i < prepared.length; i += BATCH) {
-        for (const row of await post(prepared.slice(i, i + BATCH))) {
+        const tb = performance.now();
+        const rows = await post(prepared.slice(i, i + BATCH));
+        logEmbedCall(OLLAMA_ID, rows.length, performance.now() - tb);
+        for (const row of rows) {
           if (row.length !== dims) throw new Error(`Ollama model ${model} returned ${row.length}-dim vectors, expected ${dims}`);
           const v = Float32Array.from(row);
           let n = 0;
