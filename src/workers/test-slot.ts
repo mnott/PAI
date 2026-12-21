@@ -25,6 +25,8 @@ export interface SlotOptions {
   /** Receives the "waiting" line (once). */
   log?: (s: string) => void;
   pollMs?: number;
+  /** Sync waits only: repeat a "still waiting" line this often, ms (off when unset). */
+  heartbeatMs?: number;
   isAlive?: (pid: number) => boolean;
 }
 
@@ -123,12 +125,18 @@ const sleepSync = (ms: number): void => void Atomics.wait(new Int32Array(new Sha
 /** Takes a test slot, blocking (synchronously) until one is free. */
 export function acquireTestSlotSync(opts: SlotOptions = {}): SlotLease {
   const o = resolveOptions(opts);
+  const t0 = Date.now();
+  let lastBeat = t0;
   const log = opts.log ?? ((s: string) => void process.stderr.write(s));
   let announced = false;
   for (;;) {
     const r = tryAcquire(o);
     if ("release" in r) return r;
     if (!announced) log(`waiting for the test slot (held by ${r.heldBy})\n`);
+    else if (opts.heartbeatMs && Date.now() - lastBeat >= opts.heartbeatMs) {
+      lastBeat = Date.now();
+      log(`still waiting for the test slot (${Math.round((Date.now() - t0) / 1000)} s, held by ${r.heldBy})\n`);
+    }
     announced = true;
     sleepSync(opts.pollMs ?? POLL_MS);
   }

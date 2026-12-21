@@ -908,7 +908,7 @@ describe("merge lock per repo (APPS/PAI#45)", () => {
     rmSync(lockOf(repo));
     expect(await p).toContain("merged worker/m-one");
     spy.mockRestore();
-    expect(lines.filter((l) => l.startsWith("waiting for merge first (pid "))).toHaveLength(1);
+    expect(lines.filter((l) => /^\d\d:\d\d:\d\d waiting for the merge lock \(held by merge first, pid /.test(l))).toHaveLength(1);
     expect(existsSync(lockOf(repo))).toBe(false); // released
   });
 
@@ -1039,5 +1039,37 @@ describe("worker whose status.cwd is another repository's worker worktree", () =
     const st = { ...loadStatus(a.logDir, "l2")!, cwd: worktreePath(a.logDir, "l1") };
     const out = recordWorktree(a.logDir, st, { dir: worktreePath(a.logDir, "l2"), branch: "worker/l2", base: git(b.repo, ["rev-parse", "main"]), snapshot: false }, true);
     expect(realpathSync(out.cwd)).toBe(realpathSync(b.repo));
+  });
+});
+
+describe("merge prints one timestamped step line per step as it happens", () => {
+  const stamp = /^\d\d:\d\d:\d\d /;
+  const lockOf = (repo: string): string => join(repo, ".git", "pai-merge.lock");
+
+  it("lock wait: step lines and a still-waiting heartbeat appear while waiting, in order", async () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "m-steps");
+    writeFileSync(lockOf(repo), JSON.stringify({ pid: process.pid, id: "holder", started: Date.now() }));
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((l: unknown) => { lines.push(String(l)); });
+    let done = false;
+    const p = mergeWorker(logDir, "m-steps", { verifyTests: false, rebuild: false, cliRoot: null, lockPollMs: 10, lockHeartbeatMs: 60 }).then((r) => { done = true; return r; });
+    await new Promise((r) => setTimeout(r, 400));
+    // still waiting: the lines are already on stdout, not held back to the end
+    expect(done).toBe(false);
+    const during = [...lines];
+    rmSync(lockOf(repo));
+    await p;
+    spy.mockRestore();
+    const iStart = during.findIndex((l) => /merge m-steps \(/.test(l));
+    const iWait = during.findIndex((l) => /waiting for the merge lock \(held by merge holder/.test(l));
+    const iBeat = during.findIndex((l) => /still waiting \(\d+ s\) for the merge lock held by merge holder/.test(l));
+    expect(iStart).toBeGreaterThanOrEqual(0);
+    expect(iWait).toBeGreaterThan(iStart);
+    expect(iBeat).toBeGreaterThan(iWait);
+    for (const l of during) expect(l).toMatch(stamp);
+    const after = lines.slice(during.length);
+    expect(after.some((l) => /merge worker\/m-steps into .* … ok/.test(l))).toBe(true);
+    expect(lines[lines.length - 1]).toMatch(/merge m-steps: done$/);
   });
 });
