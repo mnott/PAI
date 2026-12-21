@@ -17,7 +17,7 @@ import { ensureNoindexTmp } from "./no-index.js";
 
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { removeScratch } from "./scratch.js";
+import { keepScratch, removeScratch } from "./scratch.js";
 import { provisionDeps as provisionDepsImpl } from "./deps.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, renameSync, cpSync, chmodSync, symlinkSync } from "node:fs";
@@ -596,6 +596,9 @@ export function recordWorktree(
     // a failed run with no commits leaves nothing to merge; the branch dies with the worktree
     for (const l of salvageNotes(s.cwd, info.dir, s.id)) console.log(l);
     removeWorktree(s.cwd, info.dir, true);
+    // removeWorktree moved the scratch and recorded it on the saved status; this save must keep it
+    const kept = loadStatus(logDir, s.id)?.scratchKept;
+    if (kept) s.scratchKept = kept;
     try {
       git(s.cwd, ["branch", "-D", info.branch]);
     } catch {
@@ -1121,8 +1124,23 @@ export function removeWorktree(cwd: string, dir: string, force: boolean): void {
   } catch {
     // best effort
   }
-  // one-time tests die with the tree: a worker's .pai-scratch/ (gitignored,
-  // never committed) is discarded here on merge, discard and gc alike
+  // a worker's .pai-scratch/ and $TMPDIR scratch (gitignored, never committed) are moved to
+  // <logDir>/scratch-kept/<id> on merge, discard and gc alike; `pai worker gc` drops them after 7 days
+  try {
+    const d = resolve(dir);
+    if (basename(dirname(d)) === "worktrees") {
+      const logDir = dirname(dirname(d));
+      const id = basename(d);
+      const kept = keepScratch(logDir, id, d);
+      if (kept) {
+        console.error(`scratch kept: ${kept}`);
+        const st = loadStatus(logDir, id);
+        if (st) saveStatus(logDir, { ...st, scratchKept: kept });
+      }
+    }
+  } catch {
+    // best effort
+  }
   try {
     rmSync(join(dir, ".pai-scratch"), { recursive: true, force: true });
   } catch {

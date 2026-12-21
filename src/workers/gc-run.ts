@@ -9,6 +9,7 @@ import { endProcesses, findWorktreeOrphans } from "./reap.js";
 import { gcMcpConfigs } from "./mcp.js";
 import { gcSettingsFiles } from "./settings-file.js";
 import { applyClean, scanClean } from "./clean.js";
+import { gcKeptScratch } from "./scratch.js";
 import { readWorkersSection } from "./config.js";
 import { formatKnowledge, gcPoolWorktrees, gcWorktrees, isPoolHostCmd, keepMarker } from "./worktree.js";
 
@@ -88,6 +89,7 @@ export async function runWorkerGc(logDir: string, o: WorkerGcOptions, out: (s: s
     }
   }
   archiveWorkerFiles(logDir, o.archiveAfterDays ?? readWorkersSection().workers.archiveAfterDays, dryRun, out);
+  for (const id of gcKeptScratch(logDir, 7, Date.now(), dryRun)) out(`${dryRun ? "would remove" : "removed"} kept scratch ${id} (older than 7 days)`);
   const done = res.filter((r) => r.archive);
   const kept = res.filter((r) => r.skipped);
   const files = done.reduce((n, r) => n + (r.salvaged?.filter((l) => l.startsWith("salvaged ")).length ?? 0), 0);
