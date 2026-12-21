@@ -300,6 +300,19 @@ describe("sleep-poll gate: per-step rule", () => {
     expect(verdict("Bash", 'while pgrep -f "[p]ai worker merge 123" >/dev/null; do sleep 5; done')).toBe("allow");
     expect(verdict("Bash", "pgrep -f foo")).toBe("allow");
   });
+  it("denies the until ! pgrep -qf / -fl / pkill -0 -f variants whose pattern is in the command, names kill -0", () => {
+    for (const c of [
+      'until ! pgrep -qf "pai worker merge 20261221-1207"; do sleep 3; done',
+      "until ! pgrep -fl 'pai worker merge 1207' >/dev/null; do sleep 3; done",
+      "while pgrep -f pai-merge-1207; do sleep 3; done # pai-merge-1207",
+      'while ! pkill -0 -f "pai worker merge 1207"; do sleep 3; done',
+    ]) {
+      const r = decideSleepPollGate({ tool_name: "Bash", tool_input: { command: c, run_in_background: true } }, {});
+      expect(r.decision, c).toBe("deny");
+      expect(JSON.stringify(r)).toContain("kill -0");
+    }
+    expect(verdict("Bash", 'until ! pgrep -qf "[p]ai worker merge 1207"; do sleep 3; done')).toBe("allow");
+  });
   it("denies a single sleep over 60s and a chained sleep sequence over 60s", () => {
     expect(verdict("Bash", "sleep 65")).toBe("deny");
     expect(verdict("Bash", "sleep 61; curl x")).toBe("deny");

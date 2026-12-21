@@ -339,7 +339,7 @@ export async function runInPane(o: PaneRunOptions): Promise<number> {
     writePaneRunStatus(o.logDir, { ...status, state: "failed", exit: 127 });
     return 127;
   }
-  let tail = "";
+  let lastNl = true;
   const feed = (c: Buffer): void => {
     const s = c.toString("utf8");
     try {
@@ -347,7 +347,8 @@ export async function runInPane(o: PaneRunOptions): Promise<number> {
     } catch {
       /* the log is a view */
     }
-    tail = (tail + s).split("\n").slice(-(panePolicy().tailLines + 1)).join("\n");
+    lastNl = s.endsWith("\n");
+    out(s); // tee: the caller's stdout (the harness output file) gets the child's output as it comes
   };
   child.stdout?.on("data", feed);
   child.stderr?.on("data", feed);
@@ -391,12 +392,12 @@ export async function runInPane(o: PaneRunOptions): Promise<number> {
   const took = fmtElapsed(Date.now() - status.startedMs);
   const footer = `[exit ${code}${signalled ? ` (${signalled})` : ""} after ${took}]`;
   try {
-    appendFileSync(logFile, `${tail.endsWith("\n") || !tail ? "" : "\n"}${footer}\n`, "utf8");
+    appendFileSync(logFile, `${lastNl ? "" : "\n"}${footer}\n`, "utf8");
   } catch {
     /* as above */
   }
   writePaneRunStatus(o.logDir, { ...status, state: code === 0 ? "done" : "failed", exit: code });
-  out(tail.replace(/\n+$/, "").split("\n").slice(-panePolicy().tailLines).join("\n") + `\n${footer}\n`);
+  out(`${lastNl ? "" : "\n"}${footer}\n`);
   return signalled ? 128 + ({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 } as Record<string, number>)[signalled] : code;
 }
 

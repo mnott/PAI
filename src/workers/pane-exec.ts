@@ -289,6 +289,15 @@ export class FrameReader {
   }
 }
 
+export const HEARTBEAT_QUIET_MS = 30_000;
+export const HEARTBEAT_TICK_MS = 5_000;
+/** The in-place line shown while a pane command prints nothing. */
+export function heartbeatText(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  const t = s >= 3600 ? `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+  return `… still running, ${t}, no output`;
+}
+
 export interface StartSpec {
   argv: string[];
   cwd?: string;
@@ -558,8 +567,44 @@ export async function runPaneExec(id: string, d: ExecDeps = {}): Promise<number>
     show = lines((l) => b.line(l));
     showErr = show;
   }
-  const render = await renderer(sp, id, show, showErr);
+  const render0 = await renderer(sp, id, show, showErr);
   const t0 = now();
+  // first lines: label, start time, command; then a one-line heartbeat while the child is silent
+  if (sp.statusLine?.kind === "run") {
+    show(`${sp.statusLine.label}\nstarted ${new Date(t0).toISOString().replace("T", " ").slice(0, 19)}\n$ ${sp.argv.join(" ").slice(0, 300)}\n`);
+  }
+  let lastOut = t0;
+  let beat = false;
+  const clearBeat = (): void => {
+    if (beat) out("\r\x1b[2K");
+    beat = false;
+  };
+  const beatTimer =
+    sp.statusLine?.kind === "run"
+      ? setInterval(() => {
+          if (now() - lastOut < HEARTBEAT_QUIET_MS) return;
+          out(`\r\x1b[2K${heartbeatText(now() - t0)}`);
+          beat = true;
+        }, HEARTBEAT_TICK_MS)
+      : null;
+  beatTimer?.unref();
+  const render = {
+    out: (c: Buffer): void => {
+      lastOut = now();
+      clearBeat();
+      render0.out(c);
+    },
+    err: (c: Buffer): void => {
+      lastOut = now();
+      clearBeat();
+      render0.err(c);
+    },
+    end: (): void => {
+      if (beatTimer) clearInterval(beatTimer);
+      clearBeat();
+      render0.end();
+    },
+  };
   const argv = sp.argv;
   try {
     child = spawn(argv[0], argv.slice(1), {
