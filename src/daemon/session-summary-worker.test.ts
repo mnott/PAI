@@ -433,3 +433,25 @@ describe("incremental summary", () => {
     expect(readFileSync(note, "utf-8")).toBe(before);
   });
 });
+
+describe("indexProjectNote (post-write index of a note outside the vault)", () => {
+  it("indexes the note into its owning project and a search finds it", async () => {
+    const { mkdtempSync: mk, mkdirSync: md, writeFileSync: wf } = await import("node:fs");
+    const { tmpdir: td } = await import("node:os");
+    const { join: j } = await import("node:path");
+    const { SQLiteBackend } = await import("../storage/sqlite.js");
+    const { openFederation } = await import("../storage/sqlite/federation-db.js");
+    const { indexProjectNote } = await import("./session-summary-worker.js");
+    const root = mk(j(td(), "pai-proj-"));
+    md(j(root, "Notes", "2026", "12"), { recursive: true });
+    const note = j(root, "Notes", "2026", "12", "0128 - 2026-12-21 - Ane Utilisation Spec.md");
+    wf(note, "# ANE utilisation spec\n\nCloud routing decision: zebrafinch scheduler wins.\n");
+    const backend = new SQLiteBackend(openFederation(j(mk(j(td(), "pai-db-")), "db.sqlite")));
+    const reg = { getProjectByRootPath: async (p: string) => (p === root ? { id: 7 } : null) };
+    const n = await indexProjectNote(backend, reg, note);
+    expect(n).toBeGreaterThan(0);
+    const hits = await backend.searchKeyword("zebrafinch", { projectIds: [7] } as never);
+    expect(hits.some((h) => h.path.includes("0128"))).toBe(true);
+    expect(await indexProjectNote(backend, { getProjectByRootPath: async () => null }, note)).toBeNull();
+  });
+});

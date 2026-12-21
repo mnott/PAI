@@ -27,8 +27,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, basename, dirname } from "node:path";
-import { openSync, readSync, closeSync, fstatSync } from "node:fs";
+import { join, basename, dirname, relative, isAbsolute } from "node:path";
+import { indexFileWithBackend } from "../memory/indexer/async.js";
+import { openSync, readSync, closeSync, fstatSync, realpathSync } from "node:fs";
 
 import {
   findNotesDir,
@@ -119,18 +120,63 @@ async function defaultPostWriteIndexer(notePath: string): Promise<{ chunks: numb
   const { indexVaultNote } = await import("../memory/vault/indexer.js");
   // The note is indexed directly (one file): the project pass never sees the vault,
   // and the vault pass walks 90k files, is rate-limited and defers while another pass runs.
-  let chunks = 0;
   const vaultPath = daemonConfig.vaultPath;
-  if (vaultPath && notePath.startsWith(vaultPath)) {
+  let chunks: number | null = null;
+  if (vaultPath && isUnder(vaultPath, notePath)) {
     let pid = daemonConfig.vaultProjectId;
     if (!pid) pid = (await st.registryBackend.getProjectByRootPath(vaultPath))?.id ?? 999;
     chunks = await indexVaultNote(st.storageBackend, pid, vaultPath, notePath);
   } else {
-    await sched.runIndex();
-    chunks = st.lastIndexPass?.chunks ?? 0;
+    chunks = await indexProjectNote(st.storageBackend, st.registryBackend, notePath);
+    if (chunks === null) {
+      // no registered project owns the path: the pass is the fallback (it may be held, then 0)
+      await sched.runIndex();
+      chunks = st.lastIndexPass?.chunks ?? 0;
+    }
   }
   await sched.runEmbed();
   return { chunks };
+}
+
+function realOrSelf(p: string): string {
+  try { return realpathSync(p); } catch { return p; }
+}
+
+/** True when `file` is inside `root` (compared literally and by real path: hard-linked trees differ in spelling). */
+function isUnder(root: string, file: string): boolean {
+  for (const [r, f] of [[root, file], [realOrSelf(root), realOrSelf(file)]] as const) {
+    const rel = relative(r, f);
+    if (rel && !rel.startsWith("..") && !isAbsolute(rel)) return true;
+  }
+  return false;
+}
+
+/**
+ * Index ONE written note into the project whose root contains it (the project pass is held while
+ * another index/embed run is active, so it cannot be relied on). Returns the chunks written,
+ * or null when no registered project owns the path.
+ */
+export async function indexProjectNote(
+  backend: import("../storage/interface.js").StorageBackend,
+  registry: { getProjectByRootPath(p: string): Promise<{ id: number } | null | undefined> },
+  notePath: string,
+): Promise<number | null> {
+  for (const file of new Set([notePath, realOrSelf(notePath)])) {
+    let dir = dirname(file);
+    for (;;) {
+      const row = await registry.getProjectByRootPath(dir).catch(() => null);
+      if (row) {
+        const rel = relative(dir, file);
+        const isNote = rel.startsWith("Notes/");
+        await indexFileWithBackend(backend, row.id, dir, rel, isNote ? "notes" : "content", isNote ? "session" : "topic");
+        return (await backend.getChunkIds(row.id, rel)).length;
+      }
+      const up = dirname(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+  }
+  return null;
 }
 
 function sessionStateFile(): string {
