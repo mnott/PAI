@@ -1,84 +1,128 @@
-import { describe, it, expect } from "vitest";
-import { graphGrepBlock, symbolsFromPattern, symbolFromPattern, symbolFromToolCall, type GraphQuery } from "./graph-grep.js";
+import { describe, it, expect, beforeAll } from "vitest";
+import { buildSync } from "esbuild";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { formatGraphBlock, graphBlockFor, grepResponseText, lineAddressed, matchLocations, type GraphQuery } from "./graph-grep.js";
+import { ensureGrepShimDir, withGrepShims } from "../../../workers/grep-shims.js";
 
-const answer: GraphQuery = async () => ({
-  defs: [{ file: "src/a.ts", line: 3, kind: "function" }],
-  callers: Array.from({ length: 15 }, (_, i) => ({ file: `src/c${i}.ts`, line: i + 1 })),
+const fake: GraphQuery = async (locs) => ({
+  symbols: [
+    { name: "isBenchmarkRun", kind: "function", file: "src/a.ts", line: 3, lines: locs[0].lines, callers: Array.from({ length: 40 }, (_, i) => ({ file: `src/c${i}.ts`, line: i + 1 })) },
+    { name: "isBenchmarkLabel", kind: "function", file: "src/b.ts", line: 9, lines: [], callers: [] },
+    { name: "a", kind: "const", file: "src/a.ts", line: 1, lines: [], callers: [] },
+    { name: "b", kind: "const", file: "src/a.ts", line: 2, lines: [], callers: [] },
+    { name: "c", kind: "const", file: "src/a.ts", line: 3, lines: [], callers: [] },
+    { name: "d", kind: "const", file: "src/a.ts", line: 4, lines: [], callers: [] },
+    { name: "e", kind: "const", file: "src/a.ts", line: 5, lines: [], callers: [] },
+  ],
 });
 
-describe("symbolFromPattern", () => {
-  it("accepts identifiers and declaration queries", () => {
-    expect(symbolFromPattern("handleFoo")).toBe("handleFoo");
-    expect(symbolFromPattern("export function handleFoo")).toBe("handleFoo");
-    expect(symbolFromPattern("function handleFoo")).toBe("handleFoo");
+describe("matchLocations", () => {
+  it("reads file:line: lines, groups by file, skips context lines", () => {
+    expect(matchLocations("src/a.ts:12:foo\nsrc/a.ts:15:bar\nsrc/b.ts:3:x\nsrc/b.ts-4-ctx\n--\n")).toEqual([
+      { file: "src/a.ts", lines: [12, 15] }, { file: "src/b.ts", lines: [3] },
+    ]);
   });
-  it("rejects regex and text", () => {
-    for (const p of ["handle.*Foo", "two words", "ab", "\\bfoo\\b", "foo("]) expect(symbolFromPattern(p)).toBeNull();
+  it("attributes bare line:text to the single searched file", () => {
+    expect(matchLocations("12:foo\n20:bar", "src/gate.ts")).toEqual([{ file: "src/gate.ts", lines: [12, 20] }]);
+    expect(matchLocations("12:foo")).toEqual([]);
   });
-});
-
-describe("symbolFromToolCall", () => {
-  it("reads Grep pattern and Bash grep/rg", () => {
-    expect(symbolFromToolCall("Grep", { pattern: "handleFoo" })).toBe("handleFoo");
-    expect(symbolFromToolCall("Bash", { command: "grep -rn handleFoo src" })).toBe("handleFoo");
-    expect(symbolFromToolCall("Bash", { command: "rg -n 'handleFoo' src" })).toBe("handleFoo");
-    expect(symbolFromToolCall("Bash", { command: "ls src" })).toBeNull();
+  it("finds nothing in non-line-addressed output", () => {
+    expect(matchLocations("src/a.ts\nsrc/b.ts\n3\n")).toEqual([]);
   });
 });
 
-describe("graphGrepBlock", () => {
-  it("appends a block of at most 25 lines with 10 callers for an identifier", async () => {
-    const b = await graphGrepBlock("Grep", { pattern: "handleFoo" }, "/x", answer);
+describe("lineAddressed", () => {
+  it("is false for -c -q -l -L and long forms", () => {
+    for (const a of [["-c", "x", "f"], ["-rl", "x"], ["-q", "x", "f"], ["-L", "x"], ["--count", "x"], ["--files-with-matches", "x"], ["--files"], ["-rnc", "x"]]) expect(lineAddressed(a)).toBe(false);
+  });
+  it("is true for -n and plain searches, also with -A/-e values", () => {
+    for (const a of [["-n", "x", "f"], ["-rn", "x", "."], ["-A3", "-n", "x"], ["-e", "a", "-n", "f"], ["x", "f"]]) expect(lineAddressed(a)).toBe(true);
+  });
+});
+
+describe("graph block from match lines (pattern never parsed)", () => {
+  it("lists every distinct symbol with all callers, no caps", async () => {
+    const out = "src/gate.ts:10:  if (isBenchmarkRun(x)) escalat()\nsrc/gate.ts:20:isBenchmarkLabel\n";
+    const b = await graphBlockFor(out, "/x", fake);
     expect(b).toContain("code graph:");
-    expect(b).toContain("src/a.ts:3");
-    expect(b).toContain("more: code_callers / code_impact handleFoo");
-    expect(b!.split("\n").length).toBeLessThanOrEqual(25);
-    expect(b).not.toContain("src/c10.ts");
+    expect(b).toContain("function isBenchmarkRun  src/a.ts:3");
+    expect(b).toContain("callers (40):");
+    expect(b).toContain("src/c39.ts:40");
+    expect(b).toContain("isBenchmarkLabel");
+    expect(b).toContain("const e  src/a.ts:5");
+    expect(b!.split("\n").length).toBeGreaterThan(25);
   });
-  it("leaves regex and text untouched", async () => {
-    expect(await graphGrepBlock("Grep", { pattern: "handle.*Foo" }, "/x", answer)).toBeNull();
-    expect(await graphGrepBlock("Bash", { command: "grep 'some text' f" }, "/x", answer)).toBeNull();
+  it("is null without matches or symbols", async () => {
+    expect(await graphBlockFor("nothing here", "/x", fake)).toBeNull();
+    expect(await graphBlockFor("a.ts:1:x", "/x", async () => ({ symbols: [] }))).toBeNull();
   });
-  it("logs one line on timeout and on error", async () => {
-    const lines: string[] = [];
-    const slow: GraphQuery = () => new Promise(() => undefined);
-    await graphGrepBlock("Grep", { pattern: "handleFoo" }, "/x", slow, 20, (l) => lines.push(l));
-    await graphGrepBlock("Grep", { pattern: "handleFoo" }, "/x", async () => { throw new Error("boom"); }, 20, (l) => lines.push(l));
-    expect(lines).toHaveLength(2);
-    expect(lines[0]).toContain("within 20 ms");
-    expect(lines[1]).toContain("boom");
+  it("reports an unreachable graph on one line", async () => {
+    const b = await graphBlockFor("a.ts:1:x", "/x", async () => { throw new Error("daemon not running\nstack"); });
+    expect(b).toBe("code graph unavailable: daemon not running");
   });
-  it("is silent on timeout, unknown symbol and errors", async () => {
-    const slow: GraphQuery = () => new Promise(() => undefined);
-    expect(await graphGrepBlock("Grep", { pattern: "handleFoo" }, "/x", slow, 30)).toBeNull();
-    expect(await graphGrepBlock("Grep", { pattern: "handleFoo" }, "/x", async () => ({ defs: [], callers: [] }))).toBeNull();
-    expect(await graphGrepBlock("Grep", { pattern: "handleFoo" }, "/x", async () => { throw new Error("x"); })).toBeNull();
+  it("says indexing for an unindexed tree", () => {
+    expect(formatGraphBlock({ symbols: [], indexing: true })).toContain("indexing");
   });
 });
 
-describe("alternations of identifiers", () => {
-  it("splits up to 4 plain identifiers, with optional word boundaries", () => {
-    expect(symbolsFromPattern("PAI_BENCH_GO|isBenchmarkRun|isBenchmarkLabel")).toEqual(["PAI_BENCH_GO", "isBenchmarkRun", "isBenchmarkLabel"]);
-    expect(symbolsFromPattern("\\b(fooBar|bazQux)\\b".replace("\\b(", "(").replace(")\\b", ")"))).toEqual(["fooBar", "bazQux"]);
-    expect(symbolsFromPattern("\\bfooBar\\b|\\bbazQux\\b")).toEqual(["fooBar", "bazQux"]);
-    expect(symbolsFromPattern("aaa|bbb|ccc|ddd|eee")).toEqual([]);
-    expect(symbolsFromPattern("foo.*|bar")).toEqual([]);
-    expect(symbolFromPattern("fooBar|bazQux")).toBeNull();
+describe("grepResponseText", () => {
+  it("reads string and object responses of the Grep tool", () => {
+    expect(grepResponseText("a:1:x")).toBe("a:1:x");
+    expect(grepResponseText({ mode: "content", content: "a:1:x" })).toBe("a:1:x");
+    expect(grepResponseText({ filenames: ["a"] })).toBe("");
   });
-  it("answers each part in parallel, one block per symbol, at most 25 lines", async () => {
-    const calls: string[] = [];
-    const q: GraphQuery = async (s) => { calls.push(s); return s === "noneSuch" ? { defs: [], callers: [] } : { defs: [{ file: `src/${s}.ts`, line: 1, kind: "function" }], callers: Array.from({ length: 15 }, (_, i) => ({ file: `src/c${i}.ts`, line: i })) }; };
-    const b = await graphGrepBlock("Grep", { pattern: "alphaOne|betaTwo|gammaThree|noneSuch" }, "/x", q);
-    expect(calls.sort()).toEqual(["alphaOne", "betaTwo", "gammaThree", "noneSuch"]);
-    expect(b).toContain("src/alphaOne.ts:1");
-    expect(b).toContain("src/betaTwo.ts:1");
-    expect(b).toContain("src/gammaThree.ts:1");
-    expect(b).not.toContain("noneSuch  ");
-    expect(b!.split("\n").length).toBeLessThanOrEqual(25);
-    expect(b!.match(/code graph:/g)).toHaveLength(1);
+});
+
+describe("grep shim: stdout and exit code identical to the real tool", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pai-shim-test-"));
+  writeFileSync(join(dir, "f.txt"), "alpha one\nbeta two\nalpha three\n");
+  const shim = join(dir, "grep-shim.mjs");
+  beforeAll(() => {
+    buildSync({ entryPoints: [join(process.cwd(), "src/hooks/ts/worker-shim/grep-shim.ts")], bundle: true, platform: "node", format: "esm", outfile: shim, external: ["onnxruntime-node", "@huggingface/transformers"], banner: { js: "import { createRequire as __r } from 'node:module';\nconst require = __r(import.meta.url);" }, logLevel: "silent" });
+  }, 60000);
+  const run = (args: string[], input?: string) => {
+    const real = spawnSync("grep", args, { cwd: dir, input, encoding: "utf8" });
+    const via = spawnSync(process.execPath, [shim, "/usr/bin/grep", ...args], { cwd: dir, input, encoding: "utf8", env: { ...process.env, PAI_WORKER: "" } });
+    return { real, via };
+  };
+  it.each([
+    [["-n", "alpha", "f.txt"]], [["-c", "alpha", "f.txt"]], [["-q", "alpha", "f.txt"]], [["-l", "alpha", "f.txt"]], [["zzz", "f.txt"]],
+  ])("grep %j", (args) => {
+    const { real, via } = run(args);
+    expect(via.stdout).toBe(real.stdout);
+    expect(via.status).toBe(real.status);
   });
-  it("says indexing once when the query reports an unindexed tree", async () => {
-    const b = await graphGrepBlock("Grep", { pattern: "alphaOne" }, "/x", async () => ({ defs: [], callers: [], indexing: true }));
-    expect(b).toContain("indexing");
+  it("passes stdin through", () => {
+    const { real, via } = run(["-n", "b"], "a\nb\nc\n");
+    expect(via.stdout).toBe(real.stdout);
+    expect(via.status).toBe(0);
+  });
+}, 120000);
+
+describe("shim dir", () => {
+  it("writes grep/egrep/fgrep/rg and a git shim that passes non-grep subcommands straight through", () => {
+    const base = mkdtempSync(join(tmpdir(), "pai-shimdir-"));
+    const bin = join(base, "bin"); mkdirSync(bin);
+    for (const t of ["grep", "egrep", "fgrep", "rg", "git"]) { writeFileSync(join(bin, t), "#!/bin/sh\n"); chmodSync(join(bin, t), 0o755); }
+    const script = join(base, "grep-shim.mjs"); writeFileSync(script, "");
+    const dir = join(base, "shims");
+    const env: NodeJS.ProcessEnv = { PATH: bin };
+    expect(ensureGrepShimDir(env, { shimScript: script, dir, node: "/n/node" })).toBe(dir);
+    const g = spawnSync("cat", [join(dir, "git")], { encoding: "utf8" }).stdout;
+    expect(g).toContain(`[ "$1" = grep ] || exec "${join(bin, "git")}" "$@"`);
+    expect(spawnSync("cat", [join(dir, "rg")], { encoding: "utf8" }).stdout).toContain(`exec "/n/node" "${script}" "${join(bin, "rg")}" "$@"`);
+    withGrepShims(env, { shimScript: script, dir, node: "/n/node" });
+    expect(env.PATH!.startsWith(dir)).toBe(true);
+    withGrepShims(env, { shimScript: script, dir, node: "/n/node" });
+    expect(env.PATH!.split(":").filter((p) => p === dir)).toHaveLength(1);
+    const off: NodeJS.ProcessEnv = { PATH: bin, PAI_GRAPH_GREP_AUGMENT: "0" };
+    withGrepShims(off, { shimScript: script, dir });
+    expect(off.PATH).toBe(bin);
+  });
+  it("is absent when the shim script is not built", () => {
+    expect(ensureGrepShimDir({ PATH: "/usr/bin" }, { shimScript: null })).toBeNull();
   });
 });

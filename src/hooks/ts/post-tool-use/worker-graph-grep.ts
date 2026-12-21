@@ -1,26 +1,33 @@
 #!/usr/bin/env node
 
 /**
- * worker-graph-grep.ts — PostToolUse Grep|Bash
+ * worker-graph-grep.ts — PostToolUse Grep
  *
- * Worker-only (PAI_WORKER=1): a Grep, or a Bash grep/rg, for a plain symbol
- * name gets a short "code graph:" block (definitions, up to 10 callers)
- * appended as additionalContext. ≤ 25 lines, ≤ 1 s; a timeout or failure logs one stderr line, adds nothing.
- * Off with workers.codeGraphGrepAugment: false (env PAI_GRAPH_GREP_AUGMENT=0).
+ * Worker-only (PAI_WORKER=1): the file:line match lines of a Grep result are
+ * mapped to the code graph (the symbols around/referenced at each match, with
+ * definitions and all callers) and appended as additionalContext. Driven by the
+ * result, never the pattern. Bash greps get the same through the PATH shim
+ * (grep-shim.ts). Off with workers.codeGraphGrepAugment: false (env PAI_GRAPH_GREP_AUGMENT=0).
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { isWorkerSession } from "../lib/worker-session.js";
-import { daemonGraphQuery, graphGrepBlock } from "../lib/graph-grep.js";
+import { daemonGraphQuery, graphBlockFor, grepResponseText } from "../lib/graph-grep.js";
 
 async function main(): Promise<void> {
   if (!isWorkerSession() || process.env.PAI_GRAPH_GREP_AUGMENT === "0") return;
   let raw = "";
   try { raw = process.stdin.isTTY ? "" : readFileSync(0, "utf8"); } catch { return; }
   if (!raw) return;
-  let j: { tool_name?: string; tool_input?: Record<string, unknown>; cwd?: string };
+  let j: { tool_name?: string; tool_input?: Record<string, unknown>; tool_response?: unknown; cwd?: string };
   try { j = JSON.parse(raw); } catch { return; }
-  const block = await graphGrepBlock(j.tool_name, j.tool_input, j.cwd ?? process.cwd(), daemonGraphQuery, undefined, (l) => process.stderr.write(l + "\n"));
+  if (j.tool_name !== "Grep") return;
+  const text = grepResponseText(j.tool_response);
+  if (!text) return;
+  const path = typeof j.tool_input?.path === "string" ? j.tool_input.path : undefined;
+  let defaultFile: string | undefined;
+  try { if (path && statSync(path).isFile()) defaultFile = path; } catch { /* a directory or missing */ }
+  const block = await graphBlockFor(text, j.cwd ?? process.cwd(), daemonGraphQuery, defaultFile);
   if (!block) return;
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: block } }) + "\n");
 }

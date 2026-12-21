@@ -625,3 +625,73 @@ export async function withdrawnRefs(
 ): Promise<WithdrawnRef[]> {
   return backend.codeGraph().listWithdrawn(graphRoot(root), opts);
 }
+
+export interface SymbolAtHit {
+  symbol: SymbolHit;
+  /** the matched lines (as given) that sit in or reference the symbol */
+  lines: number[];
+  callers: Array<{ file: string; line: number }>;
+}
+
+function treeTopOf(cwd: string): string {
+  return git1(cwd, ["rev-parse", "--show-toplevel"]) ?? cwd;
+}
+
+/**
+ * Batched location → symbol lookup for grep matches: for each (file, lines[]) the
+ * innermost symbol defined around each line plus the symbols the line references
+ * (resolved ref rows), each with its definition and ALL callers. Files may be
+ * absolute or relative to `cwd`; unknown files contribute nothing.
+ */
+export async function symbolsAt(
+  backend: StorageBackend,
+  cwd: string,
+  locs: Array<{ file: string; lines: number[] }>,
+): Promise<SymbolAtHit[]> {
+  await ensureFresh(backend, cwd);
+  const store = backend.codeGraph();
+  const start = resolve(cwd);
+  const rootAbs = graphRoot(start);
+  const top = treeTopOf(start);
+  const byKey = new Map<string, { symbol: SymbolHit; lines: Set<number> }>();
+  const add = (s: SymbolRow, line: number): void => {
+    const key = `${s.file}\0${s.startLine}\0${s.name}`;
+    const e = byKey.get(key) ?? { symbol: toHit(s), lines: new Set<number>() };
+    e.lines.add(line);
+    byKey.set(key, e);
+  };
+  const files = new Map<string, Set<number>>();
+  for (const l of locs) {
+    const abs = isAbsolute(l.file) ? l.file : resolve(start, l.file);
+    const rel = abs.startsWith(top + "/") ? abs.slice(top.length + 1) : abs.startsWith(rootAbs + "/") ? abs.slice(rootAbs.length + 1) : l.file;
+    const set = files.get(rel) ?? new Set<number>();
+    for (const n of l.lines) set.add(n);
+    files.set(rel, set);
+  }
+  const rels = [...files.keys()];
+  const refs = rels.length ? await store.resolveRefs(rootAbs, rels) : [];
+  const byName = new Map<string, SymbolRow[]>();
+  for (const [rel, lines] of files) {
+    const syms = await store.symbolsInFile(rootAbs, rel);
+    for (const n of lines) {
+      let best: SymbolRow | null = null;
+      for (const s of syms) {
+        if (s.startLine <= n && n <= s.endLine && (!best || s.endLine - s.startLine <= best.endLine - best.startLine)) best = s;
+      }
+      if (best) add(best, n);
+      for (const r of refs) {
+        if (r.fromFile !== rel || r.line !== n) continue;
+        if (r.target) { add(r.target, n); continue; }
+        let named = byName.get(r.toName);
+        if (!named) { named = await store.symbolsByName(rootAbs, r.toName, 5); byName.set(r.toName, named); }
+        if (named.length === 1) add(named[0], n);
+      }
+    }
+  }
+  const out: SymbolAtHit[] = [];
+  for (const { symbol, lines } of byKey.values()) {
+    const cs = await callers(backend, start, symbol.name, Number.MAX_SAFE_INTEGER);
+    out.push({ symbol, lines: [...lines].sort((a, b) => a - b), callers: cs.map((c) => ({ file: c.file, line: c.line })) });
+  }
+  return out;
+}

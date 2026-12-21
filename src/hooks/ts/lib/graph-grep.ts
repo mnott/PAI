@@ -1,157 +1,118 @@
 /**
- * graph-grep.ts — append a code-graph block to a worker's symbol grep.
+ * graph-grep.ts — attach a code-graph block to a worker's grep.
  *
- * Local models keep using Grep even though code_callers/code_explore are
- * listed (benchmark 20261221-114919-42389: Grep 7, code_* 0). When the pattern
- * is a plain identifier (or `function X` style), the PostToolUse hook adds the
- * definition(s) and up to 10 callers from the code graph. Limits: 25 lines,
- * 1 s; unknown symbol, timeout or any error adds nothing (a timeout or error logs one line).
+ * Keyed off the MATCHES, never the pattern: the `file:line:` lines a grep/rg/Grep
+ * returned are mapped to the code graph (symbolsAt: the symbol defined around each
+ * line and the symbols the line references), and every distinct symbol is listed
+ * with its definition and ALL callers. No caps. A graph that is unreachable or
+ * errors yields one "code graph unavailable: <reason>" line and nothing else.
  */
 
-export const GRAPH_BUDGET_MS = 1000;
-export const MAX_BLOCK_LINES = 25;
-const MAX_CALLERS = 10;
-const MAX_DEFS = 5;
-
-const IDENT = /^[A-Za-z_$][\w$]{2,}$/;
-const DECL = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|class|interface|type|const|let|enum)\s+([A-Za-z_$][\w$]{2,})\b/;
-
-export interface GraphDef { file: string; line: number; kind: string }
 export interface GraphCaller { file: string; line: number }
-export interface GraphAnswer { defs: GraphDef[]; callers: GraphCaller[]; /** the tree has no index yet; one is being built */ indexing?: boolean }
-export type GraphQuery = (symbol: string, cwd: string) => Promise<GraphAnswer | null>;
+export interface GraphSymbol { name: string; kind: string; file: string; line: number; lines: number[]; callers: GraphCaller[] }
+export interface GraphAnswer { symbols: GraphSymbol[]; /** the tree has no index yet; one is being built */ indexing?: boolean }
+export interface MatchLoc { file: string; lines: number[] }
+export type GraphQuery = (locs: MatchLoc[], cwd: string) => Promise<GraphAnswer | null>;
 
-const MAX_ALT = 4;
-
-/** The symbols a pattern asks for: one identifier, `function X`, or an alternation `A|B|C` of up to 4 identifiers (optional \b…\b). */
-export function symbolsFromPattern(raw: string): string[] {
-  const p = raw.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
-  if (IDENT.test(p)) return [p];
-  const d = DECL.exec(p)?.[1];
-  if (d) return [d];
-  if (!p.includes("|")) return [];
-  const body = p.replace(/^\(\?:?/, "(").replace(/^\((.*)\)$/, "$1");
-  const parts = body.split("|").map((x) => x.replace(/^\\b/, "").replace(/\\b$/, "").trim());
-  if (parts.length > MAX_ALT || !parts.every((x) => IDENT.test(x))) return [];
-  return [...new Set(parts)];
-}
-
-/** The single symbol a pattern asks for, or null when it is a regex, free text or an alternation. */
-export function symbolFromPattern(raw: string): string | null {
-  const s = symbolsFromPattern(raw);
-  return s.length === 1 ? s[0] : null;
-}
-
-/** The pattern word of the first grep/rg segment of a command (flags skipped). */
-function bashPattern(command: string): string | null {
-  const seg = command.split(/[;\n]|&&|\|\|/)[0] ?? "";
-  const words = seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-  if (!["grep", "rg", "egrep"].includes(words[0] ?? "")) return null;
-  const rest = words.slice(1);
-  for (let i = 0; i < rest.length; i++) {
-    const w = rest[i];
-    if (w.startsWith("-")) {
-      if (/^-[A-Za-z]*[ABCmgtT]$/.test(w) || w === "--glob" || w === "--type") i++; // flag with a value
-      continue;
+/**
+ * The (file, line) locations of a grep's result text. Lines are `file:line:text`;
+ * `line:text` (a single-file search) belongs to `defaultFile`. Context lines (`-`) are not matches.
+ */
+export function matchLocations(output: string, defaultFile?: string): MatchLoc[] {
+  const byFile = new Map<string, Set<number>>();
+  for (const raw of output.split("\n")) {
+    let file: string | undefined;
+    let n: number;
+    const m = /^(.+?):(\d+):/.exec(raw);
+    if (m) { file = m[1]; n = Number(m[2]); }
+    else {
+      const s = /^(\d+):/.exec(raw);
+      if (!s || !defaultFile) continue;
+      file = defaultFile; n = Number(s[1]);
     }
-    return w;
+    if (!(n > 0)) continue;
+    const set = byFile.get(file) ?? new Set<number>();
+    set.add(n);
+    byFile.set(file, set);
   }
-  return null;
+  return [...byFile].map(([file, lines]) => ({ file, lines: [...lines].sort((a, b) => a - b) }));
 }
 
-/** The symbols a Grep or Bash grep/rg call searches for. */
-export function symbolsFromToolCall(tool: string | undefined, input: Record<string, unknown> | undefined): string[] {
-  if (!input) return [];
-  if (tool === "Grep") return typeof input.pattern === "string" ? symbolsFromPattern(input.pattern) : [];
-  if (tool === "Bash") {
-    const w = typeof input.command === "string" ? bashPattern(input.command) : null;
-    return w ? symbolsFromPattern(w) : [];
+/** Whether a grep/rg argv produces line-addressed matches (not -c/-q/-l/-L/--files/--json). */
+export function lineAddressed(argv: string[]): boolean {
+  for (const a of argv) {
+    if (a === "--") break;
+    if (/^--(count|quiet|silent|files-with-matches|files-without-match|files|json|null-data|count-matches|type-list|version|help)$/.test(a)) return false;
+    if (/^-[A-Za-z]+$/.test(a) && /[cqlL]/.test(a.slice(1).replace(/[ABCmefgtTdD]\d*$/, ""))) return false;
   }
-  return [];
+  return true;
 }
 
-/** The single symbol of a call (null for none or an alternation). */
-export function symbolFromToolCall(tool: string | undefined, input: Record<string, unknown> | undefined): string | null {
-  const s = symbolsFromToolCall(tool, input);
-  return s.length === 1 ? s[0] : null;
-}
-
-/** The "code graph:" block of one symbol (`max` lines, default MAX_BLOCK_LINES). */
-export function formatGraphBlock(symbol: string, a: GraphAnswer, max = MAX_BLOCK_LINES, header = true): string {
-  const lines = header ? ["code graph:"] : [];
-  if (a.indexing) return [...lines, `  indexing this tree for the code graph; ask again in a minute (${symbol})`].join("\n");
-  const room = Math.max(0, max - lines.length - 1);
-  const body: string[] = [];
-  for (const d of a.defs.slice(0, MAX_DEFS)) body.push(`  def ${d.kind} ${symbol}  ${d.file}:${d.line}`);
-  if (a.callers.length) {
-    body.push("  callers:");
-    for (const c of a.callers.slice(0, MAX_CALLERS)) body.push(`    ${c.file}:${c.line}`);
+/** The "code graph:" block for an answer; null when it holds nothing to say. */
+export function formatGraphBlock(a: GraphAnswer): string | null {
+  if (a.indexing) return "code graph:\n  indexing this tree for the code graph; ask again in a minute";
+  if (a.symbols.length === 0) return null;
+  const lines = ["code graph:"];
+  for (const s of a.symbols) {
+    lines.push(`  ${s.kind} ${s.name}  ${s.file}:${s.line}  (matched at line ${s.lines.join(", ")})`);
+    if (s.callers.length) {
+      lines.push(`    callers (${s.callers.length}):`);
+      for (const c of s.callers) lines.push(`      ${c.file}:${c.line}`);
+    } else lines.push("    callers: none");
   }
-  lines.push(...body.slice(0, room), `  more: code_callers / code_impact ${symbol}`);
-  return lines.slice(0, max).join("\n");
+  return lines.join("\n");
 }
 
-/** The block for a tool call (one section per symbol, ≤ MAX_BLOCK_LINES in total), or null (not a symbol query, unknown symbols, timeout, error). */
-export async function graphGrepBlock(
-  tool: string | undefined,
-  input: Record<string, unknown> | undefined,
-  cwd: string,
-  query: GraphQuery,
-  budgetMs = GRAPH_BUDGET_MS,
-  log: (line: string) => void = () => {},
-): Promise<string | null> {
-  const symbols = symbolsFromToolCall(tool, input);
-  if (symbols.length === 0) return null;
-  let timer: NodeJS.Timeout | undefined;
+/**
+ * The block for a grep result text: null for no line-addressed matches or no symbols;
+ * "code graph unavailable: <reason>" when the graph cannot be reached.
+ */
+export async function graphBlockFor(output: string, cwd: string, query: GraphQuery, defaultFile?: string): Promise<string | null> {
+  const locs = matchLocations(output, defaultFile);
+  if (locs.length === 0) return null;
   try {
-    const timeout = new Promise<null>((r) => { timer = setTimeout(() => r(null), budgetMs); });
-    const answers = await Promise.all(symbols.map(async (symbol) => {
-      try {
-        const a = await Promise.race([query(symbol, cwd), timeout]);
-        if (!a) log(`graph-grep: no answer for ${symbol} within ${budgetMs} ms`);
-        return a;
-      } catch (e) {
-        log(`graph-grep: query for ${symbol} failed: ${String(e).slice(0, 120)}`);
-        return null;
-      }
-    }));
-    const hits = symbols.map((symbol, i) => ({ symbol, a: answers[i] })).filter((h): h is { symbol: string; a: GraphAnswer } => !!h.a && (h.a.defs.length > 0 || !!h.a.indexing));
-    if (hits.length === 0) return null;
-    if (hits.length === 1) return formatGraphBlock(hits[0].symbol, hits[0].a);
-    const per = Math.floor((MAX_BLOCK_LINES - 1) / hits.length);
-    return ["code graph:", ...hits.map((h) => formatGraphBlock(h.symbol, h.a, per, false))].slice(0, MAX_BLOCK_LINES).join("\n");
-  } finally {
-    if (timer) clearTimeout(timer);
+    const a = await query(locs, cwd);
+    return a ? formatGraphBlock(a) : null;
+  } catch (e) {
+    return `code graph unavailable: ${String((e as Error)?.message ?? e).split("\n")[0].slice(0, 200)}`;
   }
 }
 
-interface SymHit { name?: string; kind?: string; file?: string; startLine?: number }
-interface RefHit { file?: string; line?: number }
+/** The result text of a Grep tool response (content mode), or "". */
+export function grepResponseText(resp: unknown): string {
+  if (typeof resp === "string") return resp;
+  if (resp && typeof resp === "object") {
+    const c = (resp as { content?: unknown }).content;
+    if (typeof c === "string") return c;
+    if (Array.isArray(c)) return c.map((x) => (typeof (x as { text?: unknown })?.text === "string" ? (x as { text: string }).text : "")).join("\n");
+  }
+  return "";
+}
+
+interface SymHit { symbol?: { name?: string; kind?: string; file?: string; startLine?: number }; lines?: number[]; callers?: Array<{ file?: string; line?: number }> }
 
 function parseJsonText(r: unknown): unknown {
   const text = (r as { content?: Array<{ text?: string }> } | null)?.content?.[0]?.text;
   if (typeof text !== "string") return null;
-  try { return JSON.parse(text); } catch { return null; }
+  try { return JSON.parse(text); } catch { throw new Error(text.slice(0, 200)); }
 }
 
-/** Live query through the daemon (code_search + code_callers in parallel). */
-export const daemonGraphQuery: GraphQuery = async (symbol, cwd) => {
-  if (await startIndexOnce(cwd)) return { defs: [], callers: [], indexing: true };
+/** Live query through the daemon (code_symbols_at: one batched call, waits for the daemon's own liveness guard). */
+export const daemonGraphQuery: GraphQuery = async (locs, cwd) => {
+  if (await startIndexOnce(cwd)) return { symbols: [], indexing: true };
   const { PaiClient } = await import("../../../daemon/ipc-client.js");
-  const c = new PaiClient();
-  const [s, cl] = await Promise.all([
-    c.call("code_search", { query: symbol, root: cwd, limit: 20 }, GRAPH_BUDGET_MS),
-    c.call("code_callers", { name: symbol, root: cwd, limit: MAX_CALLERS }, GRAPH_BUDGET_MS),
-  ]);
-  const syms = parseJsonText(s);
-  const refs = parseJsonText(cl);
-  const defs = (Array.isArray(syms) ? (syms as SymHit[]) : [])
-    .filter((h) => h.name === symbol && h.file && typeof h.startLine === "number")
-    .map((h) => ({ file: h.file as string, line: h.startLine as number, kind: h.kind ?? "symbol" }));
-  const callers = (Array.isArray(refs) ? (refs as RefHit[]) : [])
-    .filter((h) => h.file && typeof h.line === "number")
-    .map((h) => ({ file: h.file as string, line: h.line as number }));
-  return { defs, callers };
+  const r = await new PaiClient().call("code_symbols_at", { root: cwd, locs });
+  const hits = parseJsonText(r);
+  if (!Array.isArray(hits)) return { symbols: [] };
+  return {
+    symbols: (hits as SymHit[])
+      .filter((h) => h.symbol?.name && h.symbol.file && typeof h.symbol.startLine === "number")
+      .map((h) => ({
+        name: h.symbol!.name as string, kind: h.symbol!.kind ?? "symbol", file: h.symbol!.file as string, line: h.symbol!.startLine as number,
+        lines: h.lines ?? [],
+        callers: (h.callers ?? []).filter((c) => c.file && typeof c.line === "number").map((c) => ({ file: c.file as string, line: c.line as number })),
+      })),
+  };
 };
 
 /**

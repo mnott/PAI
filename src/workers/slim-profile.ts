@@ -179,7 +179,7 @@ export function slimSettings(
     for (const ev of ["PostToolUse", "PostToolUseFailure"]) (hooks[ev] ??= []).push({ matcher: "*", hooks: [{ type: "command", command: noteHook }] });
   }
   // The worker's own graph-augmented Grep: registered here, not via `pai setup`.
-  if (graphHook) (hooks.PostToolUse ??= []).push({ matcher: "Grep|Bash", hooks: [{ type: "command", command: graphHook }] });
+  if (graphHook) (hooks.PostToolUse ??= []).push({ matcher: "Grep", hooks: [{ type: "command", command: graphHook }] });
   out.hooks = hooks;
   // Empty strings switch off Claude Code's Co-Authored-By / "Generated with" lines.
   out.attribution = { commit: "", pr: "" };
@@ -236,7 +236,7 @@ export function slimProfileArgs(
     try { userHasGraph = existsSync(userSettingsPath) && readFileSync(userSettingsPath, "utf8").includes("worker-graph-grep"); } catch { /* unreadable: add ours */ }
     const only_: Record<string, unknown> = {};
     if (sandbox) only_.sandbox = sandbox;
-    if (graphHook && !userHasGraph) only_.hooks = { PostToolUse: [{ matcher: "Grep|Bash", hooks: [{ type: "command", command: graphHook }] }] };
+    if (graphHook && !userHasGraph) only_.hooks = { PostToolUse: [{ matcher: "Grep", hooks: [{ type: "command", command: graphHook }] }] };
     if (!Object.keys(only_).length) return [];
     mkdirSync(logDir, { recursive: true });
     const only = join(logDir, `${wid}.settings.json`);

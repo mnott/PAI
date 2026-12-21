@@ -10,7 +10,7 @@ import type { StorageBackend } from "../../storage/interface.js";
 import type { ToolResult } from "./types.js";
 import { registeredProjects } from "../../codegraph/projects.js";
 import { related, formatRelated, type Domain } from "../../codegraph/graph.js";
-import { explore, searchSymbols, callers, callees, impact, activityFor } from "../../codegraph/api.js";
+import { explore, searchSymbols, callers, callees, impact, activityFor, symbolsAt } from "../../codegraph/api.js";
 import { requireRoot } from "../../codegraph/root-guard.js";
 import { findSummary } from "../../codegraph/summaries.js";
 
@@ -94,6 +94,22 @@ export async function toolCodeCallees(backend: StorageBackend, params: CodeCalle
     return ok(JSON.stringify(await callees(backend, root, params.name, params.limit), null, 2));
   } catch (e) {
     return fail("code_callees", e);
+  }
+}
+
+export interface CodeSymbolsAtParams {
+  /** Directory the file paths are relative to. */
+  root?: string;
+  locs: Array<{ file: string; lines: number[] }>;
+}
+
+/** Grep-match locations → the symbols around/referenced there, each with definition and all callers. */
+export async function toolCodeSymbolsAt(backend: StorageBackend, params: CodeSymbolsAtParams): Promise<ToolResult> {
+  try {
+    const root = await requireRoot(params.root);
+    return ok(JSON.stringify(await symbolsAt(backend, root, params.locs), null, 2));
+  } catch (e) {
+    return fail("code_symbols_at", e);
   }
 }
 
