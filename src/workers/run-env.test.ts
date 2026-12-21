@@ -177,4 +177,10 @@ describe("scheduling headers on a router run", () => {
     addSchedulingHeaders(env, { session: "pool-1", worker: "pool-1" });
     expect(env.ANTHROPIC_CUSTOM_HEADERS).toContain("x-pai-session: pool-1\nx-pai-worker: pool-1");
   });
+
+  it("slimSettings registers the graph-grep PostToolUse hook for Grep and Bash without pai setup", () => {
+    const out = slimSettings({}, {}, undefined, undefined, undefined, 'node "/d/hooks/worker-graph-grep.mjs"') as { hooks: Record<string, Array<{ matcher: string; hooks: Array<{ command: string }> }>> };
+    expect(out.hooks.PostToolUse).toEqual([{ matcher: "Grep|Bash", hooks: [{ type: "command", command: 'node "/d/hooks/worker-graph-grep.mjs"' }] }]);
+    expect((slimSettings({}) as { hooks: object }).hooks).toEqual({});
+  });
 });
