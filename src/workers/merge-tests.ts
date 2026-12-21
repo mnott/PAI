@@ -5,13 +5,16 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, mkdirSync } from "node:fs";
+import { cpus, loadavg, homedir } from "node:os";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { parseGateFailure, saveMergeGateLog } from "./gate-log.js";
 import { summarizeGateFailure } from "./helper-uses.js";
 import { stripApiKey } from "./strip-api-key.js";
 import { stripMergeOverrides } from "./merge-env.js";
+import { gpuReserved } from "./gpu-reserved.js";
 
 export const DEFAULT_VERIFY_TIMEOUT_SEC = 600;
 
@@ -37,6 +40,8 @@ export interface RelatedResult {
   summary?: string;
   /** Tail of the gate output, for the test-growth alarm. */
   output?: string;
+  /** Seconds the typecheck and the tests took, when the parallel default gate ran. */
+  timing?: { tscSec?: number; testsSec?: number };
 }
 
 /** Every file the merge changed (any type), from a `git diff --name-only` listing. */
@@ -231,10 +236,14 @@ export function runRelatedTests(
     }
     depsNote = `deps installed (${secs}s); `;
   }
-  const r = runner(cwd, env, [resolved.cmd], timeoutSec, pipeGraceMs);
+  const parallel = resolved.cmd === DEFAULT_VERIFY;
+  const cmd = parallel ? parallelVerifyCmd(cwd, vitestWorkers()) : resolved.cmd;
+  const r = runner(cwd, env, [cmd], timeoutSec, pipeGraceMs);
+  const timing = parallel ? parseGateTiming(r.output) : undefined;
+  r.output = r.output.replace(TIMING_RE, "");
   // a timeout says nothing about the code: it is its own status, never a red suite (the gate must not revert on it)
   if (r.timedOut) return { status: "timeout", line: `verify timed out after ${timeoutSec}s`, failing: [] };
-  if (r.code === 0 && !r.signal && !r.error) return { status: "passed", line: `${depsNote}passed (runner: ${resolved.runner}; ${resolved.cmd})`, failing: [], output: r.output.slice(-20_000) };
+  if (r.code === 0 && !r.signal && !r.error) return { status: "passed", line: `${depsNote}passed (runner: ${resolved.runner}; ${resolved.cmd})`, failing: [], output: r.output.slice(-20_000), ...(timing ? { timing } : {}) };
   const exit = r.error ? `error: ${r.error.split("\n")[0].slice(0, 200)}` : r.signal ? `killed by ${r.signal}` : `exit ${r.code ?? 1}`;
   const tail = r.output.trim().split("\n").slice(-5).join(" | ").slice(0, 400);
   // keep the FULL output (stdout+stderr) on disk and name what failed: the ledger's 300-char
@@ -252,7 +261,72 @@ export function runRelatedTests(
     ...(logPath ? { logPath } : {}),
     ...(summary ? { summary } : {}),
     output: r.output.slice(-20_000),
+    ...(timing ? { timing } : {}),
   };
+}
+
+export interface LoadInfo {
+  cores: number;
+  load5: number;
+  gpuBusy: boolean;
+}
+
+/** Vitest workers for the gate: 2 while a GPU benchmark/freeze is active or load5 > cores/2, else min(8, cores/2). */
+export function vitestWorkers(info?: LoadInfo): number {
+  const i = info ?? { cores: cpus().length || 2, load5: loadavg()[1] ?? 0, gpuBusy: safeGpuBusy() };
+  if (i.gpuBusy || i.load5 > i.cores / 2) return 2;
+  return Math.max(2, Math.min(8, Math.floor(i.cores / 2)));
+}
+
+function safeGpuBusy(): boolean {
+  try {
+    return gpuReserved();
+  } catch {
+    return false;
+  }
+}
+
+/** Persistent tsbuildinfo outside the worktree, keyed by the repo's package name (stable across worktrees of one repo). */
+export function tsBuildInfoPath(cwd: string, home: string = homedir()): string {
+  let key = "repo";
+  try {
+    key = String((JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { name?: string }).name ?? "repo");
+  } catch {
+    /* no package.json: generic key */
+  }
+  const dir = join(process.env.PAI_HOME ?? join(home, ".pai"), "state", "tsc-cache");
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    /* best effort */
+  }
+  return join(dir, `${key.replace(/[^\w.-]+/g, "_")}-${createHash("sha1").update(key).digest("hex").slice(0, 6)}.tsbuildinfo`);
+}
+
+const TIMING_RE = /^PAI-GATE-TIMING .*\n?/gm;
+
+/** The default gate with the typecheck (incremental) and the tests running side by side; prints a timing marker. */
+export function parallelVerifyCmd(cwd: string, workers: number): string {
+  const info = tsBuildInfoPath(cwd);
+  const q = (x: string) => `'${x.replace(/'/g, `'\\''`)}'`;
+  return [
+    `t=$(mktemp)`,
+    `s0=$(date +%s)`,
+    `(npx tsc --noEmit --incremental --tsBuildInfoFile ${q(info)} > "$t" 2>&1; echo $? > "$t.rc"; date +%s > "$t.end") &`,
+    `p=$!`,
+    `PAI_VITEST_MAX_WORKERS=${workers} npx vitest run; v=$?`,
+    `s1=$(date +%s)`,
+    `wait $p`,
+    `cat "$t"; r=$(cat "$t.rc" 2>/dev/null || echo 1); e=$(cat "$t.end" 2>/dev/null || echo $s1)`,
+    `echo "PAI-GATE-TIMING tsc=$((e-s0)) tests=$((s1-s0))"`,
+    `rm -f "$t" "$t.rc" "$t.end"`,
+    `[ "$r" = 0 ] && [ "$v" = 0 ]`,
+  ].join("\n");
+}
+
+export function parseGateTiming(output: string): { tscSec: number; testsSec: number } | undefined {
+  const m = /PAI-GATE-TIMING tsc=(\d+) tests=(\d+)/.exec(output);
+  return m ? { tscSec: Number(m[1]), testsSec: Number(m[2]) } : undefined;
 }
 
 /** The shipped default gate: typecheck plus the kept test core (tests/KEPT.md). */

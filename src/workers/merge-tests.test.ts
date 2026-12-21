@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_VERIFY, depsNeedInstall, resolveVerify, runRelatedTests } from "./merge-tests.js";
+import { DEFAULT_VERIFY, depsNeedInstall, parallelVerifyCmd, parseGateTiming, resolveVerify, runRelatedTests, tsBuildInfoPath, vitestWorkers } from "./merge-tests.js";
 
 const dirs: string[] = [];
 function repo(files: Record<string, string>, mkdirs: string[] = []): string {
@@ -68,5 +68,34 @@ describe("runRelatedTests deps install", () => {
     expect(calls).toEqual(["npm ci"]);
     expect(r.status).toBe("setup");
     expect(r.line).toMatch(/^deps install failed/);
+  });
+});
+
+describe("gate speed", () => {
+  it("vitestWorkers: 2 under GPU/high load, else min(8, cores/2)", () => {
+    expect(vitestWorkers({ cores: 18, load5: 1, gpuBusy: false })).toBe(8);
+    expect(vitestWorkers({ cores: 8, load5: 1, gpuBusy: false })).toBe(4);
+    expect(vitestWorkers({ cores: 18, load5: 1, gpuBusy: true })).toBe(2);
+    expect(vitestWorkers({ cores: 18, load5: 10, gpuBusy: false })).toBe(2);
+  });
+  it("tsbuildinfo lives outside the worktree and is keyed by repo", () => {
+    const a = repo({ "package.json": '{"name":"x"}' });
+    const b = repo({ "package.json": '{"name":"x"}' });
+    expect(tsBuildInfoPath(a)).toBe(tsBuildInfoPath(b));
+    expect(tsBuildInfoPath(a).startsWith(a)).toBe(false);
+  });
+  it("default gate runs tsc incrementally beside vitest and reports timings", () => {
+    const d = repo({ "package.json": JSON.stringify({ scripts: { test: "vitest run" } }) }, ["node_modules"]);
+    const calls: string[] = [];
+    const out = "ok\nPAI-GATE-TIMING tsc=3 tests=9\n";
+    const r = runRelatedTests(d, "x", { verify: DEFAULT_VERIFY, verifyTimeoutSec: 5 }, () => "a.ts\0", undefined, (_c, _e, cmds) => (calls.push(cmds[0]), { code: 0, signal: null, timedOut: false, error: null, output: out }), undefined, undefined);
+    expect(calls[0]).toMatch(/--incremental --tsBuildInfoFile .*&\n.*PAI_VITEST_MAX_WORKERS=\d+ npx vitest run/s);
+    expect(r.timing).toEqual({ tscSec: 3, testsSec: 9 });
+    expect(r.output).not.toMatch(/PAI-GATE-TIMING/);
+  });
+  it("timing parser and worker count in the command", () => {
+    const d = repo({ "package.json": '{"name":"y"}' });
+    expect(parseGateTiming("PAI-GATE-TIMING tsc=1 tests=2")).toEqual({ tscSec: 1, testsSec: 2 });
+    expect(parallelVerifyCmd(d, 3)).toContain("PAI_VITEST_MAX_WORKERS=3");
   });
 });
