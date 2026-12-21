@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatGraphBlock, graphBlockFor, grepToolRerunArgs, lineNumberedArgs, listedFiles, rerunSearch, isImportLine, grepResponseText, lineAddressed, matchLocations, type GraphQuery } from "./graph-grep.js";
+import { graphOutcome, loggedGraphBlock, formatGraphBlock, graphBlockFor, grepToolRerunArgs, lineNumberedArgs, listedFiles, rerunSearch, isImportLine, grepResponseText, lineAddressed, matchLocations, type GraphQuery } from "./graph-grep.js";
 import { ensureGrepShimDir, withGrepShims } from "../../../workers/grep-shims.js";
 
 const fake: GraphQuery = async () => ({
@@ -283,5 +283,25 @@ describe("file-list results (no line numbers) are searched again with line numbe
     expect(lineNumberedArgs(["--count", "-e", "-c", "src"])).toEqual(["-n", "-H", "-e", "-c", "src"]);
     expect(lineNumberedArgs(["-rn", "foo"])).toBeNull();
     expect(lineNumberedArgs(["-rL", "foo"])).toBeNull();
+  });
+});
+
+describe("graph log", () => {
+  it("graphOutcome names every outcome", () => {
+    expect(graphOutcome(null, false)).toBe("outcome=no lines");
+    expect(graphOutcome(null, true)).toBe("outcome=no symbols");
+    expect(graphOutcome("code graph: result gr-1 — 3 symbols, 9 callers in 4 files\n  x", true)).toBe("outcome=ok id=gr-1 symbols=3 callers=9 files=4");
+    expect(graphOutcome("code graph unavailable: boom", true)).toContain("outcome=error");
+  });
+  it("loggedGraphBlock writes a start line and a result line, also on error", async () => {
+    const d = mkdtempSync(join(tmpdir(), "glog-"));
+    process.env.PAI_GRAPH_LOG_DIR = d; process.env.PAI_WORKER_ID = "w-test";
+    try {
+      expect(await loggedGraphBlock("Grep", "/x", async () => ({ hadLines: true, block: "code graph: result gr-9 — 1 symbols, 2 callers in 1 files" }))).toContain("gr-9");
+      expect(await loggedGraphBlock("Grep", "/x", async () => { throw new Error("daemon down"); })).toBeNull();
+      const lines = readFileSync(join(d, "w-test.graph.log"), "utf8").trim().split("\n");
+      expect(lines.map((l) => /outcome=(\S+)/.exec(l)![1])).toEqual(["start", "ok", "start", "error"]);
+      expect(lines[3]).toContain("daemon down");
+    } finally { delete process.env.PAI_GRAPH_LOG_DIR; delete process.env.PAI_WORKER_ID; rmSync(d, { recursive: true, force: true }); }
   });
 });
