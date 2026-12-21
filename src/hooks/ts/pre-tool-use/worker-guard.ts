@@ -34,7 +34,7 @@ import { evaluate } from "../../../guard/evaluate.js";
 import { loadBuildsConfig, runsDoor } from "../lib/build-gate.js";
 import { operatorTestsReason } from "../lib/worker-test-rules.js";
 import { workerTaskText } from "../lib/worker-task-text.js";
-import { loopDenyReason, actionKey, worktreeFingerprint } from "../lib/loop-guard.js";
+import { loopDenyReason, actionKey, commandFingerprint } from "../lib/loop-guard.js";
 import { parseNumstat, runawayFile, runawayRemedyAllowed, runawayDenyMessage } from "../lib/runaway-growth.js";
 import { loadLoopState, loopStateFile, saveLoopState } from "../lib/loop-guard-state.js";
 import { recordToolError } from "../../../workers/tool-errors.js";
@@ -147,7 +147,7 @@ function loopRepeat(input: WorkerGuardInput, env: NodeJS.ProcessEnv): { reason: 
         env,
         loop: {
           state,
-          fingerprint: bashCmd !== undefined && actionKey(bashCmd) !== null ? worktreeFingerprint(cwd) : null,
+          fingerprint: bashCmd !== undefined && actionKey(bashCmd) !== null ? commandFingerprint(bashCmd, cwd) : null,
           now: Date.now(),
           echo: readWorkersSection().workers.loopGuard,
           failLedger: !!failLedgerOn(env, readWorkersSection().workers.failLedger),
