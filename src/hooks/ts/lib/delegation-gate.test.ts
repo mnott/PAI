@@ -50,6 +50,15 @@ describe("L0 routes", () => {
   for (const c of ["pai worker run --class research -p x", "pai worker run -p x", "pai worker run --class spotcheck"]) {
     it(`denies ${c}`, () => expect(d(c)).toEqual({ decision: "deny", reason: L0_ROUTE_REASON }));
   }
+  for (const c of ["pai worker run --class review -p x", "cd x && pai worker run -p x", "FOO=1 pai worker run -p x"]) {
+    it(`denies in command position: ${c}`, () => expect(d(c)).toEqual({ decision: "deny", reason: L0_ROUTE_REASON }));
+  }
+  for (const c of [
+    `pai worker say 20261221-051136-9462 "L0 08:30: pass --budget in the pai worker run line of the driver"`,
+    `f=/x/evalset.sh; cp $f /x/b; sed -i '' 's/pai worker run --provider/pai worker run --bench --provider/' $f; echo ok`,
+  ]) {
+    it(`allows text mentioning pai worker run: ${c.slice(0, 30)}`, () => expect(d(c).decision).toBe("allow"));
+  }
   it("exempts a worker", () => expect(d("pai worker run --class research -p x", W).decision).toBe("allow"));
   it("ignores other pai commands", () => expect(d("pai worker ps").decision).toBe("allow"));
   for (const c of ["pai worker run --help", "pai worker run -h", "cd /x && pai worker run --help"]) {
