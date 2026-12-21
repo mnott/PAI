@@ -154,6 +154,25 @@ export const codeCommand: CommandDef = {
       },
     },
     {
+      name: "result",
+      summary: "Read a held grep result: callers grouped by file",
+      description:
+        "A worker's grep prints `code graph: result gr-xxxx` with a one-line summary per symbol; the callers are held in the daemon's memory under that id. " +
+        "This prints them as `file: l1,l2,…`, for every symbol or one, optionally only one file or directory. Results expire when idle or on a daemon restart.",
+      args: [
+        { name: "ID", summary: "Result id (gr-xxxx)", required: true },
+        { name: "SYMBOL", summary: "Only this symbol" },
+      ],
+      options: [{ name: "file", type: "string", value: "PATH", summary: "Only callers in this file or directory" }],
+      examples: ["pai code result gr-ab12cd", "pai code result gr-ab12cd isBenchmarkRun --file src/workers"],
+      seeAlso: ["pai code callers"],
+      run: async (ctx) => {
+        const { PaiClient } = await import("../../daemon/ipc-client.js");
+        const r = (await new PaiClient().call("code_result", { id: ctx.args.ID, symbol: ctx.args.SYMBOL, file: ctx.opts.file })) as { content?: Array<{ text?: string }> };
+        console.log(r?.content?.[0]?.text ?? "");
+      },
+    },
+    {
       name: "impact",
       summary: "What a change to a symbol could break",
       description: "Follows callers outward to the given depth and lists the affected files and symbols.",

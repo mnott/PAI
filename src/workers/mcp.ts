@@ -64,7 +64,7 @@ function isServerDefinition(name: string, value: unknown): boolean {
 export const CODE_SERVER = "pai-code";
 /** The set every worker gets by default (shipped `mcp_sets.code`). */
 export const CODE_SET = "code";
-export const CODE_TOOLS = "code_explore,code_search,code_callers,code_impact,code_callees";
+export const CODE_TOOLS = "code_explore,code_search,code_callers,code_impact,code_callees,code_result";
 
 /** Server definition for `pai-code`, or null when this install has no built daemon-mcp bundle. */
 export function builtinCodeServer(moduleUrl: string = import.meta.url): Record<string, unknown> | null {

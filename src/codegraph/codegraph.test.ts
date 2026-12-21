@@ -8,7 +8,8 @@ import { openFederation } from "../storage/sqlite/federation-db.js";
 import { SQLiteBackend } from "../storage/sqlite.js";
 import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
 import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf, symbolsAt } from "./api.js";
-import { toolCodeImpact, toolCodeCallees } from "../mcp/tools/code.js";
+import { toolCodeImpact, toolCodeCallees, toolCodeGrepResult, toolCodeResult } from "../mcp/tools/code.js";
+import { putResultSet, getResultSet, dropOwner, groupByFile, renderResult, clearResultSets, IDLE_MS } from "./result-sets.js";
 import { execFileSync } from "node:child_process";
 import { GRAPH_INDEXING_LINE, incrementalIndexIfIndexed, lockPath, markDirty, readDirty, runningIndex, sessionGraphLine, startBackgroundIndex, type BgDeps } from "./session.js";
 
@@ -60,6 +61,33 @@ describe("index + resolve + incremental (SQLite)", () => {
     expect(helper.symbol.file).toBe("src/b.ts");
     expect(helper.callers.some((c) => c.file === "src/a.ts" && c.line === 3)).toBe(true);
     expect(helper.lines).toEqual([1, 3]);
+  });
+
+  it("marks symbols that only appear on import lines; held result sets give summary + grouped callers", async () => {
+    const root = tmp();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/a.ts"), 'import { helper } from "./b.js";\nexport function main(){\n  helper();\n}\n');
+    writeFileSync(join(root, "src/c.ts"), 'import { main } from "./a.js";\nmain();\nmain();\n');
+    writeFileSync(join(root, "src/b.ts"), "export function helper(){}\n");
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    const backend = new SQLiteBackend(openFederation(join(tmp(), "db.sqlite")));
+    await indexRepo(backend, root);
+    const hits = await symbolsAt(backend, root, [{ file: "src/a.ts", lines: [1], importLines: [1] }, { file: "src/c.ts", lines: [1, 2], importLines: [1] }]);
+    expect(hits.find((h) => h.symbol.name === "helper")!.importOnly).toBe(true);
+    expect(hits.find((h) => h.symbol.name === "main")!.importOnly).toBe(false);
+    clearResultSets();
+    const r = await toolCodeGrepResult(backend, { root, owner: "w1", locs: [{ file: "src/c.ts", lines: [1, 2], importLines: [1] }] });
+    const sum = JSON.parse(r.content[0].text) as { id: string; symbols: Array<{ name: string; callers: number; callerFiles: number; importOnly: boolean }> };
+    expect(sum.id).toMatch(/^gr-[0-9a-f]{6}$/);
+    expect(r.content[0].text).not.toContain("src/c.ts:3");
+    const main = sum.symbols.find((x) => x.name === "main")!;
+    expect(main.callerFiles).toBe(1);
+    const drill = await toolCodeResult(backend, { id: sum.id, symbol: "main" });
+    expect(drill.content[0].text).toContain("src/c.ts: 1,2,3");
+    expect((await toolCodeResult(backend, { id: sum.id, symbol: "main", file: "src/zzz.ts" })).content[0].text).toContain("(0 callers in 0 files)");
+    expect((await toolCodeResult(backend, { id: "gr-000000" })).content[0].text).toContain("not found");
+    expect(dropOwner("w1")).toBe(1);
+    expect(getResultSet(sum.id)).toBeNull();
   });
 
   it("links cross-file calls, reindexes after edit and delete", async () => {
@@ -766,5 +794,20 @@ describe("slow-parse cap", () => {
     expect(tooSlowToParse("a/B.swift", MAX_SWIFT_PARSE_BYTES + 1)).toBe(true);
     expect(tooSlowToParse("a/B.swift", 40_000)).toBe(false);
     expect(tooSlowToParse("a/b.ts", 900_000)).toBe(false);
+  });
+});
+
+describe("result sets (in memory)", () => {
+  it("group callers by file with sorted unique lines; expire when idle; drop by owner", () => {
+    clearResultSets();
+    expect(groupByFile([{ file: "b.ts", line: 9 }, { file: "a.ts", line: 3 }, { file: "a.ts", line: 1 }, { file: "a.ts", line: 3 }])).toEqual(["a.ts: 1,3", "b.ts: 9"]);
+    const s = putResultSet("w", "/r", [{ name: "f", kind: "function", file: "a.ts", line: 1, importOnly: false, callers: [{ file: "x/y.ts", line: 2 }, { file: "z.ts", line: 5 }] }], 1000);
+    expect(renderResult(s, { file: "x" })).toBe("function f  a.ts:1  (1 callers in 1 files)\n    x/y.ts: 2");
+    expect(getResultSet(s.id, 1000 + IDLE_MS - 1)).not.toBeNull();
+    expect(getResultSet(s.id, 1000 + 2 * IDLE_MS)).toBeNull();
+    const t = putResultSet("w", "/r", [], 5000);
+    expect(dropOwner("other")).toBe(0);
+    expect(dropOwner("w")).toBe(1);
+    expect(getResultSet(t.id, 5000)).toBeNull();
   });
 });
