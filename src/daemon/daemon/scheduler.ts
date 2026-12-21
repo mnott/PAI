@@ -4,7 +4,6 @@
  * and the start* functions invoked once at daemon startup.
  */
 
-import { HOST_ACCEL_TICK_MS, recordHostAccel } from "../../workers/accel-probe.js";
 import { existsSync } from "node:fs";
 import { loadavg } from "node:os";
 import { readWorkersSection } from "../../workers/config.js";
@@ -856,12 +855,6 @@ export function startWorkerSupervisor(): void {
     void once("local-idle", () => localIdleTick(workersLogDir(w), w, runMessenger(workersLogDir(w)), { frozen })).catch(() => undefined);
   }, 30_000);
   localIdle.unref();
-
-  // per-host accelerator capability (ANE / GPU / CPU) in shared state: at startup and hourly,
-  // so other nodes can route to a host with a free accelerator when they have only a CPU
-  const recordAccel = () => void once("host-accel", () => recordHostAccel()).catch(() => undefined);
-  recordAccel();
-  setInterval(recordAccel, HOST_ACCEL_TICK_MS).unref();
 
   // a build job whose output stands still holds its key: flagged and its owner told, never killed
   const buildStall = setInterval(() => {
