@@ -131,6 +131,8 @@ export interface FreezeMarker {
   since: number;
   by: string;
   until?: number;
+  /** Why (`pai freeze --reason`); absent = none given. */
+  reason?: string;
   pids: FrozenEntry[];
   /** "workers" = a partial freeze (--only / --except): only the listed workers stand still, everyone else is gated and supervised normally. Absent or "all" = machine-wide. */
   scope?: "all" | "workers";
@@ -378,10 +380,19 @@ export function ownMsOf(id: string, since: number, now: number, lineNow = 0, lin
 /** A clock that stands still while frozen: the wait verbs' --max budgets run on it. */
 export const activeNow = (): number => Date.now() - frozenTotalMs();
 
+const hhmm = (ms: number): string => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+
+/** Who/why/since of a freeze marker, the one wording ps, the gate and the blocker share. */
+export function freezeWhoWhy(m: Pick<FreezeMarker, "by" | "since" | "reason">): string {
+  return `frozen by ${freezeByText(m.by)} since ${hhmm(m.since)} (${m.reason || "no reason given"}) — pai thaw releases`;
+}
+
 /** The reason the capacity gate admits nothing right now, or undefined. */
 export function freezeHold(urgent = false): string | undefined {
   // priority (--now, an urgency window) passes the freeze
-  return !urgent && isFrozen() ? "frozen by the operator (pai freeze); `pai thaw` releases" : undefined;
+  if (urgent) return undefined;
+  const m = isFrozen() ? readFreeze() : null;
+  return m ? freezeWhoWhy(m) : undefined;
 }
 
 /** "30m", "2h", "90s", "1h30m"; a bare number is minutes. Returns ms. */
@@ -605,7 +616,7 @@ export function sparedServer(label: string, spare: string[]): boolean {
   return spare.some((s) => s === providers || (port && `${s}:${port}` === providers));
 }
 
-export async function freezeAll(logDir: string, by: string, forMs: number | undefined, d: FreezeDeps, only?: string[], except?: Except, freezeAllServers = false): Promise<FreezeReport> {
+export async function freezeAll(logDir: string, by: string, forMs: number | undefined, d: FreezeDeps, only?: string[], except?: Except, freezeAllServers = false, reason?: string): Promise<FreezeReport> {
   // defence in depth: the env var AND the process ancestry (a worker with PAI_WORKER cleared is still a worker).
   // Both reads are the guard's own, never d.statuses/d.procs — an injected deps must not be what decides.
   // The status read runs first (pure file reads) so the `ps` only happens outside test mode, where the ancestry matters.
@@ -650,7 +661,7 @@ export async function freezeAll(logDir: string, by: string, forMs: number | unde
   const stopped: FrozenEntry[] = [];
   // the marker exists before the first signal: the gate and the daemon already stand down
   const partial = !!only || !!(except && (except.ids?.length || except.session));
-  const marker: FreezeMarker = { since, by, ...(partial ? { scope: "workers" as const } : {}), ...(forMs ? { until: since + forMs } : {}), pids: stopped };
+  const marker: FreezeMarker = { since, by, ...(reason ? { reason } : {}), ...(partial ? { scope: "workers" as const } : {}), ...(forMs ? { until: since + forMs } : {}), pids: stopped };
   writeJson(freezePath(), marker);
   const wanted = new Set<number>();
   const spare = freezeAllServers ? null : (d.spareRuntimes?.() ?? []);
@@ -690,7 +701,7 @@ export async function freezeAll(logDir: string, by: string, forMs: number | unde
   if (spared.size) lines.push(`spared ${[...spared].join(", ")} (and children)`);
   if (sparedServers.length) lines.push(`spared model ${sparedServers.join(", ")} (runtime marked freeze: spare; \`pai freeze --all\` stops it too)`);
   if (ollamaRunning) lines.push("ollama: not frozen (unloads idle models itself; serves embeddings and the helper fallback)");
-  appendFreezeHistory({ action: "freeze", by, ...(forMs ? { forMs } : {}), counts: { workers: ids.length, models: modelEntries.size, processes: stopped.length } });
+  appendFreezeHistory({ action: "freeze", by, ...(reason ? { reason } : {}), ...(forMs ? { forMs } : {}), counts: { workers: ids.length, models: modelEntries.size, processes: stopped.length } });
   lines.push(`frozen ${ids.length} workers + ${modelEntries.size} model servers, ${stopped.length} processes${forMs ? `, auto-thaw in ${Math.round(forMs / 60_000)} min` : ""}`);
   return { lines, total: stopped.length, marker };
 }
@@ -885,7 +896,7 @@ export function freezeStatusLines(now: number = Date.now()): string[] {
   const tail = hist.length ? ["history (last " + hist.length + "):", ...hist.map((l) => "  " + l)] : [];
   if (!m) return ["not frozen", ...tail];
   const min = Math.round((now - m.since) / 60_000);
-  const lines = [`frozen since ${new Date(m.since).toISOString()} (${min} min) by ${m.by}${m.until ? `, auto-thaw ${new Date(m.until).toISOString()}` : ""}`];
+  const lines = [`frozen since ${new Date(m.since).toISOString()} (${min} min) by ${m.by}${m.reason ? `: ${m.reason}` : ""}${m.until ? `, auto-thaw ${new Date(m.until).toISOString()}` : ""}`];
   const ids = [...new Set(m.pids.filter((e) => e.kind === "worker").map((e) => e.id))];
   for (const id of ids) {
     const mine = m.pids.filter((e) => e.kind === "worker" && e.id === id);

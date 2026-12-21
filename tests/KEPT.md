@@ -154,3 +154,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/handoff.test.ts | a | top-level workers had no way to report to the session that started them (handoffFromInside threw 'handoffs go up the worker tree only'); pins session delivery via origin target + handoffMessage text, 60s status rate-limit suppression, and the unchanged worker-parent inbox path |
 | tools/kld/Top-and-KLD/tests/test_score_logits.py | c | KLD scoring contract: identical logits give zero KL and full agreement, McNemar/NLL/top-k metrics that the logit comparison reports (published numbers) depend on; salvaged in c114ba235 |
 | src/workers/tree-pulse.test.ts | a | tree pulse |
+| src/workers/blocker.test.ts | a | shared blocker facts |

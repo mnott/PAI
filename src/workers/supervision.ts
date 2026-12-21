@@ -189,8 +189,12 @@ function lineMsOf(sched: SchedSnapshot | null, id: string, now: number): number 
 
 /** The worker's quiet spell on the ONE own-time clock: active ms (frozen and paused never count) minus the in-line time at the engine inside the spell — a worker in line is starved, not stuck, and never reads as stalled. */
 function ownAgeMs(s: WorkerStatus, ts: string, now: Date, sched: SchedSnapshot | null): number {
-  const at = stampMs(ts, now);
-  return ownMsOf(s.id, at, now.getTime(), lineMsOf(sched, s.id, now.getTime()), s.lineAtProgressMs ?? 0, { paused: s.paused, pausedAt: s.pausedAt, pausedMs: s.pausedMs });
+  return ownAgeSinceMs(s, stampMs(ts, now), now.getTime(), sched);
+}
+
+/** The same own-time clock from an epoch ms (blocker.ts: the newest progress of several sources). */
+export function ownAgeSinceMs(s: WorkerStatus, at: number, nowMs: number, sched: SchedSnapshot | null): number {
+  return ownMsOf(s.id, at, nowMs, lineMsOf(sched, s.id, nowMs), s.lineAtProgressMs ?? 0, { paused: s.paused, pausedAt: s.pausedAt, pausedMs: s.pausedMs });
 }
 
 /**
