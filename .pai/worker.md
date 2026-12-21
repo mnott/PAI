@@ -1,6 +1,6 @@
 # Working in this repo (workers)
 
-- Find code with the MCP tools first: code_callers, code_explore, code_search.
+- Find code with the MCP tools first: code_callers, code_impact, code_explore, code_search.
   Use Grep only when they do not answer.
 - Run only the test files you touched: `npx vitest run <files>`. Never `bun test`.
 - Read a failing test and its error message before rerunning anything.

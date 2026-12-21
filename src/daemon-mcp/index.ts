@@ -1022,6 +1022,28 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
   );
 
   server.tool(
+    "code_impact",
+    "What a change to a symbol could break: follows callers outward and lists the affected files and symbols. Check before editing a shared function.",
+    {
+      name: z.string().min(1).describe("Symbol name."),
+      root: z.string().optional().describe("Repository root. Default: the repo around the current directory."),
+      depth: z.number().int().min(1).max(5).optional().describe("Caller levels to follow. Default: 2."),
+    },
+    async (args) => proxyCodeTool("code_impact", args)
+  );
+
+  server.tool(
+    "code_callees",
+    "List what a symbol calls or uses, from the code graph.",
+    {
+      name: z.string().min(1).describe("Symbol name."),
+      root: z.string().optional().describe("Repository root. Default: the repo around the current directory."),
+      limit: z.number().int().min(1).max(100).optional().describe("Maximum results. Default: 20."),
+    },
+    async (args) => proxyCodeTool("code_callees", args)
+  );
+
+  server.tool(
     "code_activity",
     "List which worker runs and commits touched a file or symbol, newest first, from the code graph. Use this to see who changed code recently before you edit it. Pass a file or a symbol.",
     {

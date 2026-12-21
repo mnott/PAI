@@ -8,6 +8,7 @@ import { openFederation } from "../storage/sqlite/federation-db.js";
 import { SQLiteBackend } from "../storage/sqlite.js";
 import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
 import { indexRepo, callers, searchSymbols, explore, callees, impact, mainCheckoutOf } from "./api.js";
+import { toolCodeImpact, toolCodeCallees } from "../mcp/tools/code.js";
 import { execFileSync } from "node:child_process";
 import { GRAPH_INDEXING_LINE, incrementalIndexIfIndexed, lockPath, markDirty, readDirty, runningIndex, sessionGraphLine, startBackgroundIndex, type BgDeps } from "./session.js";
 
@@ -322,6 +323,26 @@ describe("tools/ and scripts/ are indexed (issue #23)", () => {
     const imp = await impact(backend, root, "hub", 2);
     expect(imp.files.length).toBeLessThanOrEqual(200);
     expect(imp.symbols.length).toBeLessThanOrEqual(100);
+  }, 30000);
+});
+
+describe("MCP code_impact / code_callees handlers", () => {
+  it("return results for a known symbol", async () => {
+    const root = tmp();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/a.ts"), 'import { helper } from "./b.js";\nexport function main(){ helper(); }\n');
+    writeFileSync(join(root, "src/b.ts"), "export function helper(){}\n");
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["add", "-A"], { cwd: root });
+    execFileSync("git", ["commit", "-qm", "fixture"], { cwd: root });
+    const backend = new SQLiteBackend(openFederation(join(tmp(), "db.sqlite")));
+    await indexRepo(backend, root);
+    const imp = await toolCodeImpact(backend, { name: "helper", root });
+    expect(imp.isError).toBeUndefined();
+    expect(imp.content[0].text).toContain("src/a.ts");
+    const out = await toolCodeCallees(backend, { name: "main", root });
+    expect(out.isError).toBeUndefined();
+    expect(out.content[0].text).toContain("helper");
   }, 30000);
 });
 
