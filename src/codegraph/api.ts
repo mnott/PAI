@@ -117,7 +117,44 @@ export function mainCheckoutOf(cwd?: string): string {
 export function graphRoot(root?: string): string {
   const r = resolve(root ?? process.cwd());
   const main = toplevelOf(r); // the common dir's checkout: the parent repo for a linked worktree
-  return main !== r && existsSync(main) ? main : r;
+  if (main !== r && existsSync(main)) return main;
+  return cloneBaseOf(r) ?? r;
+}
+
+const CLONE_TTL_MS = 5000;
+const cloneMemo = new Map<string, { at: number; base: string | null }>();
+
+function git1(cwd: string, args: string[]): string | null {
+  try { return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim(); } catch { return null; }
+}
+
+/**
+ * The locally indexed repo a plain `git clone` at `tree` came from: a remote (origin
+ * first) whose URL is a local git checkout that has the clone's HEAD commit. Such a
+ * clone shares that repo's rows like a linked worktree (base index + its changed
+ * files re-read). null = not a clone of a local repo, or the base lacks the commit.
+ */
+export function cloneBaseOf(tree: string): string | null {
+  const hit = cloneMemo.get(tree);
+  const now = Date.now();
+  if (hit && now - hit.at < CLONE_TTL_MS) return hit.base;
+  let base: string | null = null;
+  if (toplevelOf(tree) === tree && existsSync(join(tree, ".git"))) {
+    const head = git1(tree, ["rev-parse", "--verify", "HEAD"]);
+    const remotes = (git1(tree, ["remote"]) ?? "").split("\n").filter(Boolean).sort((a, b) => (a === "origin" ? -1 : b === "origin" ? 1 : 0));
+    for (const name of remotes) {
+      let url = git1(tree, ["remote", "get-url", name]) ?? "";
+      if (url.startsWith("file://")) url = url.slice(7);
+      if (!url || /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^/]+@[^/]+:/.test(url)) continue; // remote host
+      const cand = resolve(tree, url);
+      if (cand === tree || !existsSync(cand)) continue;
+      const top = toplevelOf(cand);
+      if (top !== cand || !existsSync(join(cand, ".git"))) continue; // must be a main checkout
+      if (head && git1(cand, ["cat-file", "-e", `${head}^{commit}`]) !== null) { base = cand; break; }
+    }
+  }
+  cloneMemo.set(tree, { at: now, base });
+  return base;
 }
 
 /**
@@ -127,8 +164,10 @@ export function graphRoot(root?: string): string {
 function readRoot(indexRootAbs: string, cwd?: string): string {
   if (!cwd) return indexRootAbs;
   const start = resolve(cwd);
-  // only a linked worktree reads from its own tree (identity via git, not path text)
-  return mainCheckoutOf(start) === indexRootAbs && start !== indexRootAbs ? start : indexRootAbs;
+  // only a linked worktree (or a clone of the indexed repo) reads from its own tree
+  // (identity via git, not path text)
+  if (start === indexRootAbs) return indexRootAbs;
+  return mainCheckoutOf(start) === indexRootAbs || cloneBaseOf(start) === indexRootAbs ? start : indexRootAbs;
 }
 
 /** Full (incremental) index of a repo. A linked worktree indexes into its main checkout's rows. */
@@ -174,6 +213,8 @@ export async function ensureFresh(backend: StorageBackend, root?: string): Promi
   const t0 = Date.now();
   const key = `${rootAbs}\0${readFrom}`;
   if (!(await store.hasFiles(rootAbs))) {
+    // a clone refers to its origin's index and never builds one of its own
+    if (readFrom !== rootAbs && cloneBaseOf(start) === rootAbs) return null;
     return indexRepo(backend, start); // the caller's tree: a worktree indexes its own files into the parent's rows
   }
   // files the Edit/Write hook marked dirty are re-read first (no parse happened in the hook)
