@@ -24,6 +24,7 @@ export interface DelegationDecision { decision: "allow" | "deny"; reason?: strin
 export const SEARCH_ROOT_REASON = "search a named directory, never ~ or /";
 export const PANE_REASON = "every worker runs behind a visible pane: --no-pane, PAI_WORKER_AUTOPANE, PAI_WORKER= and the headless-ok override are operator-only";
 export const L0_ROUTE_REASON = "L0 starts only these routes (the mode in workers.yaml picks the models: speed, balanced, budget, local): single small change: --class implement (direct L2); several related changes or one larger multi-file change: --class orchestrate (L1, or plan). The orchestrator cuts the work packages and starts the L2 implementers itself.";
+export const WHERE_REASON = "--where cloud|local needs the operator's placement ask ('on the cloud' / 'locally'); none found in the operator's recent messages";
 export const MODEL_OVERRIDE_REASON = "workers follow the mode chain (`pai worker mode` shows it; speed|balanced|budget|local switches it): --model and --provider from L0 only when the operator names that model or provider in the request";
 
 /**
@@ -222,10 +223,25 @@ function isNonOperatorText(t: string): boolean {
 
 /** The placement a parsed transcript entry names, or undefined (not a genuine operator prompt, or no placement word). */
 function whereOfEntry(e: any): "cloud" | "local" | undefined {
-  if (!e || e.type !== "user" || e.isMeta) return undefined;
-  const t = operatorTextOf(e.message?.content);
+  const t = operatorTextOfEntry(e);
   if (t === undefined) return undefined;
   return placementOf(t);
+}
+
+/**
+ * Operator text of a parsed transcript entry: a genuine `user` entry, or a message the operator typed
+ * mid-turn (stored as an `attachment` of type queued_command, origin human, commandMode prompt).
+ */
+function operatorTextOfEntry(e: any): string | undefined {
+  if (!e) return undefined;
+  if (e.type === "user" && !e.isMeta) return operatorTextOf(e.message?.content);
+  if (e.type === "attachment") {
+    const a = e.attachment;
+    if (a && a.type === "queued_command" && a.origin?.kind === "human" && (a.commandMode === undefined || a.commandMode === "prompt")) {
+      return operatorTextOf(a.prompt);
+    }
+  }
+  return undefined;
 }
 
 /** Text of a genuine operator user entry's content, or undefined (tool_result, notification, empty). */
@@ -251,8 +267,7 @@ export function recentOperatorPromptsFromJsonl(jsonl: string, n = RECENT_PROMPTS
   for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
     let e: any;
     try { e = JSON.parse(lines[i]); } catch { continue; }
-    if (!e || e.type !== "user" || e.isMeta) continue;
-    const t = operatorTextOf(e.message?.content);
+    const t = operatorTextOfEntry(e);
     if (t !== undefined) out.push(t);
   }
   return out;
@@ -270,8 +285,7 @@ export function latestOperatorPromptFromJsonl(jsonl: string): string | undefined
   for (let i = lines.length - 1; i >= 0; i--) {
     let e: any;
     try { e = JSON.parse(lines[i]); } catch { continue; }
-    if (!e || e.type !== "user" || e.isMeta) continue;
-    const t = operatorTextOf(e.message?.content);
+    const t = operatorTextOfEntry(e);
     if (t !== undefined) return t;
   }
   return undefined;
@@ -300,8 +314,7 @@ export function latestOperatorWhereFromJsonl(jsonl: string): "cloud" | "local" |
   for (let i = lines.length - 1; i >= 0; i--) {
     let e: any;
     try { e = JSON.parse(lines[i]); } catch { continue; }
-    if (!e || e.type !== "user" || e.isMeta) continue;
-    const t = operatorTextOf(e.message?.content);
+    const t = operatorTextOfEntry(e);
     if (t === undefined) continue;
     const w = placementOf(t);
     if (w !== undefined) return w;
@@ -456,14 +469,18 @@ export function decideDelegationGate(command: string, env: NodeJS.ProcessEnv, op
     // a --where naming a provider keeps the latest-prompt rule like --provider.
     const whereValues = [...sc.matchAll(/--where(?:=|\s+)["']?([^\s"';|&)]+)/g)].map((m) => m[1]!);
     const modelBad = overrides.some((o) => !operatorAuthorisesValue(operatorPrompt, o.value));
+    const placementBad = whereValues.some((v) => {
+      const vl = v.toLowerCase();
+      return (vl === "cloud" || vl === "local") && operatorWhere !== vl;
+    });
     const whereBad = whereValues.some((v) => {
       const vl = v.toLowerCase();
-      if (vl === "cloud" || vl === "local") return operatorWhere !== vl;
-      return !operatorAuthorisesValue(operatorPrompt, v);
+      return vl !== "cloud" && vl !== "local" && !operatorAuthorisesValue(operatorPrompt, v);
     });
     if (modelBad || whereBad) {
       return { decision: "deny", reason: MODEL_OVERRIDE_REASON };
     }
+    if (placementBad) return { decision: "deny", reason: WHERE_REASON };
     // --cloud / --where cloud / --provider anthropic is a cloud start the window refuses;
     // --approved-by <gatekeeper> passes; nothing else (never the class) touches the window here
     const lo = localOnlyRefusal(sc, env);
