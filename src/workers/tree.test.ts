@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { launchParent, checkOrphanedChildren, handOverAndRecord, reparentChildrenTo, reparentIdsTo } from "./tree.js";
@@ -15,6 +16,8 @@ function logDirWith(id: string, parent?: string): string {
   writeFileSync(join(dir, `${id}.status`), JSON.stringify({ id, label: id, state: "running", pid: 1, started: "2026-11-16 10:00:00", updated: "2026-11-16 10:00:00", ...(parent ? { parent } : {}) }));
   return dir;
 }
+
+const PS_OK = spawnSync("ps", ["-o", "pid=", "-p", String(process.pid)]).status === 0; // the worker sandbox denies ps: process-table tests skip
 
 describe("launchParent", () => {
   it("a run started inside a worker records that worker from the first status", () => {
@@ -152,6 +155,28 @@ describe("parent end and deadline never stop children", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(!PS_OK)("kill ends a grandchild that ignores TERM and lives in its own session, and reports no leftover", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tree-kill-gc-"));
+    const mark = `gcmark${process.pid}x${Date.now()}`;
+    const live = (): number[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(mark) && !l.includes("ps -axo")).map((l) => Number(l.trim().split(/\s+/)[0]));
+    try {
+      // root -> tool shell -> setsid'd driver that traps TERM and keeps starting new work
+      const script = `sh -c 'perl -MPOSIX -e "POSIX::setsid(); exec @ARGV" sh -c "trap \\"\\" TERM; while :; do sleep 0.2; done # ${mark}" & wait' & wait`;
+      const root = spawn("sh", ["-c", script], { detached: true, stdio: "ignore" });
+      root.unref();
+      for (let i = 0; i < 50 && !live().length; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(live().length).toBeGreaterThan(0);
+      statusFile(dir, "gw", { pid: root.pid! });
+      const lines = await killTree(dir, "gw", { deps: { owns: () => true, request: () => undefined, waitTerminal: async () => null, notifyOwner: async () => {}, graceMs: 300 } });
+      for (let i = 0; i < 30 && live().length; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(live()).toEqual([]);
+      expect(lines.join("\n")).not.toContain("STILL ALIVE");
+    } finally {
+      for (const p of live()) try { process.kill(p, "SIGKILL"); } catch { /* gone */ }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
 
   it("a freeze still freezes the children of a parent (deepest first), unlike a parent's normal end", async () => {
     const dir = mkdtempSync(join(tmpdir(), "tree-freeze-test-"));

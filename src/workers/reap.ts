@@ -228,7 +228,8 @@ export function selectReapable(opts: { rootPid?: number; dir?: string; id?: stri
     const sd = scratchDir(opts.id);
     for (const p of pidsWithCwdInside(sd)) look(p, "orphan+scratch");
     for (const p of pidsMentioning(sd, true)) look(p, "orphan+scratch");
-    for (const p of pidsMentioning(`PAI_WORKER_ID=${opts.id}`, false)) look(p, "orphan+env");
+    // the worker's own env id is proof of ownership even when a pane-exec service or a re-parented shell holds the process now
+    for (const p of pidsMentioning(`PAI_WORKER_ID=${opts.id}`, false)) if (fresh(p) && !reasons.has(p) && p !== opts.rootPid) reasons.set(p, "orphan+env");
   }
   const out: Reaped[] = [];
   const skip = (pid: number, cmd: string, why: string) => log?.(`REAP-SKIP pid ${pid}: ${why}: ${cmd.slice(0, 200)}`);
