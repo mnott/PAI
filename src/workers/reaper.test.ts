@@ -2,7 +2,7 @@ import { vi, afterEach, describe, expect, it } from "vitest";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { backgroundArgv, capBashCommand, withCpuLimit } from "./priority.js";
 import { killTree, killWorker, requireKillReason } from "./kill-tree.js";
-import { argvOrphanCounts, argvOrphansOf, findOrphans, lineMentions, reapWorkerProcesses } from "./reap.js";
+import { argvOrphanCounts, argvOrphansOf, findOrphans, reapWorkerProcesses } from "./reap.js";
 import { scratchDir } from "./scratch.js";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -208,31 +208,6 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses ends the worker's whole process tre
   }, 20000);
 });
 
-describe.skipIf(!PS_OK)("reapWorkerProcesses ends a re-parented driver and its next child", () => {
-  const MARK = `reapdrv${process.pid}x${Date.now()}`;
-  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK));
-  afterEach(() => {
-    for (const l of psLines()) try { process.kill(Number(l.trim().split(/\s+/)[0]), "SIGKILL"); } catch { /* gone */ }
-  });
-
-  it("driver (ppid 1, own group, env-owned) and its sleep child die; another worker's driver in a different group lives", async () => {
-    const id = `reapt-${process.pid}-drv`;
-    const driver = (wid: string, tag: string) => {
-      const c = spawn("sh", ["-c", `(i=0; while [ $i -lt 6 ]; do perl -e 'sleep 30' ${MARK}-${tag}; i=$((i+1)); done) &`], { detached: true, stdio: "ignore", env: { ...process.env, PAI_WORKER_ID: wid } });
-      c.unref();
-    };
-    driver(id, "mine");
-    driver(`${id}-other`, "foreign");
-    for (let i = 0; i < 50 && psLines().length < 4; i++) await new Promise((r) => setTimeout(r, 100));
-    expect(psLines().filter((l) => l.includes("-mine")).length).toBeGreaterThanOrEqual(1);
-    await reapWorkerProcesses({ rootPid: process.pid, id }, () => undefined, 300);
-    await new Promise((r) => setTimeout(r, 300));
-    const left = psLines();
-    expect(left.filter((l) => l.includes("-mine"))).toEqual([]);
-    expect(left.some((l) => l.includes("-foreign"))).toBe(true);
-  }, 20000);
-});
-
 describe.skipIf(!PS_OK)("reapWorkerProcesses kills only the worker's own processes", () => {
   const spawned: number[] = [];
   const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -431,29 +406,5 @@ describe("requireKillReason", () => {
     expect(() => requireKillReason(undefined)).toThrow(/--reason is required/);
     expect(() => requireKillReason("  ")).toThrow(/--reason is required/);
     expect(() => requireKillReason("obsolete")).not.toThrow();
-  });
-});
-
-describe("lineMentions: whole-token match in a `ps eww` line (no ps)", () => {
-  const env = (id: string) => `  42 ttys000 S 0:00 sh -c loop HOME=/h PAI_WORKER_ID=${id} PATH=/bin`;
-  it("matches the exact id, mid-line and at line end", () => {
-    expect(lineMentions(env("w-1"), "PAI_WORKER_ID=w-1", false)).toBe(true);
-    expect(lineMentions("x PAI_WORKER_ID=w-1", "PAI_WORKER_ID=w-1", false)).toBe(true);
-  });
-  it("ids that are prefixes of each other never collide", () => {
-    expect(lineMentions(env("w-1-other"), "PAI_WORKER_ID=w-1", false)).toBe(false);
-    expect(lineMentions(env("w-10"), "PAI_WORKER_ID=w-1", false)).toBe(false);
-    expect(lineMentions(env("w-1"), "PAI_WORKER_ID=w-1-other", false)).toBe(false);
-  });
-  it("a longer variable name ending in the needle does not match", () => {
-    expect(lineMentions("x OLD_PAI_WORKER_ID=w-1 y", "PAI_WORKER_ID=w-1", false)).toBe(false);
-  });
-  it("scratch path: exact dir or below matches, sibling dir with the same prefix and a longer parent path do not", () => {
-    const sd = "/t/pai-scratch/w-1";
-    expect(lineMentions("1 TMPDIR=/t/pai-scratch/w-1 x", sd, true)).toBe(true);
-    expect(lineMentions("1 cd /t/pai-scratch/w-1/claude-501 x", sd, true)).toBe(true);
-    expect(lineMentions("1 TMPDIR=/t/pai-scratch/w-1-other x", sd, true)).toBe(false);
-    expect(lineMentions("1 TMPDIR=/t/pai-scratch/w-10/a x", sd, true)).toBe(false);
-    expect(lineMentions("1 cd /mnt/t/pai-scratch/w-1 x", sd, true)).toBe(false);
   });
 });

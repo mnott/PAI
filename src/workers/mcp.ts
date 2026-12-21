@@ -25,7 +25,6 @@ import { join } from "node:path";
 import { WorkersConfigError, type WorkersConfig } from "./config.js";
 import { claudeJsonPath } from "../config/claude-json.js";
 import { writePrivateFile } from "./settings-file.js";
-import { resolveFromModule } from "../module-paths.js";
 
 /** ~/.claude.json — the user's MCP server definitions (top-level mcpServers). */
 
@@ -58,51 +57,6 @@ function isServerDefinition(name: string, value: unknown): boolean {
     (typeof v.command === "string" && v.command.length > 0) ||
     (typeof v.url === "string" && v.url.length > 0)
   );
-}
-
-/** Built-in slim server: the pai MCP server restricted to the code-graph tools (see src/daemon-mcp/tool-filter.ts). */
-export const CODE_SERVER = "pai-code";
-/** The set every implement/review worker gets by default (shipped `mcp_sets.code`). */
-export const CODE_SET = "code";
-/** Classes that carry the `code` set unless their class entry names its own `mcp` (an empty list opts out). */
-export const DEFAULT_CODE_MCP_CLASSES: readonly string[] = ["implement", "review"];
-export const CODE_TOOLS = "code_explore,code_search,code_callers";
-
-/** Server definition for `pai-code`, or null when this install has no built daemon-mcp bundle. */
-export function builtinCodeServer(moduleUrl: string = import.meta.url): Record<string, unknown> | null {
-  try {
-    return {
-      command: process.execPath,
-      args: [resolveFromModule(moduleUrl, "dist/daemon-mcp/index.mjs")],
-      env: { PAI_MCP_TOOLS: CODE_TOOLS },
-    };
-  } catch {
-    return null;
-  }
-}
-
-/** Implicit MCP names for a class: the code set for implement/review unless the class sets `mcp` itself. */
-export function defaultMcpForClass(
-  className: string | undefined,
-  classMcp: string[] | null | undefined,
-  config: Pick<WorkersConfig, "mcpSets">,
-  claudeJson = claudeJsonPath()
-): string[] {
-  if (classMcp || !className || !DEFAULT_CODE_MCP_CLASSES.includes(className)) return [];
-  const members = config.mcpSets[CODE_SET] ?? [];
-  if (!members.length) return [];
-  // a member this install cannot start (no built bundle, user removed it) drops the default instead of failing the run
-  const available = readWorkerMcpServers(claudeJson);
-  return members.every((m) => m in available) ? [CODE_SET] : [];
-}
-
-export function readWorkerMcpServers(claudeJson = claudeJsonPath()): Record<string, unknown> {
-  const out = readMcpServers(claudeJson);
-  if (!(CODE_SERVER in out)) {
-    const b = builtinCodeServer();
-    if (b) out[CODE_SERVER] = b;
-  }
-  return out;
 }
 
 export function readMcpServers(claudeJson = claudeJsonPath()): Record<string, unknown> {
@@ -148,7 +102,7 @@ export function expandMcpNames(
   config: Pick<WorkersConfig, "mcpSets">,
   claudeJson = claudeJsonPath()
 ): string[] {
-  const available = readWorkerMcpServers(claudeJson);
+  const available = readMcpServers(claudeJson);
   const out: string[] = [];
   for (const raw of names) {
     for (const name of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
@@ -209,7 +163,7 @@ export function writeMcpConfig(
   claudeJson = claudeJsonPath(),
   spawnEnv?: NodeJS.ProcessEnv
 ): string {
-  const available = readWorkerMcpServers(claudeJson);
+  const available = readMcpServers(claudeJson);
   const unknown = names.filter((n) => !(n in available));
   if (unknown.length) {
     throw new WorkersConfigError(
@@ -303,7 +257,7 @@ export function gcMcpConfigs(logDir: string, dryRun = false, parentEnv: NodeJS.P
 
 /** `pai worker mcp list`: the servers and sets a run could name. */
 export function describeMcp(config: Pick<WorkersConfig, "mcpSets">, claudeJson = claudeJsonPath()): string[] {
-  const servers = Object.keys(readWorkerMcpServers(claudeJson));
+  const servers = Object.keys(readMcpServers(claudeJson));
   const lines: string[] = [];
   if (servers.length) {
     lines.push(`servers (~/.claude.json):`);

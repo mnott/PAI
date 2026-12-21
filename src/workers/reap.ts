@@ -86,11 +86,6 @@ export function isProtectedCmd(cmd: string): boolean {
   return false;
 }
 
-/** A transient `ps`/`lsof` listing (our own scan or another session's): its env copy may carry a worker id, but it is never the worker's. */
-export function isScanner(cmd: string): boolean {
-  return /^(?:\S*\/)?(?:ps|lsof|pgrep)(?:\s|$)/.test(cmd.trim());
-}
-
 /** An interactive Claude Code CLI (not a `pai worker` runner). */
 function isClaudeCli(cmd: string): boolean {
   return /(^|[\s/])claude(\s|$)/.test(cmd) && !/\bpai worker\b/.test(cmd);
@@ -119,19 +114,14 @@ function procTable(): ProcTable {
   return t;
 }
 
-/** Whether one `ps eww` line (argv + environment) holds `needle` as a whole token: preceded by line start, whitespace, "=", ":" or a quote (never glued to a longer name) and followed by whitespace, "/" (when `slash`) or end. No prefix collisions either side. */
-export function lineMentions(line: string, needle: string, slash: boolean): boolean {
-  const re = new RegExp("(?:^|[\\s=:\"'])" + escapeRe(needle) + (slash ? "(?:[\\s/\"']|$)" : "(?:[\\s\"']|$)"));
-  return line.includes(needle) && re.test(line);
-}
-
-/** Pids whose `ps eww` line mentions `needle` as a whole token (see lineMentions). */
+/** Pids whose `ps eww` line (argv + environment) has `needle` followed by whitespace, "/" (when `slash`) or end. Exact token, no prefix collisions. */
 function pidsMentioning(needle: string, slash: boolean): number[] {
   const out: number[] = [];
+  const re = new RegExp(escapeRe(needle) + (slash ? "(?:[\\s/]|$)" : "(?:\\s|$)"));
   try {
     const text = execFileSync("ps", ["eww", "-ax"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 << 20 });
     for (const line of text.split("\n")) {
-      if (!lineMentions(line, needle, slash)) continue;
+      if (!line.includes(needle) || !re.test(line)) continue;
       const m = /^\s*(\d+)\b/.exec(line);
       if (m && Number(m[1]) !== process.pid) out.push(Number(m[1]));
     }
@@ -252,7 +242,6 @@ export function selectReapable(opts: { rootPid?: number; dir?: string; id?: stri
     if (envId && spareIds?.has(envId)) skip(pid, cmd, "live sub-worker handed over");
     else if (ancestors.has(pid)) skip(pid, cmd, "ancestor of the reaper");
     else if (isProtectedCmd(cmd)) skip(pid, cmd, "protected process");
-    else if (isScanner(cmd)) skip(pid, cmd, "transient process scanner");
     else if (isClaudeCli(cmd) && !descendants.has(pid)) skip(pid, cmd, "claude CLI not started by this worker");
     else out.push({ pid, cmd, reason });
   }
@@ -297,112 +286,12 @@ export async function endProcesses(procs: (OrphanProc & { reason?: string })[], 
   return pids;
 }
 
-/** Process-group ids (> 1, never this process's own) of `pids`. */
-export function groupsOf(pids: number[]): Set<number> {
-  const out = new Set<number>();
-  try {
-    const rows = execFileSync("ps", ["-axo", "pid=,ppid=,pgid="], { encoding: "utf8", maxBuffer: 16 << 20 }).split("\n").map((l) => l.trim().split(/\s+/).map(Number));
-    // never a group this process (or an ancestor: the operator's terminal) belongs to
-    const mine = new Set<number>();
-    const pg = new Map(rows.map(([p, , g]) => [p, g] as const));
-    const pp = new Map(rows.map(([p, q]) => [p, q] as const));
-    for (let p = process.pid, i = 0; p > 1 && i < 50; p = pp.get(p) ?? 0, i++) mine.add(pg.get(p) ?? 0);
-    for (const [p, , g] of rows) if (pids.includes(p) && g > 1 && !mine.has(g)) out.add(g);
-  } catch {
-    /* no groups */
-  }
-  return out;
-}
-
-/** Live pids in any of `groups`, this process excluded. */
-export function groupMembers(groups: Set<number>): number[] {
-  if (!groups.size) return [];
-  try {
-    return execFileSync("ps", ["-axo", "pid=,pgid="], { encoding: "utf8", maxBuffer: 16 << 20 })
-      .split("\n")
-      .map((l) => l.trim().split(/\s+/).map(Number))
-      .filter(([p, g]) => groups.has(g) && p !== process.pid)
-      .map(([p]) => p);
-  } catch {
-    return [];
-  }
-}
-
-/** `pids` plus all their descendants (one ps call). */
-export function withDescendants(pids: number[]): number[] {
-  try {
-    const rows = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" })
-      .split("\n")
-      .map((l) => l.trim().split(/\s+/).map(Number));
-    const all = new Set(pids);
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const [pid, ppid] of rows) if (pid && ppid !== undefined && all.has(ppid) && !all.has(pid)) (all.add(pid), (grew = true));
-    }
-    return [...all];
-  } catch {
-    return pids;
-  }
-}
-
-export function realCommands(pids: number[]): Map<number, string> {
-  const out = new Map<number, string>();
-  if (!pids.length) return out;
-  try {
-    const outStr = execFileSync("ps", ["-o", "pid=,command=", "-p", pids.join(",")], { encoding: "utf8" });
-    for (const line of outStr.split("\n")) {
-      const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-      if (m) out.set(Number(m[1]), m[2]);
-    }
-  } catch {
-    /* ps failed: no command lines */
-  }
-  return out;
-}
-
-/**
- * The one tree-kill: ends everything a worker left, in rounds. Candidates are the worker's descendants (`tree` is the pre-signal
- * snapshot: children that re-parented to init are still named there), the process groups of everything found (a tool shell's
- * job-control group outlives the shell and holds its detached jobs), env-owned PAI_WORKER_ID processes, and whatever the ended
- * processes started meanwhile (the next rep of a driver script). Spared workers (and their trees) and scanners are never touched.
- * Leftovers still alive after SIGKILL carry `left`. Used by `pai worker kill` and by the run's own end.
- */
-export async function reapTree(
-  opts: { rootPid?: number; dir?: string; id?: string },
-  tree: number[],
-  log?: (line: string) => void,
-  graceMs?: number,
-  spareIds?: Set<string>
-): Promise<{ pid: number; cmd: string; left?: boolean }[]> {
-  const { rootPid } = opts;
-  const spared = new Set<number>();
-  for (const sid of spareIds ?? []) for (const p of withDescendants(pidsMentioning(`PAI_WORKER_ID=${sid}`, false))) spared.add(p);
-  const groups = groupsOf(tree);
-  const ended = new Map<number, { pid: number; cmd: string; left?: boolean }>();
-  const mk = (pid: number, reason: string) => ({ pid, cmd: realCommands([pid]).get(pid) ?? "", reason });
-  const ok = (p: { pid: number; cmd: string }) => !!p.cmd && !spared.has(p.pid) && !isProtectedCmd(p.cmd) && !isScanner(p.cmd) && p.pid !== process.pid && p.pid !== rootPid;
-  for (let round = 0; round < 6; round++) {
-    const found = selectReapable(opts, undefined, undefined, log, spareIds);
-    const known = new Set(found.map((f) => f.pid));
-    const extra = tree.slice(1).filter((p) => !known.has(p) && p !== process.pid && alive(p)).map((p) => mk(p, "descendant"));
-    for (const g of groupsOf([...known, ...extra.map((e) => e.pid)])) groups.add(g);
-    const have = new Set([...known, ...extra.map((e) => e.pid)]);
-    const inGroups = groupMembers(groups).filter((p) => !have.has(p) && p !== rootPid).map((p) => mk(p, "group"));
-    const base = [...found, ...extra, ...inGroups].filter(ok);
-    const kids = withDescendants(base.map((p) => p.pid)).filter((p) => !have.has(p) && !base.some((b) => b.pid === p)).map((p) => mk(p, "descendant")).filter(ok);
-    const procs = [...base, ...kids].filter((p) => !ended.has(p.pid));
-    if (!procs.length) break;
-    await endProcesses(procs, log ?? (() => undefined), graceMs);
-    for (const p of procs) ended.set(p.pid, { pid: p.pid, cmd: p.cmd });
-  }
-  for (const p of ended.values()) if (alive(p.pid)) p.left = true;
-  return [...ended.values()];
-}
-
-/** Teardown of a worker: end everything it left running (reapTree on its own process tree). Never throws. */
+/** Teardown of a worker: end everything it left running. Never throws. */
 export async function reapWorkerProcesses(opts: { rootPid?: number; dir?: string; id?: string }, log?: (line: string) => void, graceMs?: number, spareIds?: Set<string>): Promise<OrphanProc[]> {
   try {
-    return await reapTree(opts, opts.rootPid ? processTree(opts.rootPid) : [], log ?? ((l) => process.stderr.write(l + "\n")), graceMs, spareIds);
+    const procs = findOrphans(opts, log ?? ((l) => process.stderr.write(l + "\n")), spareIds);
+    if (procs.length) await endProcesses(procs, log, graceMs);
+    return procs;
   } catch {
     return [];
   }
