@@ -5,18 +5,17 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatGraphBlock, graphBlockFor, grepResponseText, lineAddressed, matchLocations, type GraphQuery } from "./graph-grep.js";
+import { formatGraphBlock, graphBlockFor, isImportLine, grepResponseText, lineAddressed, matchLocations, type GraphQuery } from "./graph-grep.js";
 import { ensureGrepShimDir, withGrepShims } from "../../../workers/grep-shims.js";
 
-const fake: GraphQuery = async (locs) => ({
+const fake: GraphQuery = async () => ({
+  id: "gr-ab12cd",
+  callerTotal: 41,
+  fileTotal: 41,
   symbols: [
-    { name: "isBenchmarkRun", kind: "function", file: "src/a.ts", line: 3, lines: locs[0].lines, callers: Array.from({ length: 40 }, (_, i) => ({ file: `src/c${i}.ts`, line: i + 1 })) },
-    { name: "isBenchmarkLabel", kind: "function", file: "src/b.ts", line: 9, lines: [], callers: [] },
-    { name: "a", kind: "const", file: "src/a.ts", line: 1, lines: [], callers: [] },
-    { name: "b", kind: "const", file: "src/a.ts", line: 2, lines: [], callers: [] },
-    { name: "c", kind: "const", file: "src/a.ts", line: 3, lines: [], callers: [] },
-    { name: "d", kind: "const", file: "src/a.ts", line: 4, lines: [], callers: [] },
-    { name: "e", kind: "const", file: "src/a.ts", line: 5, lines: [], callers: [] },
+    { name: "isBenchmarkRun", kind: "function", file: "src/a.ts", line: 3, callers: 40, callerFiles: 40, importOnly: false },
+    { name: "isBenchmarkLabel", kind: "function", file: "src/b.ts", line: 9, callers: 1, callerFiles: 1, importOnly: true },
+    { name: "a", kind: "const", file: "src/a.ts", line: 1, callers: 0, callerFiles: 0, importOnly: false },
   ],
 });
 
@@ -35,6 +34,16 @@ describe("matchLocations", () => {
   });
 });
 
+describe("import lines", () => {
+  it("are recognised and reported per file next to the lines", () => {
+    for (const t of ['import { a } from "./a.js";', "  import x from 'y'", 'export { a } from "./a.js";', "export * from './a'", '} from "./a.js";', "from a import b", 'const a = require("a");']) expect(isImportLine(t)).toBe(true);
+    for (const t of ["const x = isBenchmarkRun(a);", "export const x = 1;", "export function f() {}", "// import is nice"]) expect(isImportLine(t)).toBe(false);
+    expect(matchLocations('src/a.ts:1:import { x } from "./x.js";\nsrc/a.ts:3:x(1)\nsrc/b.ts:2:x(2)')).toEqual([
+      { file: "src/a.ts", lines: [1, 3], importLines: [1] }, { file: "src/b.ts", lines: [2] },
+    ]);
+  });
+});
+
 describe("lineAddressed", () => {
   it("is false for -c -q -l -L and long forms", () => {
     for (const a of [["-c", "x", "f"], ["-rl", "x"], ["-q", "x", "f"], ["-L", "x"], ["--count", "x"], ["--files-with-matches", "x"], ["--files"], ["-rnc", "x"]]) expect(lineAddressed(a)).toBe(false);
@@ -45,16 +54,16 @@ describe("lineAddressed", () => {
 });
 
 describe("graph block from match lines (pattern never parsed)", () => {
-  it("lists every distinct symbol with all callers, no caps", async () => {
+  it("is a compact summary: one line per symbol, counts, id, import-only marked, no caller lines", async () => {
     const out = "src/gate.ts:10:  if (isBenchmarkRun(x)) escalat()\nsrc/gate.ts:20:isBenchmarkLabel\n";
     const b = await graphBlockFor(out, "/x", fake);
-    expect(b).toContain("code graph:");
-    expect(b).toContain("function isBenchmarkRun  src/a.ts:3");
-    expect(b).toContain("callers (40):");
-    expect(b).toContain("src/c39.ts:40");
-    expect(b).toContain("isBenchmarkLabel");
-    expect(b).toContain("const e  src/a.ts:5");
-    expect(b!.split("\n").length).toBeGreaterThan(25);
+    expect(b).toBe([
+      "code graph: result gr-ab12cd — 3 symbols, 41 callers in 41 files",
+      "  function isBenchmarkRun  src/a.ts:3  (40 callers in 40 files)",
+      "  function isBenchmarkLabel  src/b.ts:9  (1 callers in 1 files, import only)",
+      "  const a  src/a.ts:1  (0 callers in 0 files)",
+      "  callers by file: pai code result gr-ab12cd [symbol] [--file path]  (MCP: code_result)",
+    ].join("\n"));
   });
   it("is null without matches or symbols", async () => {
     expect(await graphBlockFor("nothing here", "/x", fake)).toBeNull();
@@ -113,7 +122,7 @@ describe("grep shim on PATH against real grep and a fake graph endpoint", () => 
   const sock = join(sockDir, "d.sock");
   const shim = join(dir, "grep-shim.mjs");
   const shimDir = join(dir, "shims");
-  const calls: Array<{ method: string; params: { root: string; locs: Array<{ file: string; lines: number[] }> } }> = [];
+  const calls: Array<{ method: string; params: { root: string; owner: string; locs: Array<{ file: string; lines: number[]; importLines?: number[] }> } }> = [];
   let fail: string | null = null;
   let server: Server;
   const PATTERN = "isBenchmarkRun\\|isBenchmarkLabel";
@@ -133,12 +142,15 @@ describe("grep shim on PATH against real grep and a fake graph endpoint", () => 
         buf += d.toString();
         const nl = buf.indexOf("\n");
         if (nl < 0) return;
-        const req = JSON.parse(buf.slice(0, nl)) as { id: string; method: string; params: { root: string; locs: Array<{ file: string; lines: number[] }> } };
+        const req = JSON.parse(buf.slice(0, nl)) as { id: string; method: string; params: { root: string; owner: string; locs: Array<{ file: string; lines: number[]; importLines?: number[] }> } };
         calls.push({ method: req.method, params: req.params });
-        const hits = [
-          { symbol: { name: "isBenchmarkRun", kind: "function", file: "src/guard.ts", startLine: 251 }, lines: req.params.locs[0].lines, callers: Array.from({ length: 40 }, (_, i) => ({ file: `src/c${i}.ts`, line: i + 1 })) },
-          { symbol: { name: "isBenchmarkLabel", kind: "function", file: "src/guard.ts", startLine: 246 }, lines: [4], callers: [] },
-        ];
+        const hits = {
+          id: "gr-ab12cd", callerTotal: 40, fileTotal: 40,
+          symbols: [
+            { name: "isBenchmarkRun", kind: "function", file: "src/guard.ts", line: 251, callers: 40, callerFiles: 40, importOnly: false },
+            { name: "isBenchmarkLabel", kind: "function", file: "src/guard.ts", line: 246, callers: 0, callerFiles: 0, importOnly: true },
+          ],
+        };
         c.end(JSON.stringify(fail ? { id: req.id, ok: false, error: fail } : { id: req.id, ok: true, result: { content: [{ type: "text", text: JSON.stringify(hits) }] } }) + "\n");
       });
     });
@@ -158,8 +170,13 @@ describe("grep shim on PATH against real grep and a fake graph endpoint", () => 
     });
   const realGrep = (file: string) => spawnSync("/usr/bin/grep", ["-n", PATTERN, file], { cwd: dir, encoding: "utf8" }).stdout;
   const expectBlock = (text: string) => {
-    expect(text).toContain("code graph:\n  function isBenchmarkRun  src/guard.ts:251  (matched at line 1, 3, 4)\n    callers (40):\n      src/c0.ts:1\n");
-    expect(text).toContain("      src/c39.ts:40\n  function isBenchmarkLabel  src/guard.ts:246  (matched at line 4)\n    callers: none\n");
+    expect(text).toBe([
+      "code graph: result gr-ab12cd — 2 symbols, 40 callers in 40 files",
+      "  function isBenchmarkRun  src/guard.ts:251  (40 callers in 40 files)",
+      "  function isBenchmarkLabel  src/guard.ts:246  (0 callers in 0 files, import only)",
+      "  callers by file: pai code result gr-ab12cd [symbol] [--file path]  (MCP: code_result)",
+      "",
+    ].join("\n"));
   };
 
   it("repro 2: a plain shell with only the shim dir on PATH gets matches on stdout and the block on stderr", async () => {
@@ -169,8 +186,8 @@ describe("grep shim on PATH against real grep and a fake graph endpoint", () => 
     expect(r.stdout).toBe(realGrep("src/gate.ts"));
     expect(r.stdout).toBe('1:import { isBenchmarkRun } from "./guard.js";\n3:if (isBenchmarkRun(a)) run();\n4:const y = isBenchmarkLabel(b);\n');
     expectBlock(r.stderr);
-    expect(r.stderr.startsWith("code graph:\n")).toBe(true);
-    expect(calls).toEqual([{ method: "code_symbols_at", params: { root: realpathSync(dir), locs: [{ file: "src/gate.ts", lines: [1, 3, 4] }] } }]);
+    expect(r.stderr.startsWith("code graph: result ")).toBe(true);
+    expect(calls).toEqual([{ method: "code_grep_result", params: { root: realpathSync(dir), owner: "", locs: [{ file: "src/gate.ts", lines: [1, 3, 4], importLines: [1] }] } }]);
   }, 30000);
 
   it("repro 3: worker env, `2>&1 >/dev/null` shows the block and not one match line", async () => {
@@ -178,7 +195,7 @@ describe("grep shim on PATH against real grep and a fake graph endpoint", () => 
     expect(r.status).toBe(0);
     expect(r.stderr).toBe("");
     expectBlock(r.stdout);
-    expect(r.stdout.startsWith("code graph:\n")).toBe(true);
+    expect(r.stdout.startsWith("code graph: result ")).toBe(true);
     expect(r.stdout).not.toMatch(/^\d+:/m);
     const outOnly = await sh(`grep -n "${PATTERN}" src/gate.ts 2>/dev/null`, { PAI_WORKER: "1", PAI_WORKER_ID: "t", PAI_GRAPH_GREP_AUGMENT: "1" });
     expect(outOnly.stdout).toBe(realGrep("src/gate.ts"));
@@ -193,8 +210,7 @@ describe("grep shim on PATH against real grep and a fake graph endpoint", () => 
     const big = await sh(`grep -n "${PATTERN}" src/big.ts 2>err.txt | head -3; echo "rc=$?"`);
     expect(big.stdout).toBe(real.split("\n").slice(0, 3).join("\n") + "\nrc=0\n");
     const err = readFileSync(join(dir, "err.txt"), "utf8");
-    expect(err.startsWith("code graph:\n  function isBenchmarkRun  src/guard.ts:251  (matched at line 1, 2, 3, ")).toBe(true);
-    expect(err).toContain("      src/c39.ts:40\n");
+    expectBlock(err);
     expect(/EPIPE|Error:|^\s+at \S+ \(/m.test(err)).toBe(false);
   }, 30000);
 

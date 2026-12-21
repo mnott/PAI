@@ -26,7 +26,7 @@ import { detectTopicShift } from "../../topics/detector.js";
 import { registryBackend, storageBackend, daemonConfig } from "./state.js";
 // Static on purpose: a lazy import() of a dist chunk first hit after a rebuild
 // throws "Cannot find module" (prune-dist.mjs deletes superseded chunks).
-import { toolZettelExplore, toolZettelHealth, toolZettelSurprise, toolZettelSuggest, toolZettelConverse, toolZettelThemes, toolZettelGodNotes, toolZettelCommunities, toolKgAdd, toolKgQuery, toolKgInvalidate, toolKgContradictions, toolMemoryTunnels, toolCodeExplore, toolCodeSearch, toolCodeCallers, toolCodeSymbolsAt, toolCodeCallees, toolCodeImpact, toolGraphRelated, toolCodeSummary, toolCodeActivity } from "../../mcp/tools.js";
+import { toolZettelExplore, toolZettelHealth, toolZettelSurprise, toolZettelSuggest, toolZettelConverse, toolZettelThemes, toolZettelGodNotes, toolZettelCommunities, toolKgAdd, toolKgQuery, toolKgInvalidate, toolKgContradictions, toolMemoryTunnels, toolCodeExplore, toolCodeSearch, toolCodeCallers, toolCodeSymbolsAt, toolCodeGrepResult, toolCodeResult, toolCodeCallees, toolCodeImpact, toolGraphRelated, toolCodeSummary, toolCodeActivity } from "../../mcp/tools.js";
 import { handleGraphClusters } from "../../graph/clusters.js";
 import { handleGraphNeighborhood } from "../../graph/neighborhood.js";
 import { handleGraphNoteContext } from "../../graph/note-context.js";
@@ -183,6 +183,12 @@ export async function dispatchTool(
 
     case "code_symbols_at":
       return toolCodeSymbolsAt(storageBackend, p as Parameters<typeof toolCodeSymbolsAt>[1]);
+
+    case "code_grep_result":
+      return toolCodeGrepResult(storageBackend, p as Parameters<typeof toolCodeGrepResult>[1]);
+
+    case "code_result":
+      return toolCodeResult(storageBackend, p as Parameters<typeof toolCodeResult>[1]);
 
     case "code_callees":
       return toolCodeCallees(storageBackend, p as Parameters<typeof toolCodeCallees>[1]);

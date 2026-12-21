@@ -118,7 +118,7 @@ describe("pai MCP tool filter", () => {
   });
   it("the worker slim set lists code_impact and code_callees", () => {
     const f = parseToolFilter(CODE_TOOLS)!;
-    for (const t of ["code_explore", "code_search", "code_callers", "code_impact", "code_callees"]) expect(f(t)).toBe(true);
+    for (const t of ["code_explore", "code_search", "code_callers", "code_impact", "code_callees", "code_result"]) expect(f(t)).toBe(true);
     expect(f("code_activity")).toBe(false);
   });
   it("applyToolFilter registers only allowed tools and drops resources and prompts", () => {

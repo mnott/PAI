@@ -13,6 +13,7 @@ import { related, formatRelated, type Domain } from "../../codegraph/graph.js";
 import { explore, searchSymbols, callers, callees, impact, activityFor, symbolsAt } from "../../codegraph/api.js";
 import { requireRoot } from "../../codegraph/root-guard.js";
 import { findSummary } from "../../codegraph/summaries.js";
+import { putResultSet, getResultSet, renderResult, type ResultSymbol } from "../../codegraph/result-sets.js";
 
 function ok(text: string): ToolResult {
   return { content: [{ type: "text", text }] };
@@ -110,6 +111,58 @@ export async function toolCodeSymbolsAt(backend: StorageBackend, params: CodeSym
     return ok(JSON.stringify(await symbolsAt(backend, root, params.locs), null, 2));
   } catch (e) {
     return fail("code_symbols_at", e);
+  }
+}
+
+export interface CodeGrepResultParams {
+  root?: string;
+  /** the worker that owns the held result */
+  owner?: string;
+  locs: Array<{ file: string; lines: number[]; importLines?: number[] }>;
+}
+
+/**
+ * Grep-match locations → symbols with ALL callers, held in memory under an id; returns only
+ * the summary (one entry per symbol, counts) and the id. `code_result` reads the callers back.
+ */
+export async function toolCodeGrepResult(backend: StorageBackend, params: CodeGrepResultParams): Promise<ToolResult> {
+  try {
+    const root = await requireRoot(params.root);
+    const hits = await symbolsAt(backend, root, params.locs);
+    const symbols: ResultSymbol[] = hits.map((h) => ({
+      name: h.symbol.name, kind: h.symbol.kind, file: h.symbol.file, line: h.symbol.startLine, importOnly: h.importOnly === true,
+      callers: [...new Map(h.callers.map((c) => [`${c.file}:${c.line}`, c])).values()],
+    }));
+    if (symbols.length === 0) return ok(JSON.stringify({ id: null, symbols: [] }));
+    const set = putResultSet(params.owner ?? "", root, symbols);
+    return ok(JSON.stringify({
+      id: set.id,
+      callerTotal: new Set(symbols.flatMap((x) => x.callers.map((c) => `${c.file}:${c.line}`))).size,
+      fileTotal: new Set(symbols.flatMap((x) => x.callers.map((c) => c.file))).size,
+      symbols: symbols.map((x) => ({
+        name: x.name, kind: x.kind, file: x.file, line: x.line, importOnly: x.importOnly,
+        callers: x.callers.length, callerFiles: new Set(x.callers.map((c) => c.file)).size,
+      })),
+    }));
+  } catch (e) {
+    return fail("code_grep_result", e);
+  }
+}
+
+export interface CodeResultParams {
+  id: string;
+  symbol?: string;
+  file?: string;
+}
+
+/** Read a held result set: callers grouped by file (`file: l1,l2,…`), for all symbols or one, optionally one file/dir. */
+export async function toolCodeResult(_backend: StorageBackend, params: CodeResultParams): Promise<ToolResult> {
+  try {
+    const set = getResultSet(String(params.id ?? ""));
+    if (!set) return ok(`result ${params.id}: not found (expired, or the daemon restarted); repeat the grep`);
+    return ok(renderResult(set, { symbol: params.symbol, file: params.file }) || `result ${set.id}: empty`);
+  } catch (e) {
+    return fail("code_result", e);
   }
 }
 

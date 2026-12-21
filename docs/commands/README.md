@@ -167,6 +167,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai code impact` | What a change to a symbol could break |
 | `pai code index` | Index a repository |
 | `pai code relate` | Derive relations between projects and notes |
+| `pai code result` | Read a held grep result: callers grouped by file |
 | `pai code search` | Find symbols by name |
 | `pai code status` | Show what is indexed for a repository |
 | `pai code summarize` | Write module and repo summaries with the local model |

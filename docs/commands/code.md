@@ -154,6 +154,32 @@ pai code callees explore --json
 
 See also: `pai code callers`
 
+### pai code result
+
+Read a held grep result: callers grouped by file
+
+```
+pai code result ID [SYMBOL] [options]
+```
+
+A worker's grep prints `code graph: result gr-xxxx` with a one-line summary per symbol; the callers are held in the daemon's memory under that id. This prints them as `file: l1,l2,…`, for every symbol or one, optionally only one file or directory. Results expire when idle or on a daemon restart.
+
+| Argument | Required | Description |
+|---|---|---|
+| `ID` | yes | Result id (gr-xxxx) |
+| `SYMBOL` | no | Only this symbol |
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--file PATH` | string | — | Only callers in this file or directory |
+
+```sh
+pai code result gr-ab12cd
+pai code result gr-ab12cd isBenchmarkRun --file src/workers
+```
+
+See also: `pai code callers`
+
 ### pai code impact
 
 What a change to a symbol could break
@@ -294,6 +320,7 @@ See also: `pai code index`
 | `pai code search` | Find symbols by name |
 | `pai code callers` | Who calls or uses a symbol |
 | `pai code callees` | What a symbol calls or uses |
+| `pai code result` | Read a held grep result: callers grouped by file |
 | `pai code impact` | What a change to a symbol could break |
 | `pai code summarize` | Write module and repo summaries with the local model |
 | `pai code summary` | Show the stored summary of a module or repo |

@@ -1022,6 +1022,17 @@ export function buildServer(): { server: McpServer; handlers: Map<string, ToolHa
   );
 
   server.tool(
+    "code_result",
+    "Read a held code-graph result (id gr-xxxx from a grep's `code graph:` summary): callers grouped by file, for all its symbols or one symbol, optionally one file or directory.",
+    {
+      id: z.string().min(1).describe("Result id, e.g. gr-ab12cd."),
+      symbol: z.string().optional().describe("Only this symbol."),
+      file: z.string().optional().describe("Only callers in this file or directory."),
+    },
+    async (args) => proxyTool("code_result", args)
+  );
+
+  server.tool(
     "code_impact",
     "What a change to a symbol could break: follows callers outward and lists the affected files and symbols. Check before editing a shared function.",
     {
