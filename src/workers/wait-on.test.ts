@@ -411,3 +411,36 @@ describe("WAIT_RECIPE runs without a controlling tty", () => {
     expect(readFileSync(join(dir, "job.log"), "utf8")).not.toContain("nohup");
   });
 });
+
+describe("blocker-aware waits (exit 5)", () => {
+  const wdir = (): string => mkdtempSync(join(dir, "blk-"));
+  const running = (id: string): WorkerStatus =>
+    ({ id, pid: process.pid, label: "l", cwd: "/", term: "", provider: "local", model: "m", state: "running", started: "", updated: "", turns: 0, tools: 0, last: "", rc: null, secs: null }) as WorkerStatus;
+  const held = () => ({ kind: "held", reason: "held by pai hold" });
+
+  it("wait on a held id returns at once with exit 5, blocked JSON and the one-line reason", async () => {
+    const wd = wdir();
+    saveStatus(wd, running("h1"));
+    const lines: string[] = [];
+    const t0 = Date.now();
+    const rc = await runWait(wd, ["h1"], { max: 60, blocker: (_d, id) => (id === "h1" ? held() : null) }, (l) => lines.push(l), (l) => lines.push(`ERR ${l}`));
+    expect(rc).toBe(5);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(JSON.parse(lines[0]!).blocked).toEqual(held());
+    expect(lines.join("\n")).toContain("pai worker wait: h1 blocked (held): held by pai hold — act: thaw");
+  });
+
+  it("no blocker / a young queued blocker keeps exit 3", async () => {
+    const wd = wdir();
+    saveStatus(wd, running("p1"));
+    expect(await runWait(wd, ["p1"], { max: 1 }, () => {}, () => {})).toBe(3);
+    expect(await runWait(wd, ["p1"], { max: 1, blocker: () => ({ kind: "queued", reason: "pos 2", sinceMs: 1000 }) }, () => {}, () => {})).toBe(3);
+  });
+
+  it("wait-on of a worker pid with a blocker returns exit 5", async () => {
+    const f = fake({});
+    const rc = await waitOn({ pid: 42, tail: 0 }, { ...f.deps, queue: () => ({ queued: false, started: null, id: "h1" }), blocker: () => held() });
+    expect(rc).toBe(5);
+    expect(f.out.join("\n")).toContain("h1 blocked (held): held by pai hold");
+  });
+});
