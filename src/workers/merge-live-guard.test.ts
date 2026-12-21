@@ -288,6 +288,23 @@ describe("merge of an escalated continuation", () => {
     expect(existsSync(join(repo, "origin.txt"))).toBe(true);
   });
 
+  it("a snapshot-based worker merge rebuilds dist too (it used to land silently, 2026-12-21)", async () => {
+    const { repo, logDir } = fixture();
+    makeWorker(repo, logDir, "snap", { file: "snap.txt" });
+    saveStatus(logDir, { ...loadStatus(logDir, "snap")!, worktreeSnapshot: true });
+    let built = 0;
+    const out = await mergeWorker(logDir, "snap", {
+      verifyTests: false,
+      cliRoot: repo,
+      build: () => ((built += 1), { ok: true, ms: 1, tail: "" }),
+      restartVerify: () => ({ restarted: true, forced: false, detail: "t" }),
+      restartGate: async () => null,
+    });
+    expect(built).toBe(1);
+    expect(out).toContain("build: ok");
+    expect(existsSync(join(repo, "snap.txt"))).toBe(true);
+  });
+
   it("a worktree already reclaimed does not fail a merge that landed", async () => {
     const { repo, logDir } = fixture();
     makeWorker(repo, logDir, "gone");

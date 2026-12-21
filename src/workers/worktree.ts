@@ -1444,7 +1444,7 @@ function assertNoSnapshotDrift(
  * text). `--no-commit` keeps the old shape: applied uncommitted, no gate,
  * branch and worktree kept for a manual review + commit.
  */
-function mergeSnapshotWorker(
+async function mergeSnapshotWorker(
   logDir: string,
   id: string,
   st: WorkerStatus & Required<Pick<WorkerStatus, "branch" | "worktreeDir">>,
@@ -1453,8 +1453,10 @@ function mergeSnapshotWorker(
   /** The caller worker's own checkout: the branch is merged into its HEAD there instead of patching a tree. */
   targetTree?: string,
   /** --force on a live worker: merge, but leave the worktree and branch in place (gc reclaims them once it ends). */
-  keepLive = false
-): string {
+  keepLive = false,
+  /** Build/restart options: a snapshot merge into the running PAI checkout rebuilds dist like any other merge. */
+  rebuildOpts: Parameters<typeof rebuildDist>[4] = {}
+): Promise<string> {
   const snapshot = st.worktreeBase!;
   const branch = st.branch!;
   const worktreeDir = st.worktreeDir!;
@@ -1600,6 +1602,7 @@ function mergeSnapshotWorker(
   // uncommitted apply skipped the whole gate and the daemon restart
   // (live 2026-11-18), and left the L0 to test and commit by hand.
   const msg = snapshotMergeMessage(st.cwd, snapshot, branch, id) ?? `wip: uncommitted changes of ${id} at merge`;
+  const oldHead = diff.length > 0 ? git(st.cwd, ["rev-parse", "HEAD"]) : null;
   if (diff.length > 0) {
     git(st.cwd, ["add", "-A", "--", ...changedPaths]);
     const author = workerCommitAuthor(worktreeDir, branch);
@@ -1639,7 +1642,11 @@ function mergeSnapshotWorker(
   if (salvage.skipped.length) {
     notes.push(`skipped ${salvage.skipped.join(", ")}`);
   }
-  return withGate(gate, notes.length ? `${base}; ${notes.join("; ")}` : base);
+  const text = withGate(gate, notes.length ? `${base}; ${notes.join("; ")}` : base);
+  // the committed merge is live code on the target: rebuild dist and restart like a branch merge
+  // (2026-12-21: snapshot merges silently skipped the build and the daemon restart)
+  if (!oldHead) return text;
+  return withBuild(text, await rebuildDist(logDir, id, st.cwd, oldHead, rebuildOpts));
 }
 
 /**
@@ -2236,7 +2243,7 @@ async function mergeWorkerInner(
         `merging now would delete that branch under it. Merge ${st.escalatedTo} when it finishes.`
     );
   }
-  if (st.worktreeSnapshot) return mergeSnapshotWorker(logDir, id, st, opts.noCommit, verify, target ?? undefined, !!live);
+  if (st.worktreeSnapshot) return mergeSnapshotWorker(logDir, id, st, opts.noCommit, verify, target ?? undefined, !!live, opts);
   const adopted = adoptDetachedHead(st.worktreeDir!, st.branch!);
   if (adopted) console.log(`worker ${id}: adopted detached HEAD ${adopted.slice(0, 7)} into ${st.branch}`);
   // salvage first: only a commit can carry uncommitted work through the merge
