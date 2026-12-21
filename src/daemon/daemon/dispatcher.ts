@@ -187,6 +187,13 @@ export async function dispatchTool(
     case "code_grep_result":
       return toolCodeGrepResult(storageBackend, p as Parameters<typeof toolCodeGrepResult>[1]);
 
+    case "code_prewarm": {
+      const { prewarmGraph } = await import("../../codegraph/prewarm.js");
+      const root = String((p as { root?: string }).root ?? "");
+      if (root) prewarmGraph(storageBackend, root);
+      return { content: [{ type: "text", text: JSON.stringify({ started: !!root }) }] };
+    }
+
     case "code_result":
       return toolCodeResult(storageBackend, p as Parameters<typeof toolCodeResult>[1]);
 

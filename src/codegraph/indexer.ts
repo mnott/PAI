@@ -229,6 +229,8 @@ export async function indexRoot(store: CodeGraphStore, root: string, opts: { for
  * committed changes since the base commit plus uncommitted/untracked ones. null = could
  * not tell (fall back to checking every file).
  */
+const rangeMemo = new Map<string, string>();
+
 function overlayCandidates(tree: string, base: string): Set<string> | null {
   const git = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, timeout: 10_000 });
   try {
@@ -238,11 +240,34 @@ function overlayCandidates(tree: string, base: string): Set<string> | null {
     const out = new Set<string>();
     // diff in the base repo: it holds both commits even when the tree is a clone at an
     // older commit that never fetched the base's newer ones (a worktree has both anyway)
-    const range = baseHead === treeHead ? "" : git(base, ["diff", "--name-only", "-z", treeHead, baseHead]);
+    // the files between two commits never change: asked once per commit pair
+    const rk = `${base}\0${treeHead}\0${baseHead}`;
+    let range = rangeMemo.get(rk);
+    if (range === undefined) {
+      range = baseHead === treeHead ? "" : git(base, ["diff", "--name-only", "-z", treeHead, baseHead]);
+      if (rangeMemo.size > 200) rangeMemo.clear();
+      rangeMemo.set(rk, range);
+    }
     for (const p of range.split("\0")) if (p) out.add(p);
     for (const e of git(tree, ["status", "--porcelain", "-z", "--untracked-files=all"]).split("\0")) if (e.length > 3) out.add(e.slice(3));
     return out;
   } catch { return null; }
+}
+
+/**
+ * Cache key of a clone/worktree overlay: base HEAD + tree HEAD + the changed-file set with
+ * their mtimes. Equal key = nothing to re-read; null = could not tell (reconcile in full).
+ */
+export function overlaySignature(tree: string, base: string): string | null {
+  const cand = overlayCandidates(resolve(tree), resolve(base));
+  if (!cand) return null;
+  const parts: string[] = [gitHead(base), gitHead(tree)];
+  for (const p of [...cand].sort()) {
+    let m = "gone";
+    try { const st = statSync(join(tree, p)); m = `${Math.round(st.mtimeMs)}:${st.size}`; } catch { /* deleted */ }
+    parts.push(`${p}@${m}`);
+  }
+  return parts.join("\n");
 }
 
 /**
@@ -293,8 +318,10 @@ export async function reconcile(store: CodeGraphStore, root: string, readFrom?: 
     if (prev.mtime === Math.round(st.mtimeMs) && tree === rootAbs) continue;
     const hash = hashOf(readFileSync(abs));
     if (hash === prev.contentHash) {
-      // mtime-only change: refresh the stored mtime, keep symbols/refs
-      await store.touchFileMtime(rootAbs, path, Math.round(st.mtimeMs), st.size);
+      // mtime-only change: refresh the stored mtime, keep symbols/refs. Not for a second
+      // checkout: its mtimes are not the rows' (one write per file per query, and the
+      // main checkout would hash them all again)
+      if (tree === rootAbs) await store.touchFileMtime(rootAbs, path, Math.round(st.mtimeMs), st.size);
       continue;
     }
     touched = true;

@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { StorageBackend } from "../storage/interface.js";
 import type { ActivityRecord, CodeGraphStore, SymbolRow, WithdrawnRef } from "./store.js";
 import { findSummary } from "./summaries.js";
-import { indexFiles, indexRoot, reconcile } from "./indexer.js";
+import { indexFiles, indexRoot, overlaySignature, reconcile } from "./indexer.js";
 import { consumeDirty, readDirty, runningIndex } from "./session.js";
 import { extractFile } from "./extract/index.js";
 import { exactNameTokens, pathWords, questionTerms, rankCandidates } from "./rank.js";
@@ -74,7 +74,20 @@ function toHit(s: SymbolRow): SymbolHit {
  * (git ≥ 2.31) keeps --git-common-dir symlink-free; on older git we resolve the
  * printed path against cwd, which does not resolve symlinks either.
  */
+/** git identity of a directory, remembered briefly: one grep result asks for it per symbol (a git spawn each time) */
+const TOP_TTL_MS = 5000;
+const topMemo = new Map<string, { at: number; top: string }>();
+
 function toplevelOf(start: string): string {
+  const hit = topMemo.get(start);
+  if (hit && Date.now() - hit.at < TOP_TTL_MS) return hit.top;
+  const top = toplevelNow(start);
+  // only a repo is remembered: a plain directory may become one (git init / clone) at any moment
+  if (top !== start || existsSync(join(start, ".git"))) topMemo.set(start, { at: Date.now(), top });
+  return top;
+}
+
+function toplevelNow(start: string): string {
   let common = "";
   try {
     common = execFileSync("git", ["rev-parse", "--path-format=relative", "--git-common-dir"], { cwd: start, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -194,7 +207,11 @@ export async function indexRepo(backend: StorageBackend, root: string, opts?: { 
 }
 
 const RECONCILE_TTL_MS = 2000;
+/** a clone overlay (a linked worktree keeps the short TTL): its own edits arrive through the dirty list, the git status check can wait */
+const OVERLAY_TTL_MS = 10_000;
 const lastReconcile = new Map<string, number>();
+/** overlay signature (see overlaySignature) already reconciled, per root + tree */
+const overlayDone = new Map<string, string>();
 
 /**
  * Lazy full index when the repo was never indexed; else a cheap reconcile. Null
@@ -202,7 +219,21 @@ const lastReconcile = new Map<string, number>();
  * the main checkout, and the worktree's own changed files are re-read from the
  * worktree for freshness (never a second index).
  */
-export async function ensureFresh(backend: StorageBackend, root?: string): Promise<IndexStats | null> {
+export function ensureFresh(backend: StorageBackend, root?: string): Promise<IndexStats | null> {
+  // one reconcile at a time per index root: parallel greps of one tree (or of two trees over
+  // the same rows) used to write the same files at once (duplicate key / foreign key errors);
+  // the queued call finds the work done and returns through the TTL / signature check
+  const rows = graphRoot(resolve(root ?? process.cwd()));
+  const run = (freshChain.get(rows) ?? Promise.resolve()).then(() => ensureFreshNow(backend, root));
+  const tail = run.then(() => undefined, () => undefined);
+  freshChain.set(rows, tail);
+  void tail.then(() => { if (freshChain.get(rows) === tail) freshChain.delete(rows); });
+  return run;
+}
+
+const freshChain = new Map<string, Promise<void>>();
+
+async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<IndexStats | null> {
   const store = backend.codeGraph();
   // rows live under the index root (a linked worktree moves to its parent repo);
   // changed files are re-read from the caller's own tree — for a worker that is
@@ -223,13 +254,25 @@ export async function ensureFresh(backend: StorageBackend, root?: string): Promi
   // hot path: a long-lived process (daemon) does the file-system change check at most
   // once per RECONCILE_TTL_MS per tree; edits in between arrive through the dirty list.
   const last = lastReconcile.get(key);
-  if (last !== undefined && t0 - last < RECONCILE_TTL_MS) {
+  if (last !== undefined && t0 - last < (readFrom !== rootAbs && mainCheckoutOf(readFrom) !== rootAbs ? OVERLAY_TTL_MS : RECONCILE_TTL_MS)) {
     return changed ? finishStats(backend, store, rootAbs, { changed, deleted: 0 }, t0) : null;
+  }
+  // a clone/worktree overlay is cached per (root, tree): the same base+tree commits and the
+  // same changed-file set (with mtimes) mean the rows already carry it — no listing, no hashing
+  let sig: string | null = null;
+  if (readFrom !== rootAbs) {
+    sig = overlaySignature(readFrom, rootAbs);
+    if (sig !== null && overlayDone.get(key) === sig) {
+      lastReconcile.set(key, Date.now());
+      return changed ? finishStats(backend, store, rootAbs, { changed, deleted: 0 }, t0) : null;
+    }
   }
   lastReconcile.set(key, t0);
   // reconcile against the caller's tree: a worktree's changed files (git status +
   // mtime walk of its own checkout) land in the parent's rows — never a second index.
   const rec = await reconcile(store, rootAbs, readFrom === rootAbs ? undefined : readFrom);
+  lastReconcile.set(key, Date.now()); // the TTL counts from the end: a slow reconcile must not expire its own window
+  if (sig !== null) overlayDone.set(key, sig);
   const counts = rec ? { changed: rec.changed + changed, deleted: rec.deleted } : changed ? { changed, deleted: 0 } : null;
   if (!counts) return null;
   return finishStats(backend, store, rootAbs, counts, t0);
@@ -282,6 +325,11 @@ export async function searchSymbols(backend: StorageBackend, root: string, query
 
 export async function callers(backend: StorageBackend, root: string, name: string, limit?: number): Promise<RefHit[]> {
   await ensureFresh(backend, root);
+  return callersOf(backend, root, name, limit);
+}
+
+/** callers() on rows the caller has already made fresh (symbolsAt asks for every symbol of a result). */
+async function callersOf(backend: StorageBackend, root: string, name: string, limit?: number): Promise<RefHit[]> {
   const store = backend.codeGraph();
   const rootAbs = graphRoot(root);
   const readFrom = readRoot(rootAbs, resolve(root));
@@ -289,8 +337,9 @@ export async function callers(backend: StorageBackend, root: string, name: strin
   const targets = await store.symbolsByName(rootAbs, name, 20);
   const seen = new Set<string>();
   const out: RefHit[] = [];
-  for (const t of targets) {
-    for (const r of await store.callers(t.id)) {
+  const perTarget = await Promise.all(targets.map((t) => store.callers(t.id)));
+  for (const [ti, t] of targets.entries()) {
+    for (const r of perTarget[ti]) {
       if (r.fromFile === t.file && r.kind === "references" && Math.abs(r.line - t.startLine) <= 1) continue; // the definition itself
       const key = `${r.fromFile}:${r.line}:${r.kind}`;
       if (seen.has(key)) continue;
@@ -678,28 +727,45 @@ export async function symbolsAt(
   const refs = rels.length ? await store.resolveRefs(rootAbs, rels) : [];
   const byName = new Map<string, SymbolRow[]>();
   const marked = imports.size > 0;
+  // the per-file symbols and the unresolved names of the matched lines are read together, not one by one
+  const symsOf = new Map(await Promise.all(rels.map(async (rel) => [rel, await store.symbolsInFile(rootAbs, rel)] as const)));
+  const refsAt = new Map<string, typeof refs>();
+  for (const r of refs) {
+    if (!files.get(r.fromFile)?.has(r.line)) continue;
+    const k = `${r.fromFile}\0${r.line}`;
+    const list = refsAt.get(k);
+    if (list) list.push(r); else refsAt.set(k, [r]);
+  }
+  const loose = [...new Set([...refsAt.values()].flat().filter((r) => !r.target).map((r) => r.toName))];
+  for (let i = 0; i < loose.length; i += 16) {
+    await Promise.all(loose.slice(i, i + 16).map(async (name) => { byName.set(name, await store.symbolsByName(rootAbs, name, 5)); }));
+  }
   for (const [rel, lines] of files) {
     curImports = imports.get(rel) ?? new Set<number>();
-    const syms = await store.symbolsInFile(rootAbs, rel);
+    const syms = symsOf.get(rel) ?? [];
     for (const n of lines) {
       let best: SymbolRow | null = null;
       for (const s of syms) {
         if (s.startLine <= n && n <= s.endLine && (!best || s.endLine - s.startLine <= best.endLine - best.startLine)) best = s;
       }
       if (best) add(best, n);
-      for (const r of refs) {
-        if (r.fromFile !== rel || r.line !== n) continue;
+      for (const r of refsAt.get(`${rel}\0${n}`) ?? []) {
         if (r.target) { add(r.target, n); continue; }
-        let named = byName.get(r.toName);
-        if (!named) { named = await store.symbolsByName(rootAbs, r.toName, 5); byName.set(r.toName, named); }
+        const named = byName.get(r.toName) ?? [];
         if (named.length === 1) add(named[0], n);
       }
     }
   }
-  const out: SymbolAtHit[] = [];
-  for (const { symbol, lines, code } of byKey.values()) {
-    const cs = await callers(backend, start, symbol.name, Number.MAX_SAFE_INTEGER);
-    out.push({ symbol, lines: [...lines].sort((a, b) => a - b), ...(marked ? { importOnly: !code } : {}), callers: cs.map((c) => ({ file: c.file, line: c.line })) });
-  }
+  // callers of every symbol, a few at a time (rows are fresh since the ensureFresh above); order kept
+  const entries = [...byKey.values()];
+  const out = new Array<SymbolAtHit>(entries.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(8, entries.length) }, async () => {
+    for (let i = next++; i < entries.length; i = next++) {
+      const { symbol, lines, code } = entries[i];
+      const cs = await callersOf(backend, start, symbol.name, Number.MAX_SAFE_INTEGER);
+      out[i] = { symbol, lines: [...lines].sort((a, b) => a - b), ...(marked ? { importOnly: !code } : {}), callers: cs.map((c) => ({ file: c.file, line: c.line })) };
+    }
+  }));
   return out;
 }
