@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CliError, OPT, type CommandDef } from "../define.js";
 import { benchRun, defaultBenchDir, SET_NAMES } from "../../bench/run.js";
 import { parseRow, renderTable } from "../../bench/table.js";
-import { LABEL_PREFIX, listBenchJobs, logTail, realRun, submitArgs } from "../../bench/serve.js";
+import { LABEL_PREFIX, listBenchJobs, logTail, realRun, submitArgs, writeBenchPort } from "../../bench/serve.js";
 
 const num = (v: unknown, name: string, dflt: number): number => {
   if (v === undefined) return dflt;
@@ -129,8 +129,7 @@ export const benchCommand: CommandDef = {
         const label = LABEL_PREFIX + name;
         const r = realRun("launchctl", args);
         if (r.code !== 0) throw new CliError(`launchctl submit failed: ${r.out.trim()}`, "pai bench ls");
-        const { writeFileSync } = await import("node:fs");
-        try { writeFileSync(`${process.env.TMPDIR ?? "/tmp"}/${label}.port`, String(port)); } catch { /* port column stays empty */ }
+        writeBenchPort(label, port);
         const deadline = Date.now() + num(ctx.opts.timeout, "timeout", 300) * 1000;
         while (Date.now() < deadline) {
           try {

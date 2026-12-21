@@ -110,11 +110,22 @@ export function setPostWriteIndexer(f: typeof postWriteIndexer | null): void {
   postWriteIndexer = f ?? defaultPostWriteIndexer;
 }
 
-async function defaultPostWriteIndexer(_notePath: string): Promise<{ chunks: number } | null> {
+async function defaultPostWriteIndexer(notePath: string): Promise<{ chunks: number } | null> {
   const sched = await import("./daemon/scheduler.js");
   const st = await import("./daemon/state.js");
-  await sched.runIndex();
-  const chunks = st.lastIndexPass?.chunks ?? 0;
+  const { indexVaultNote } = await import("../memory/vault/indexer.js");
+  // The note is indexed directly (one file): the project pass never sees the vault,
+  // and the vault pass walks 90k files, is rate-limited and defers while another pass runs.
+  let chunks = 0;
+  const vaultPath = daemonConfig.vaultPath;
+  if (vaultPath && notePath.startsWith(vaultPath)) {
+    let pid = daemonConfig.vaultProjectId;
+    if (!pid) pid = (await st.registryBackend.getProjectByRootPath(vaultPath))?.id ?? 999;
+    chunks = await indexVaultNote(st.storageBackend, pid, vaultPath, notePath);
+  } else {
+    await sched.runIndex();
+    chunks = st.lastIndexPass?.chunks ?? 0;
+  }
   await sched.runEmbed();
   return { chunks };
 }
