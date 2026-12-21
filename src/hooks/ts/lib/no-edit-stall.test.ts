@@ -935,3 +935,25 @@ describe("claimed-running: claude pid of the hook", () => {
     expect(claudePidOf({}, 600, "600 1 sh")).toBe(600);
   });
 });
+
+describe("loop guard: repeat wait after a blocked result", () => {
+  const W = (ids: string) => ({ command: `pai worker wait ${ids} --max 100` });
+  const blockedState = (): LoopState => {
+    let st = stepLoopGuard(emptyLoopState(), "Bash", W("h1")).state;
+    st = recordLoopResult(st, "Bash", W("h1"), "Exit code 5\npai worker wait: h1 blocked (held): held by pai hold — act: thaw / pai worker run --now / restart / stop / fix; do not wait again");
+    return st;
+  };
+  it("same wait is denied naming the choices", () => {
+    const r = stepLoopGuard(blockedState(), "Bash", W("h1"));
+    expect(r.deny).toBe(true);
+    expect(r.reason).toContain("pai thaw --only h1");
+    expect(r.reason).toContain("held by pai hold");
+  });
+  it("allowed after an intervening action, and a wait on another id is allowed", () => {
+    expect(stepLoopGuard(blockedState(), "Bash", W("h2")).deny).toBe(false);
+    let st = stepLoopGuard(blockedState(), "Bash", { command: "pai thaw --only h1" }).state;
+    expect(stepLoopGuard(st, "Bash", W("h1")).deny).toBe(false);
+    st = stepLoopGuard(blockedState(), "Edit", { file_path: "/x/a.ts", old_string: "a", new_string: "b" }).state;
+    expect(stepLoopGuard(st, "Bash", W("h1")).deny).toBe(false);
+  });
+});

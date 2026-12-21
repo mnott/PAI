@@ -74,7 +74,7 @@ async function freezeRun(ctx: RunContext): Promise<number> {
     if (ctx.opts["workers-only"] === true || (only && ctx.opts.models !== true)) deps.servers = async () => [];
     const exceptIds = list(ctx.opts.except);
     const exceptSession = typeof ctx.opts["except-session"] === "string" ? ctx.opts["except-session"] : undefined;
-    const r = await freezeAll(logDir(), by(), forMs, deps, only, exceptIds || exceptSession ? { ids: exceptIds, session: exceptSession } : undefined, ctx.opts.all === true);
+    const r = await freezeAll(logDir(), by(), forMs, deps, only, exceptIds || exceptSession ? { ids: exceptIds, session: exceptSession } : undefined, ctx.opts.all === true, typeof ctx.opts.reason === "string" && ctx.opts.reason.trim() ? ctx.opts.reason.trim() : undefined);
     console.log(r.lines.join("\n"));
     const bw = benchJobsWarning();
     if (bw) console.log(bw);
@@ -103,6 +103,7 @@ const MODELS_OPT = { name: "models", type: "boolean", summary: "With --only: als
 const EXCEPT_OPT = { name: "except", type: "string", value: "IDS", summary: "Freeze everything except these worker ids (comma list) and their children" } as const;
 const EXCEPT_SESSION_OPT = { name: "except-session", type: "string", value: "NAME", summary: "Freeze everything except this session's workers (and their children)" } as const;
 const FOR_OPT = { name: "for", type: "string", value: "DURATION", summary: "Thaw by itself after this long (30m, 2h); the daemon does it, `pai thaw` always works" } as const;
+const REASON_OPT = { name: "reason", type: "string", value: "TEXT", summary: "Why the machine is frozen: shown in `pai worker ps`, the freeze status and the hold text of queued runs" } as const;
 const ALL_OPT = { name: "all", type: "boolean", summary: "Freeze every local model server too, including the ones marked light (models.runtimes.<name>.freeze: spare)" } as const;
 
 export const freezeCommand: CommandDef = {
@@ -113,6 +114,7 @@ export const freezeCommand: CommandDef = {
   examples: ["pai freeze", "pai freeze --for 30m", "pai freeze --all", "pai freeze --only w-1234", "pai freeze --status", "pai freeze --except-session CaseLeaf", "pai thaw", "pai thaw --session CaseLeaf"],
   options: [
     FOR_OPT,
+    REASON_OPT,
     ALL_OPT,
     WORKERS_ONLY_OPT,
     ONLY_OPT,
@@ -155,6 +157,7 @@ export const workerFreezeCommand: CommandDef = {
     { name: "resume", type: "boolean", summary: "Thaw (same as `pai thaw`)" },
     { name: "status", type: "boolean", summary: "Show what is frozen" },
     FOR_OPT,
+    REASON_OPT,
     WORKERS_ONLY_OPT,
     ONLY_OPT,
     MODELS_OPT,
