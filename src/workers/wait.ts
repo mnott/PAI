@@ -37,24 +37,12 @@ export interface WaitResult {
   unconfirmed?: string[];
   /** True when the wait's own timeout elapsed with the worker still running. */
   timedOut?: true;
-  /** Set when the worker is pending but blocked (frozen/held/queued too long/lost/quiet): waiting longer will not help. */
-  blocked?: { kind: string; reason: string };
   /** The `result` text of the last result event in the worker's transcript. */
   result: string | null;
   report: WorkerReport | null;
 }
 
-/** What blocks a pending worker (workerBlocker in blocker.ts; wired in the CLI layer). */
-export type BlockerFn = (logDir: string, id: string) => { kind: string; reason: string; sinceMs?: number } | null;
-
-/** A quiet or plainly queued worker only blocks after this long without progress. */
-export const BLOCKER_SLOW_GRACE_MS = 5 * 60_000;
-
 export interface WaitOptions {
-  /** Blocker lookup; none = no early return. */
-  blocker?: BlockerFn;
-  /** How long a held/frozen/lost blocker must have lasted (default 0: at once). quiet/queued use max(this, 5 min). */
-  graceMs?: number;
   /** Give up after this long; default 15 min. */
   timeoutMs?: number;
   /** Poll interval; default 2 s. */
@@ -175,7 +163,7 @@ export async function waitWorkers(
   logDir: string,
   ids: string[],
   opts: WaitOptions = {}
-): Promise<{ results: WaitResult[]; timedOut: string[]; blocked: string[] }> {
+): Promise<{ results: WaitResult[]; timedOut: string[] }> {
   const timeoutMs = opts.timeoutMs ?? 900_000;
   const intervalMs = opts.intervalMs ?? 3_000;
   let reconciledAt = activeNow();
@@ -203,22 +191,8 @@ export async function waitWorkers(
   }
   // the budget runs on the active clock: `pai freeze` time is not waited
   const deadline = activeNow() + timeoutMs;
-  const blockedBy = new Map<string, { kind: string; reason: string }>();
-  const grace = opts.graceMs ?? 0;
-  const checkBlocked = (): void => {
-    if (!opts.blocker) return;
-    for (const id of pending) {
-      if (blockedBy.has(id)) continue;
-      const b = opts.blocker(logDir, id);
-      if (!b) continue;
-      const need = b.kind === "quiet" || b.kind === "queued" ? Math.max(grace, BLOCKER_SLOW_GRACE_MS) : grace;
-      if (b.sinceMs !== undefined ? b.sinceMs < need : need > 0) continue;
-      blockedBy.set(id, { kind: b.kind, reason: b.reason });
-    }
-  };
-  checkBlocked();
   const anyDone = () => opts.any === true && pending.size < ids.length;
-  while (pending.size > 0 && !anyDone() && blockedBy.size === 0 && activeNow() < deadline) {
+  while (pending.size > 0 && !anyDone() && activeNow() < deadline) {
     await sleep(Math.min(intervalMs, Math.max(1, deadline - activeNow())));
     // reconcile scans every status file: at most every 20 s, the per-id reads below are cheap
     if (activeNow() - reconciledAt >= 20_000) {
@@ -230,25 +204,15 @@ export async function waitWorkers(
       if (st) known.set(id, st); // a vanished file keeps the last known status
       if (!st || settled(id, known.get(id)!)) pending.delete(id);
     }
-    checkBlocked();
   }
   // a chain whose last worker is still live (running/queued) is never an end, whatever the loop's bookkeeping says
   const live = (id: string): boolean => !TERMINAL.includes(followChain(logDir, known.get(id)!).cur.state);
-  const results = ids.map((id) => {
-    const r = toWaitResult(logDir, id, known.get(id)!, pending.has(id) || live(id));
-    const b = r.timedOut ? blockedBy.get(id) : undefined;
-    return b ? { ...r, blocked: b } : r;
-  });
-  return { results, timedOut: results.filter((r) => r.timedOut).map((r) => r.id), blocked: results.filter((r) => r.blocked).map((r) => r.id) };
+  const results = ids.map((id) => toWaitResult(logDir, id, known.get(id)!, pending.has(id) || live(id)));
+  return { results, timedOut: results.filter((r) => r.timedOut).map((r) => r.id) };
 }
 
 /** Exit code of every wait verb that means "not yet, call again". The predicate lives in hooks/ts/lib/wait-poll.ts. */
-export { WAIT_EXIT_STILL_RUNNING, WAIT_EXIT_BLOCKED } from "../hooks/ts/lib/wait-poll.js";
-import { WAIT_EXIT_BLOCKED as BLOCKED_EXIT } from "../hooks/ts/lib/wait-poll.js";
-
-/** The one stderr line of a blocked wait; the loop guard keys on "blocked (". */
-export const blockedLine = (cmd: string, id: string, b: { kind: string; reason: string }): string =>
-  `${cmd}: ${id} blocked (${b.kind}): ${b.reason} — act: thaw / pai worker run --now / restart / stop / fix; do not wait again`;
+export { WAIT_EXIT_STILL_RUNNING } from "../hooks/ts/lib/wait-poll.js";
 
 /** The N of a leading "Exit code N" line in a Bash error result, else null. */
 export function bashExitCode(text: string): number | null {
@@ -269,16 +233,14 @@ export const WAIT_MAX_CAP_SECS = 590;
 export async function runWait(
   logDir: string,
   ids: string[],
-  o: { max?: number; timeout?: number; blocker?: BlockerFn; graceMs?: number },
+  o: { max?: number; timeout?: number },
   out: (line: string) => void,
   errOut: (line: string) => void
 ): Promise<number> {
   const legacy = o.timeout !== undefined;
-  const { results, timedOut, blocked } = await waitWorkers(logDir, ids, {
+  const { results, timedOut } = await waitWorkers(logDir, ids, {
     timeoutMs: (legacy ? o.timeout! : Math.min(o.max ?? WAIT_MAX_DEFAULT_SECS, WAIT_MAX_CAP_SECS)) * 1000,
     any: !legacy,
-    blocker: o.blocker,
-    graceMs: o.graceMs,
   });
   for (const r of results) out(JSON.stringify(r));
   const failed = results.filter((r) => r.ok === false && !r.timedOut).map((r) => r.id);
@@ -289,10 +251,6 @@ export async function runWait(
   if (failed.length) {
     errOut(`pai worker wait: failed: ${failed.join(", ")}`);
     return 1;
-  }
-  if (blocked.length) {
-    for (const r of results) if (r.blocked) errOut(blockedLine("pai worker wait", r.id, r.blocked));
-    return BLOCKED_EXIT;
   }
   if (timedOut.length) {
     errOut(`pai worker wait: still running: ${results.filter((r) => r.timedOut).map((r) => r.finalId ?? r.id).join(" ")}; call wait again with these ids`);

@@ -674,7 +674,6 @@ pai worker freeze [ID] [options]
 | `--resume` | flag | — | Thaw (same as `pai thaw`) |
 | `--status` | flag | — | Show what is frozen |
 | `--for DURATION` | string | — | Thaw by itself after this long (30m, 2h); the daemon does it, `pai thaw` always works |
-| `--reason TEXT` | string | — | Why the machine is frozen: shown in `pai worker ps`, the freeze status and the hold text of queued runs |
 | `--workers-only` | flag | — | Leave the local model server running (freeze the worker trees only) |
 | `--only IDS` | string | — | Freeze only these worker ids (comma list); every other worker stays supervised and new runs are not held; implies --workers-only — the shared model server keeps running for every other worker (add --models to freeze it too) |
 | `--models` | flag | — | With --only: also freeze the local model server(s) (off by default; a plain `pai freeze` always takes them) |
@@ -1074,7 +1073,7 @@ Wait for a background job to finish
 pai worker wait-on PID [options]
 ```
 
-Waits at most --max seconds (default 110, limit 590; over ~110 s needs the Bash tool timeout raised, which the PAI hook does automatically) for a process id. Exit 0: it is gone and its rc was 0 — with --rc FILE (or an auto-discovered FILE.rc) the wait ends with the job's own exit code. Exit 3: still running, call again. Exit 5: the awaited `pai worker run` is blocked (frozen/held/lost/quiet) — act, do not wait again. Exit 2: it never existed. Exit 4: killed by the ceiling or stall rule (its whole process tree gets SIGTERM, SIGKILL after 5 s; likely a hang or infinite loop), or the pid ended with an unknown status (no rc file) — exit 4 is never read as "the job failed"; 1 means the job failed only when its rc says so. A `pai worker run` target still queued behind its provider cap is not stall-killed (the queue prints a heartbeat at least every 60 s), and the ceiling counts from when it left the queue. A tree waiting in the build-lock queue (`pai build lock|run` behind another job) is likewise not stall-killed.
+Waits at most --max seconds (default 110, limit 590; over ~110 s needs the Bash tool timeout raised, which the PAI hook does automatically) for a process id. Exit 0: it is gone and its rc was 0 — with --rc FILE (or an auto-discovered FILE.rc) the wait ends with the job's own exit code. Exit 3: still running, call again. Exit 2: it never existed. Exit 4: killed by the ceiling or stall rule (its whole process tree gets SIGTERM, SIGKILL after 5 s; likely a hang or infinite loop), or the pid ended with an unknown status (no rc file) — exit 4 is never read as "the job failed"; 1 means the job failed only when its rc says so. A `pai worker run` target still queued behind its provider cap is not stall-killed (the queue prints a heartbeat at least every 60 s), and the ceiling counts from when it left the queue. A tree waiting in the build-lock queue (`pai build lock|run` behind another job) is likewise not stall-killed.
 Recipe: (CMD; echo $? > /tmp/job.rc) > /tmp/job.log 2>&1 & echo $! > /tmp/job.pid, then repeat `pai worker wait-on $(cat /tmp/job.pid) --log /tmp/job.log --rc /tmp/job.rc` until it exits 0.
 
 | Argument | Required | Description |
@@ -1193,7 +1192,7 @@ Wait for child workers; returns when any finishes or --max elapses
 pai worker wait IDS... [options]
 ```
 
-Prints one JSON status line per worker id and returns within --max seconds (default 100, limit 590; over ~110 s needs the Bash tool timeout raised, which the PAI hook does automatically) as soon as ANY of them finishes. Exit 0: all done. Exit 1: a finished worker failed. Exit 3: some still running, call again with the unfinished ids. Exit 5: a still-pending worker is blocked (frozen, held, queued too long, lost, or quiet): the JSON line carries "blocked":{kind,reason} and stderr names it — do NOT wait again; thaw / `pai worker run --now` / restart / stop / fix.
+Prints one JSON status line per worker id and returns within --max seconds (default 100, limit 590; over ~110 s needs the Bash tool timeout raised, which the PAI hook does automatically) as soon as ANY of them finishes. Exit 0: all done. Exit 1: a finished worker failed. Exit 3: some still running, call again with the unfinished ids.
 Use this instead of sleeping and re-checking `pai worker ps`. --timeout keeps the old behaviour: wait for ALL, exit 1 on timeout (the same code as a failed worker; a timed-out worker's JSON has "state":"running", "timedOut":true and no "ok", and stderr says the worker is not affected).
 
 | Argument | Required | Description |
