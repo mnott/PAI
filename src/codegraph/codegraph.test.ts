@@ -7,7 +7,7 @@ import { loadConfig } from "../daemon/config.js";
 import { openFederation } from "../storage/sqlite/federation-db.js";
 import { SQLiteBackend } from "../storage/sqlite.js";
 import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
-import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf } from "./api.js";
+import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf } from "./api.js";
 import { toolCodeImpact, toolCodeCallees } from "../mcp/tools/code.js";
 import { execFileSync } from "node:child_process";
 import { GRAPH_INDEXING_LINE, incrementalIndexIfIndexed, lockPath, markDirty, readDirty, runningIndex, sessionGraphLine, startBackgroundIndex, type BgDeps } from "./session.js";
@@ -293,6 +293,40 @@ describe("worker worktrees share the main checkout's index", () => {
     expect((await searchSymbols(backend, wt, "other2")).length).toBe(1);
     expect(await backend.codeGraph().hasFiles(root)).toBe(true);
     expect(await backend.codeGraph().hasFiles(join(root, "nope"))).toBe(false);
+  }, 30000);
+
+  it("a clone of an indexed local repo refers to its rows and re-reads only differing files", async () => {
+    process.env.PAI_HOME = tmp();
+    const root = mkTmpRepo();
+    for (let i = 0; i < 30; i++) writeFileSync(join(root, `src/f${i}.ts`), `export function fn${i}(){}\n`);
+    git(root, "add", "-A"); git(root, "commit", "-qm", "many");
+    const oldHead = git(root, "rev-parse", "HEAD");
+    writeFileSync(join(root, "src/f1.ts"), "export function fn1Newer(){}\n");
+    git(root, "commit", "-qam", "newer");
+    const backend = new SQLiteBackend(openFederation(join(tmp(), "db.sqlite")));
+    await indexRepo(backend, root);
+    const clone = join(tmp(), "clone");
+    git(root, "clone", "-q", root, clone);
+    git(clone, "checkout", "-q", oldHead); // clone at an old base commit
+    writeFileSync(join(clone, "src/f2.ts"), "export function fn2Local(){}\n");
+    expect(graphRoot(clone)).toBe(root); // same rows as the origin
+    const t0 = Date.now();
+    const r = await ensureFresh(backend, clone);
+    expect(r?.changed).toBe(2); // f1 (differs from indexed origin) + f2 (uncommitted); not the other 29
+    expect((await searchSymbols(backend, clone, "fn2Local")).length).toBe(1);
+    const ms = Date.now() - t0;
+    console.log(`first clone query at old base: ${ms} ms`);
+    expect((await backend.codeGraph().stats(clone)).files).toBe(0); // no second index
+    // a clone of an unindexed origin never builds its own index
+    const root2 = mkTmpRepo();
+    const clone2 = join(tmp(), "clone2");
+    git(root2, "clone", "-q", root2, clone2);
+    expect(await ensureFresh(backend, clone2)).toBeNull();
+    expect(await backend.codeGraph().hasFiles(root2)).toBe(false);
+    // a remote that is not a local repo is not a base
+    const lone = mkTmpRepo();
+    git(lone, "remote", "add", "origin", "https://example.invalid/x.git");
+    expect(cloneBaseOf(lone)).toBeNull();
   }, 30000);
 
   it("mainCheckoutOf: worktree → parent repo, plain repo → itself, non-repo → cwd", () => {

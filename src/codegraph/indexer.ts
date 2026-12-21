@@ -233,9 +233,13 @@ function overlayCandidates(tree: string, base: string): Set<string> | null {
   const git = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, timeout: 10_000 });
   try {
     const baseHead = gitHead(base);
-    if (!baseHead) return null;
+    const treeHead = gitHead(tree);
+    if (!baseHead || !treeHead) return null;
     const out = new Set<string>();
-    for (const p of git(tree, ["diff", "--name-only", "-z", baseHead, "HEAD"]).split("\0")) if (p) out.add(p);
+    // diff in the base repo: it holds both commits even when the tree is a clone at an
+    // older commit that never fetched the base's newer ones (a worktree has both anyway)
+    const range = baseHead === treeHead ? "" : git(base, ["diff", "--name-only", "-z", treeHead, baseHead]);
+    for (const p of range.split("\0")) if (p) out.add(p);
     for (const e of git(tree, ["status", "--porcelain", "-z", "--untracked-files=all"]).split("\0")) if (e.length > 3) out.add(e.slice(3));
     return out;
   } catch { return null; }
