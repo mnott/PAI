@@ -136,9 +136,15 @@ export const benchCommand: CommandDef = {
       examples: ["pai bench stop mlx8036"],
       run: async (ctx) => {
         const label = LABEL_PREFIX + String(ctx.args.NAME);
+        // the launcher spawns the engine as a child: collect the tree before launchd kills the launcher
+        const { treeOf, terminatePids } = await import("../../utils/proc-tree.js");
+        const jobPid = listBenchJobs().find((j) => j.label === label)?.pid;
+        const tree = jobPid ? treeOf([jobPid]) : [];
         const r = realRun("launchctl", ["remove", label]);
         if (r.code !== 0) throw new CliError(`launchctl remove ${label} failed: ${r.out.trim()}`, "pai bench ls");
-        process.stdout.write(`removed ${label}\n`);
+        const t = await terminatePids(tree);
+        if (t.leftover.length) throw new CliError(`removed ${label} but pid ${t.leftover.join(",")} still alive`, "kill them by pid");
+        process.stdout.write(`removed ${label}${t.killed.length ? ` (SIGKILL ${t.killed.join(",")})` : ""}\n`);
         return 0;
       },
     },
