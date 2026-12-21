@@ -257,6 +257,34 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses ends a re-parented driver and its n
   }, 40000);
 });
 
+describe.skipIf(!PS_OK)("reapWorkerProcesses never ends the worker's ancestors", () => {
+  const MARK = `reapanc${process.pid}x${Date.now()}`;
+  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK));
+  const pidOf = (tag: string): number => Number(psLines().find((l) => l.includes(`${MARK}-${tag}`))?.trim().split(/\s+/)[0]);
+  const isUp = (tag: string): boolean => psLines().some((l) => l.includes(`${MARK}-${tag}`));
+  afterEach(() => {
+    for (const l of psLines()) try { process.kill(Number(l.trim().split(/\s+/)[0]), "SIGKILL"); } catch { /* gone */ }
+  });
+
+  it("a driver whose argv and env name the worker id survives; the worker's child and grandchild end", async () => {
+    const id = `reapt-${process.pid}-anc`;
+    // driver (argv names the id) -> worker sh -> grandchild; plus a sibling tee-like process of the driver, all in one group
+    // tags come from $M so the driver's own argv never contains the worker/sibling tags (pidOf would match the driver)
+    const script = `sh -c "perl -e 'sleep 30' $M-gc; :" $M-wk ${id} & perl -e 'sleep 30' $M-sib & wait`;
+    const drv = spawn("sh", ["-c", script, `${MARK}-drv`, id], { detached: true, stdio: "ignore", env: { ...process.env, PAI_WORKER_ID: id, M: MARK } });
+    drv.unref();
+    for (let i = 0; i < 50 && !(isUp("gc") && isUp("sib")); i++) await new Promise((r) => setTimeout(r, 100));
+    const worker = pidOf("wk");
+    expect(worker).toBeGreaterThan(1);
+    await reapWorkerProcesses({ rootPid: worker, id }, () => undefined, 300);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(isUp("gc")).toBe(false);
+    expect(isUp("sib")).toBe(true);
+    expect(isUp("drv")).toBe(true);
+    expect(() => process.kill(drv.pid!, 0)).not.toThrow();
+  }, 30000);
+});
+
 describe.skipIf(!PS_OK)("reapWorkerProcesses kills only the worker's own processes", () => {
   const spawned: number[] = [];
   const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
