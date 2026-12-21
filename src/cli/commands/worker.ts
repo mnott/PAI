@@ -698,6 +698,11 @@ export async function mergeOrchestrateRequests(run: RunOptions, enabled = true):
   return false;
 }
 
+/** What a resumed run inherits from the old one: --now priority (explicit flag or the old run's) and the cloud route. */
+export function resumeInherit(old: { now?: boolean; routeIntent?: "cloud" }, nowFlag: boolean): { priority?: "front"; cloud?: true } {
+  return { ...(nowFlag || old.now ? { priority: "front" as const } : {}), ...(old.routeIntent === "cloud" ? { cloud: true as const } : {}) };
+}
+
 const resumeCommand: CommandDef = {
   name: "resume",
   summary: "Continue a finished worker with a new instruction, or release a paused one",
@@ -713,6 +718,7 @@ const resumeCommand: CommandDef = {
     { name: "output-format", type: "string", value: "FORMAT", summary: "text (default), json or stream-json, as for `run`" },
     { name: "label", type: "string", value: "TEXT", summary: "Short task label (default: the old label with a return arrow)" },
     { name: "model", type: "string", value: "MODEL", summary: "Model for the continued turn on the same provider (default: the old worker's)" },
+    { name: "now", type: "boolean", summary: "Run at the front of the queue and pass a freeze; implied when the old run was started with --now (the priority follows the job)" },
     { name: "approved-by", type: "string", value: "SESSION", summary: "During a local-only window (`pai budget local-only`): this cloud continuation carries the named session's standing approval — only the configured gatekeeper session (budget.gatekeeper, default PAI) lets it through; a one-time token from `pai budget approve` is consumed beside it. Resuming a worker whose own start the gatekeeper approved needs no flag: the approval follows the job." },
   ],
   examples: ["pai worker resume w-20260101-abc","pai worker resume w-20260101-abc 'Also cover the edge case'", "pai worker resume w-20260101-abc 'Continue' --print-id"],
@@ -768,6 +774,8 @@ const resumeCommand: CommandDef = {
         // the old run's --spec path must not be recorded for this thread
         ...(plan.freshPrompt ? { specOverride: parseRunnerArgs(claudeArgs).prompt ?? undefined } : {}),
         resumeOf: id,
+        // the urgency and the cloud route follow the job: a --now run's continuation never waits behind a freeze or the queue
+        ...resumeInherit(old, flag(ctx, "now") === true),
         // a deep-freeze resume started by the daemon/cockpit has no terminal: the pane anchors to the old run's
         ...(process.env[HOST_TERM_ENV] ? { _hostTerm: process.env[HOST_TERM_ENV] } : {}),
         // the resumed run keeps the old run's deliverable: without it the class gate reads "findings" and the convergence rule exempts it
