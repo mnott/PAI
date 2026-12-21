@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enqueue, removeTicket, tryStart } from "../builds/queue.js";
 import { deadlineLabel } from "./deadline.js";
-import { applyHandExtend, budgetCheck, pollWall, type BudgetSnapshot } from "./time-budget.js";
+import { applyHandExtend, budgetCheck, openingBudget, pollWall, type BudgetSnapshot } from "./time-budget.js";
 import { createJobWatch, hasLiveChild, ownsLiveBuildJob } from "./job-watch.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 
