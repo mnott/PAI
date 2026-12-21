@@ -102,7 +102,8 @@ describe("model override rule", () => {
   const fable = "pai worker run --class implement --model claude-fable-5-2 -p x";
   const dm = (prompts: string[]) => decideDelegationGate(fable, L0, prompts);
   it("allows --model claude-fable-5-2 when 'pass that to fable' is two unrelated prompts back", () => expect(dm(["and I've killed the other worker", "not acceptable, do it again", "pass that to fable"]).decision).toBe("allow"));
-  it("denies when no recent prompt names it", () => expect(dm(["do it again", "fix the bug"])).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON }));
+  it("allows --provider anthropic when 'pass that to fable' is two unrelated prompts back", () => expect(decideDelegationGate("pai worker run --class implement --provider anthropic -p x", L0, ["and I've killed the other worker", "not acceptable, do it again", "pass that to fable"]).decision).toBe("allow"));
+  it("denies when no recent prompt names it",() => expect(dm(["do it again", "fix the bug"])).toEqual({ decision: "deny", reason: MODEL_OVERRIDE_REASON }));
   it("denies when a newer prompt names a different model", () => expect(dm(["use sonnet for this", "pass that to fable"]).decision).toBe("deny"));
   it("denies when a newer prompt says 'not on fable'", () => expect(dm(["not on fable", "pass that to fable"]).decision).toBe("deny"));
   it("'claude' alone in an older prompt still denies", () => expect(dm(["fix it", "use claude"]).decision).toBe("deny"));
