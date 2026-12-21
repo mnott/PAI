@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, writeFileSync, appendFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { shouldSummarize, noteRenameTitle, capPrompt, extractFromJsonl, probeTopicShift, resetTopicProbeState, isDaemonLlmTranscript, incrementalSummary, chunkText } from "./session-summary-worker.js";
+import { shouldSummarize, summarizedOffset, noteRenameTitle, capPrompt, extractFromJsonl, probeTopicShift, resetTopicProbeState, isDaemonLlmTranscript, incrementalSummary, chunkText } from "./session-summary-worker.js";
 import { planSummarySpawn, DAEMON_LLM_ENV_MARKER } from "../workers/daemon-llm.js";
 import { observePrompt } from "./topic-drift.js";
 import { enqueueDedupedPerSession, resetQueueForTests } from "./work-queue.js";
@@ -31,6 +31,20 @@ describe("session summary debounce", () => {
     expect(shouldSummarize(st, { ...o, now: 11 * 60_000, newTextChars: () => 300 }).run).toBe(true);
     expect(shouldSummarize(st, { ...o, now: 11 * 60_000, newTextChars: () => 0 }).run).toBe(false);
     expect(shouldSummarize(st, { ...o, now: 60_000, minChars: 100, newTextChars: () => 150 }).run).toBe(true);
+  });
+
+  it("new text is measured from the last written summary; 20 min of activity always writes; a failed attempt backs off", () => {
+    const st = { at: 0, offset: 900, writtenOffset: 100, writtenAt: 0 };
+    expect(summarizedOffset(st)).toBe(100);
+    expect(summarizedOffset({ at: 0, offset: 5 })).toBe(5);
+    expect(summarizedOffset(undefined)).toBe(0);
+    const o = { intervalMs: 1e12 };
+    expect(shouldSummarize(st, { ...o, now: 19 * 60_000, newTextChars: () => 50 }).run).toBe(false);
+    expect(shouldSummarize(st, { ...o, now: 21 * 60_000, newTextChars: () => 50 }).run).toBe(true);
+    expect(shouldSummarize(st, { ...o, now: 21 * 60_000, newTextChars: () => 0 }).run).toBe(false);
+    const failed = { ...st, attemptAt: 21 * 60_000 - 30_000 };
+    expect(shouldSummarize(failed, { ...o, now: 21 * 60_000, newTextChars: () => 9_000 }).run).toBe(false);
+    expect(shouldSummarize(failed, { ...o, now: 24 * 60_000, newTextChars: () => 9_000 }).run).toBe(true);
   });
 
   it("after the interval, needs enough new text; final always runs", () => {

@@ -64,3 +64,28 @@ describe("helper-only providers never serve a local worker", () => {
     expect(configuredLocal(cfgOf({ "apple-fm": prov(11) }) as never)).toBeNull();
   });
 });
+
+describe("bench model servers are never used by helpers or --local", () => {
+  const dir = () => mkdtempSync(join(tmpdir(), "pai-bench-guard-"));
+  const none = () => join(dir(), "none.yaml");
+
+  it("--local skips the provider on a bench server port and says so", async () => {
+    const cfg = cfgOf({ "inkling-splash": prov(8049), "gyro-l": prov(12) });
+    const r = await resolveLocalProvider(cfg, dir(), { check: up, yamlPath: none(), benchPorts: new Set([8049]) });
+    expect(r.name).toBe("gyro-l");
+  });
+
+  it("only a bench server up: no local model (helpers fall to apple-fm / cloud)", async () => {
+    await expect(
+      resolveLocalProvider(cfgOf({ "inkling-splash": prov(8049) }), dir(), { check: up, yamlPath: none(), benchPorts: new Set([8049]) })
+    ).rejects.toBeInstanceOf(NoLocalServerError);
+  });
+
+  it("a bench rep naming the provider (--local <name>) still reaches it; the status line leaves it out", async () => {
+    const cfg = cfgOf({ "inkling-splash": prov(8049) });
+    const r = await resolveLocalProvider(cfg, dir(), { check: up, yamlPath: none(), name: "inkling-splash", benchPorts: new Set([8049]) });
+    expect(r.name).toBe("inkling-splash");
+    const st = await computeLocalStatus(cfg, dir(), { check: up, yamlPath: none(), benchPorts: new Set([8049]) });
+    expect(st.running).toEqual([]);
+  });
+});

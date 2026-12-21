@@ -89,6 +89,48 @@ export interface SessionSummaryState {
   offset: number;
   /** The note this session last wrote (follows the session across notes and projects). */
   note?: string;
+  /** Transcript offset up to which text is covered by a summary actually WRITTEN to the note. */
+  writtenOffset?: number;
+  /** When a summary was last actually written to the note (ms). */
+  writtenAt?: number;
+  /** When a summary run was last attempted without a write (model down, empty body); rate-limits retries. */
+  attemptAt?: number;
+}
+
+/** After a failed attempt (no write), wait this long before the next try. */
+const RETRY_AFTER_FAILURE_MS = 2 * 60 * 1000;
+/** An active session gets a written summary at least this often. */
+const TIME_FLOOR_MS = 20 * 60 * 1000;
+
+/** Offset new text is measured from: the last WRITTEN summary, never a probe or a skipped run. */
+export function summarizedOffset(st: SessionSummaryState | undefined): number {
+  return st ? (st.writtenOffset ?? st.offset) : 0;
+}
+
+/** Hook run after a note write: index the note and embed its changed chunks. Replaceable in tests. */
+export let postWriteIndexer: (notePath: string) => Promise<{ chunks: number } | null> = defaultPostWriteIndexer;
+export function setPostWriteIndexer(f: typeof postWriteIndexer | null): void {
+  postWriteIndexer = f ?? defaultPostWriteIndexer;
+}
+
+async function defaultPostWriteIndexer(notePath: string): Promise<{ chunks: number } | null> {
+  const sched = await import("./daemon/scheduler.js");
+  const st = await import("./daemon/state.js");
+  const { indexVaultNote } = await import("../memory/vault/indexer.js");
+  // The note is indexed directly (one file): the project pass never sees the vault,
+  // and the vault pass walks 90k files, is rate-limited and defers while another pass runs.
+  let chunks = 0;
+  const vaultPath = daemonConfig.vaultPath;
+  if (vaultPath && notePath.startsWith(vaultPath)) {
+    let pid = daemonConfig.vaultProjectId;
+    if (!pid) pid = (await st.registryBackend.getProjectByRootPath(vaultPath))?.id ?? 999;
+    chunks = await indexVaultNote(st.storageBackend, pid, vaultPath, notePath);
+  } else {
+    await sched.runIndex();
+    chunks = st.lastIndexPass?.chunks ?? 0;
+  }
+  await sched.runEmbed();
+  return { chunks };
 }
 
 function sessionStateFile(): string {
@@ -133,8 +175,13 @@ export function shouldSummarize(
   if (opts.final) return { run: true, reason: "final" };
   if (opts.force) return { run: true, reason: "forced" };
   if (!state) return { run: true, reason: "first" };
-  const age = (opts.now ?? Date.now()) - state.at;
+  const now = opts.now ?? Date.now();
+  const age = now - (state.writtenAt ?? state.at);
+  if (state.attemptAt && now - state.attemptAt < RETRY_AFTER_FAILURE_MS) {
+    return { run: false, reason: `last attempt ${Math.round((now - state.attemptAt) / 1000)}s ago did not write` };
+  }
   const n = opts.newTextChars();
+  if (age >= TIME_FLOOR_MS && n >= 1) return { run: true, reason: `${n} new chars, ${Math.round(age / 60_000)} min since last note write (time floor)` };
   if (n >= (opts.minChars ?? MIN_NEW_TEXT_CHARS)) return { run: true, reason: `${n} new chars` };
   if (age >= opts.intervalMs && n >= (opts.timeMinChars ?? MIN_TIME_TRIGGER_CHARS)) {
     return { run: true, reason: `${n} new chars, ${Math.round(age / 60_000)} min since last note write` };
@@ -1384,7 +1431,7 @@ async function handleSessionSummaryNow(payload: SessionSummaryPayload): Promise<
   const intervalMs = (typeof cfgMin === "number" && cfgMin >= 0 ? cfgMin : DEFAULT_INTERVAL_MINUTES) * 60 * 1000;
   const cfgChars = (daemonConfig as { session_summary_min_chars?: number } | undefined)?.session_summary_min_chars;
   const minChars = typeof cfgChars === "number" && cfgChars >= 0 ? cfgChars : MIN_NEW_TEXT_CHARS;
-  const fromOffset = prevState?.offset ?? 0;
+  const fromOffset = summarizedOffset(prevState);
   const gate = shouldSummarize(prevState, {
     final,
     // `force` (set by the Stop hook) only skips the legacy cooldown; it must not
@@ -1424,11 +1471,14 @@ async function handleSessionSummaryNow(payload: SessionSummaryPayload): Promise<
   // An already-summarized session continues with whatever new messages arrive.
   // A first run with a single short message (a daemon LLM run, a one-shot probe) is not
   // worth a model slot; a single substantial exchange is real work and gets its note.
-  if (extracted.userMessages.length < (prevState ? 1 : 2) && (prevState || extracted.textChars < MIN_SINGLE_MESSAGE_CHARS)) {
+  // An already-summarized session continues on assistant text alone (a long autonomous run has no new user message).
+  if (prevState
+    ? extracted.userMessages.length < 1 && extracted.textChars < MIN_TIME_TRIGGER_CHARS
+    : extracted.userMessages.length < 2 && extracted.textChars < MIN_SINGLE_MESSAGE_CHARS) {
     process.stderr.write(
       `[session-summary] Fewer than 2 user messages (${extracted.userMessages.length}) in transcript — skipping.\n`
     );
-    if (prevState) saveSessionState(stateKey, { ...prevState, at: Date.now(), offset: extracted.endOffset });
+    // nothing is written, so nothing is marked as summarized: the text stays counted
     return;
   }
 
@@ -1494,7 +1544,7 @@ async function handleSessionSummaryNow(payload: SessionSummaryPayload): Promise<
     // Don't throw — this is a soft failure. The existing PreCompact checkpoint
     // is sufficient. Just mark the cooldown so we don't retry too soon.
     markCooldown(cwd);
-    saveSessionState(stateKey, { ...prevState, at: Date.now(), offset: fromOffset });
+    saveSessionState(stateKey, { ...(prevState ?? { at: Date.now(), offset: 0 }), attemptAt: Date.now() });
     return;
   }
 
@@ -1514,8 +1564,14 @@ async function handleSessionSummaryNow(payload: SessionSummaryPayload): Promise<
 
   if (notePath) {
     process.stderr.write(
-      `[session-summary] Session note written: ${basename(notePath)}\n`
+      `[session-summary] Session note written: ${basename(notePath)}\n` +
+      `[session-summary] wrote ${summaryText.length} chars to ${notePath} (offset ${fromOffset}->${extracted.endOffset})\n`
     );
+  } else {
+    // nothing reached the note: do not mark the text as summarized
+    saveSessionState(stateKey, { ...(prevState ?? { at: Date.now(), offset: 0 }), attemptAt: Date.now() });
+    process.stderr.write(`[session-summary] No note written for ${stateKey}; text stays pending.\n`);
+    return;
   }
 
   // Registry rows follow the renames made above (and any queued by hooks).
@@ -1538,7 +1594,15 @@ async function handleSessionSummaryNow(payload: SessionSummaryPayload): Promise<
 
   // Mark cooldown
   markCooldown(cwd);
-  saveSessionState(stateKey, { at: Date.now(), offset: extracted.endOffset, note: notePath ?? prevState?.note });
+  saveSessionState(stateKey, { at: Date.now(), offset: extracted.endOffset, note: notePath, writtenOffset: extracted.endOffset, writtenAt: Date.now() });
+
+  // The note is searchable right away: index it and embed its changed chunks.
+  try {
+    const r = await postWriteIndexer(notePath);
+    process.stderr.write(`[session-summary] Indexed ${basename(notePath)}: ${r ? r.chunks : 0} chunks (embedding queued/run).\n`);
+  } catch (e) {
+    process.stderr.write(`[session-summary] Post-write index failed: ${e instanceof Error ? e.message : String(e)}\n`);
+  }
 
   process.stderr.write("[session-summary] Done.\n");
 }

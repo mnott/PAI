@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { workerCanEdit } from "../../../workers/run/argv.js";
 import { effectiveDeliverable, isCodeChangingClass } from "./stall-class.js";
-import { bashWritesRepoFile, isWaitCommand, emptyLoopState, loopDenyReason, looksRed, recordLoopResult, stallSequence, stallStep, stepLoopGuard, type LoopState, type LoopStep } from "./loop-guard.js";
+import { bashWritesRepoFile, identicalDenial, isWaitCommand, emptyLoopState, loopDenyReason, looksRed, recordLoopResult, stallSequence, stallStep, stepLoopGuard, type LoopState, type LoopStep } from "./loop-guard.js";
 import { activeAntipattern, resetAntipatternCache, shippedAntipattern } from "./antipatterns.js";
 import { loadLoopState, logHookError, loopStateFile, saveLoopState } from "./loop-guard-state.js";
 import { announcesAction, announcedActionDecision } from "../../../workers/run/announced-action.js";
@@ -905,6 +905,51 @@ describe("no-edit-stall: checkout under a scratch path, git commit", () => {
   it("bashWritesRepoFile judges absolute targets relative to cwd", () => {
     expect(bashWritesRepoFile(`echo x > ${cwd}/src/a.ts`, cwd)).toBe(true);
     expect(bashWritesRepoFile(`echo x > ${cwd}/.pai-scratch/a.ts`, cwd)).toBe(false);
+  });
+});
+
+describe("no-edit-stall: the same denied call again and again", () => {
+  const call = "grep -n classes src/workers/workers-config.ts";
+  const feed = (n: number, bench: boolean, cmd = call) => {
+    let rep: { sig: string; n: number } | undefined;
+    return Array.from({ length: n }, () => {
+      const r = identicalDenial(rep, "Bash", cmd, bench);
+      rep = r.rep;
+      return r;
+    });
+  };
+  it("the denial text changes after the 3rd identical denied call and names the next step", () => {
+    const r = feed(5, false);
+    expect(r[2]!.reason).toBeUndefined();
+    expect(r[3]!.reason).toContain("this exact call 4 times");
+    expect(r[3]!.reason).toContain("run the tests now");
+    expect(r.some((x) => x.stop)).toBe(false);
+  });
+  it("a different denied call restarts the count", () => {
+    let rep = feed(6, false).pop()!.rep;
+    rep = identicalDenial(rep, "Bash", "git log", false).rep;
+    expect(rep.n).toBe(1);
+  });
+  it("a normal worker is never stopped, a bench worker is at the 20th identical denial (model loop)", () => {
+    expect(feed(70, false).some((x) => x.stop)).toBe(false);
+    const b = feed(25, true);
+    expect(b.findIndex((x) => x.stop)).toBe(19);
+    expect(b[19]!.reason).toContain("model loop");
+    expect(b[18]!.stop).toBe(false);
+  });
+  it("withStall wires it: a bench label stops the 20th identical stall denial, no label does not", () => {
+    const steps = (): LoopStep[] => run(Array.from({ length: 80 }, () => ["Read", { file_path: FILES[0]! }] as Call));
+    delete process.env.PAI_WORKER_LABEL;
+    const plain = steps().filter((s) => s.id === "no-edit-stall" && s.deny);
+    if (plain.length) expect(plain.some((s) => s.stop && /model loop/.test(s.reason ?? ""))).toBe(false);
+    process.env.PAI_WORKER_LABEL = "inkling bench";
+    const bench = steps().filter((s) => s.id === "no-edit-stall" && s.deny);
+    if (bench.length >= 20) expect(bench.some((s) => /model loop/.test(s.reason ?? ""))).toBe(true);
+  });
+  const savedLabel = process.env.PAI_WORKER_LABEL;
+  afterEach(() => {
+    if (savedLabel === undefined) delete process.env.PAI_WORKER_LABEL;
+    else process.env.PAI_WORKER_LABEL = savedLabel;
   });
 });
 

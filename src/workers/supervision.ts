@@ -53,6 +53,7 @@
 
 import { execFile, execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import * as fsAll from "node:fs";
 import { writeFileAtomic } from "../config/atomic-file.js";
 import { dirname, join } from "node:path";
 import type { PaneRunStatus } from "./pane-run.js";
@@ -92,8 +93,10 @@ import { checkLoops, type LoopDeps } from "./loop-watch.js";
 import { activeMsOf, frozenSince, ownMsOf, readFreeze } from "./freeze.js";
 import { sayToWorker } from "./operator.js";
 import { appendLedger } from "./ledger.js";
-import { ledgerPath } from "./paths.js";
 import { aneShareLedger, gpuUpAneIdle } from "./ane-usage.js";
+import { eventsPath, ledgerPath } from "./paths.js";
+import { BEHAVIOUR_DEDUP_MS, BEHAVIOUR_EVERY_MS, behaviourText, computeBehaviourFlags, type RecentCall } from "./behaviour-digest.js";
+import { LOOP_TAIL_BYTES, readTail } from "./loop-watch.js";
 import { computePulses, isWaitLoop, PULSE_EVERY_MS, type FreezeInfo, type PanePulseInfo, type Pulse, type PulseDeps } from "./tree-pulse.js";
 import { detectSleepGap, monoNow, wallNow } from "./sleep-clock.js";
 import { readSchedFile, type SchedSnapshot } from "../router/scheduler.js";
@@ -103,7 +106,7 @@ import { yieldToLoop } from "./yield.js";
 // Events
 // ---------------------------------------------------------------------------
 
-export type SupervisionKind = "finished" | "failed" | "stalled" | "thrashing" | "sleeping" | "toolerror" | "looping" | "rerouted" | "pulse";
+export type SupervisionKind = "finished" | "failed" | "stalled" | "thrashing" | "sleeping" | "toolerror" | "looping" | "rerouted" | "pulse" | "behaviour";
 
 /** The kinds that fire mid-run and re-arm on turn progress (see eventId). */
 const MID_RUN_KINDS: readonly SupervisionKind[] = ["stalled", "thrashing", "sleeping", "toolerror", "looping"];
@@ -520,6 +523,9 @@ export interface SupervisionState {
   pulseTickAt?: number;
   /** start (epoch ms) of the last hour that got an ane-share ledger line. */
   aneShareAt?: number;
+  /** epoch ms of the last behaviour digest pass; behaviourAt = "worker:kind" → epoch ms of its last flag (behaviour-digest.ts). */
+  behaviourTickAt?: number;
+  behaviourAt?: Record<string, number>;
 }
 
 /** Cap on remembered workers: terminal and delivered is history, not state. */
@@ -736,6 +742,8 @@ export interface TickOptions {
   /** Tree progress pulse (tree-pulse.ts): deps (blocker, lastProgress) enable the pass; say delivers to an L1 (default: pai worker say); freeze overrides the live marker. */
   /** Expectation pass (expect.ts) seams for tests: shell check runner, verdict delivery. */
   expect?: { runShell?: (cmd: string) => boolean; deliver?: (sender: import("./expect.js").ExpectSender, text: string) => Promise<unknown>; now?: number };
+  /** Behaviour digest seams (tests): a worker's recent tool calls, and whether a benchmark runs. */
+  behaviour?: { recent?: (workerId: string) => RecentCall[]; benchActive?: boolean };
   pulse?: { deps?: PulseDeps; say?: (logDir: string, id: string, text: string) => Promise<unknown>; freeze?: FreezeInfo | null; /** pane-run entries (default: the real registry) */ panes?: PaneRunStatus[]; paneLogDir?: string };
 }
 
@@ -916,6 +924,9 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
   const pulseMeta = new Map<string, Pulse>();
   pending.push(...(await pulsePass(logDir, statuses, state, now, opts, pulseMeta, false)));
 
+  // behaviour digest, its own 10-minute gate: one "behaviour" event per owning session
+  pending.push(...behaviourPass(logDir, statuses, state, now, opts));
+
   // instruction expectations (`pai worker say --expect`): real-time deadline, verdict to the sender
   try {
     const { evaluateExpectations, deliverToSender } = await import("./expect.js");
@@ -949,7 +960,7 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
   // urgent vs routine at the source (notice-triage.ts): only urgent events are
   // pushed now; routine ones queue in the session's digest and leave as ONE
   // mailbox message at most every notices.digest.everyMinutes.
-  for (const ev of written) ev.priority = ev.kind === "pulse" ? "urgent" : classifyNotice(ev.text);
+  for (const ev of written) ev.priority = ev.kind === "pulse" || ev.kind === "behaviour" ? "urgent" : classifyNotice(ev.text);
 
   const push = opts.push ?? aibrokerPush;
   const pushed: SupervisionEvent[] = [];
@@ -1000,6 +1011,70 @@ function pulseLedger(logDir: string, event: string, kv: Record<string, string | 
   } catch {
     // the ledger is the record, not the delivery
   }
+}
+
+/** A worker's recent tool calls from its transcript tail (Bash command, Edit/Write file, timestamp when the line carries one). */
+function readRecentCalls(logDir: string, id: string): RecentCall[] {
+  const out: RecentCall[] = [];
+  try {
+    const text = readTail(fsAll, eventsPath(logDir, id), LOOP_TAIL_BYTES);
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      let ev: any;
+      try {
+        ev = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const blocks = ev?.type === "assistant" && Array.isArray(ev.message?.content) ? ev.message.content : [];
+      const t = typeof ev.timestamp === "string" ? Date.parse(ev.timestamp) : typeof ev.ts === "number" ? ev.ts : 0;
+      for (const b of blocks) {
+        if (b?.type !== "tool_use") continue;
+        const inp = b.input ?? {};
+        out.push({ ts: Number.isFinite(t) ? t : 0, tool: String(b.name ?? "?"), sig: `${String(b.name ?? "?")}\u0000${JSON.stringify(inp)}`, ...(typeof inp.command === "string" ? { command: inp.command } : {}), ...(typeof inp.file_path === "string" ? { file: inp.file_path } : {}) });
+      }
+    }
+  } catch {
+    // no transcript yet: nothing to judge
+  }
+  return out.slice(-40);
+}
+
+/**
+ * The behaviour digest pass (behaviour-digest.ts) behind its own 10-minute gate: every running worker's recent calls are
+ * judged; each flag is a BEHAVIOUR-FLAG ledger line (not repeated within 30 min); one urgent event per owning session.
+ */
+function behaviourPass(logDir: string, statuses: WorkerStatus[], state: SupervisionState, now: Date, opts: TickOptions): SupervisionEvent[] {
+  // the 10-minute gate covers the digest; an identical-call loop is checked every tick (one flag per loop)
+  const loopOnly = now.getTime() - (state.behaviourTickAt ?? 0) < BEHAVIOUR_EVERY_MS;
+  if (!loopOnly) state.behaviourTickAt = now.getTime();
+  const seen = (state.behaviourAt ??= {});
+  for (const [k, t] of Object.entries(seen)) if (now.getTime() - t > 86_400_000) delete seen[k];
+  const running = statuses.filter((s) => s.state === "running" && ownershipKey(s));
+  const benchActive = opts.behaviour?.benchActive ?? statuses.some((s) => s.state === "running" && isBenchWorker(s));
+  const recent = opts.behaviour?.recent ?? ((id: string) => readRecentCalls(logDir, id));
+  const flags = computeBehaviourFlags(
+    running.map((s) => ({ id: s.id, label: s.label, session: ownershipKey(s)!, recent: recent(s.id), isBench: isBenchWorker(s), ...((s.worktreeDir ?? undefined) ? { worktree: s.worktreeDir! } : {}) })),
+    { benchActive, nowMs: now.getTime(), loopOnly }
+  ).filter((f) => now.getTime() - (seen[`${f.worker}:${f.kind}`] ?? 0) >= BEHAVIOUR_DEDUP_MS);
+  const bySession = new Map<string, typeof flags>();
+  for (const f of flags) {
+    seen[`${f.worker}:${f.kind}`] = now.getTime();
+    pulseLedger(logDir, "BEHAVIOUR-FLAG", { worker: f.worker, label: f.label, kind: f.kind, to: f.session, line: f.lines[0], action: f.action }, now);
+    bySession.set(f.session, [...(bySession.get(f.session) ?? []), f]);
+  }
+  return [...bySession].map(([session, fs]) => ({
+    id: `${fs[0]!.worker}#behaviour@${now.getTime()}`,
+    ts: nowStamp(now),
+    kind: "behaviour" as const,
+    worker: fs[0]!.worker,
+    label: fs[0]!.label,
+    session,
+    rc: null,
+    stalledMin: null,
+    text: behaviourText(fs),
+    priority: "urgent" as const,
+  }));
 }
 
 /** Push one event to its owner. A pulse (meta given) may name a session that is not its worker's (the freezer) and always leaves a PULSE-DELIVERED ledger line. */
@@ -1092,7 +1167,8 @@ export async function runPulseTick(logDir: string, opts: TickOptions = {}): Prom
   const meta = new Map<string, Pulse>();
   const before = state.pulseTickAt;
   const pending = await pulsePass(logDir, statuses, state, now, opts, meta, true);
-  if (state.pulseTickAt === before) return { events: [], pushed: [] }; // gate closed: nothing ran, nothing to save
+  pending.push(...behaviourPass(logDir, statuses, state, now, opts));
+  if (state.pulseTickAt === before && !pending.length && state.behaviourTickAt !== now.getTime()) return { events: [], pushed: [] }; // both gates closed: nothing ran
   const push = opts.push ?? aibrokerPush;
   const events: SupervisionEvent[] = [];
   const pushed: SupervisionEvent[] = [];

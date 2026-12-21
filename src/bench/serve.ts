@@ -4,7 +4,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { paiHomePath } from "../config/pai-home.js";
 
 export const LABEL_PREFIX = "pai.bench.";
 
@@ -37,6 +38,35 @@ export function parseLaunchctlList(out: string, portOf: (label: string) => numbe
 }
 
 const portFile = (label: string): string => `${process.env.TMPDIR ?? "/tmp"}/${label}.port`;
+/** Stable copy of the port (TMPDIR differs between the CLI and the daemon). */
+const stablePortFile = (label: string): string => paiHomePath("bench-ports", `${label}.port`);
+
+/** Record the port of a bench server where every PAI process finds it. */
+export function writeBenchPort(label: string, port: number): void {
+  for (const f of [portFile(label), stablePortFile(label)]) {
+    try {
+      if (f === stablePortFile(label)) mkdirSync(paiHomePath("bench-ports"), { recursive: true });
+      writeFileSync(f, String(port));
+    } catch { /* port column stays empty */ }
+  }
+}
+
+let benchPortsCache: { at: number; ports: Set<number> } | null = null;
+/**
+ * Ports of the registered bench servers (pai.bench.* launchd jobs). PAI's helpers,
+ * summarizer, router and `--local` never use these: the measurement owns them.
+ * Cached for 5 s; empty off macOS.
+ */
+export function benchServerPorts(run: Run = realRun, now: number = Date.now()): Set<number> {
+  if (run === realRun) {
+    if (process.platform !== "darwin") return new Set();
+    if (benchPortsCache && now - benchPortsCache.at < 5000) return benchPortsCache.ports;
+  }
+  const ports = new Set<number>();
+  for (const j of listBenchJobs(run)) if (j.port) ports.add(j.port);
+  if (run === realRun) benchPortsCache = { at: now, ports };
+  return ports;
+}
 
 export function listBenchJobs(run: Run = realRun, portOf: (label: string) => number | null = readPort): BenchJob[] {
   const r = run("launchctl", ["list"]);
@@ -44,12 +74,12 @@ export function listBenchJobs(run: Run = realRun, portOf: (label: string) => num
 }
 
 function readPort(label: string): number | null {
-  const f = portFile(label);
-  try {
-    return existsSync(f) ? Number(readFileSync(f, "utf8").trim()) || null : null;
-  } catch {
-    return null;
+  for (const f of [stablePortFile(label), portFile(label)]) {
+    try {
+      if (existsSync(f)) return Number(readFileSync(f, "utf8").trim()) || null;
+    } catch { /* next */ }
   }
+  return null;
 }
 
 /** One line for thaw/freeze when bench jobs are still registered, else null. */
