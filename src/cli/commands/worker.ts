@@ -1,3 +1,4 @@
+import { noindexTmp } from "../../workers/no-index.js";
 /**
  * Workers: `pai worker <verb>` — run a task on another provider, watch it,
  * talk to it, merge what it did. Thin: every verb calls src/workers/*, the
@@ -172,7 +173,7 @@ const realOr = (p: string): string => {
 
 /** True when `dir` is the shared worker scratch root or inside it. */
 export function inScratchRoot(dir: string): boolean {
-  const root = realOr(join(tmpdir(), "pai-scratch"));
+  const root = realOr(join(noindexTmp(), "pai-scratch"));
   const d = realOr(dir);
   return d === root || d.startsWith(root + sep);
 }

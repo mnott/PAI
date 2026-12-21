@@ -1,3 +1,4 @@
+import { ensureNoindexTmp } from "./no-index.js";
 /**
  * queue-deps.ts — the real QueueDeps of `pai queue`: workers and merges are the
  * plan runner's launchWorker / mergeBranch; git and shell calls run as children.
@@ -15,7 +16,7 @@ export function realQueueDeps(logDir: string, repo: string): QueueDeps {
   const git = async (repo: string, ...a: string[]) => (await capture("git", a, repo)).out;
   return {
     async startWorker(req) {
-      const dir = mkdtempSync(join(tmpdir(), "pai-queue-"));
+      const dir = mkdtempSync(join(ensureNoindexTmp(), "pai-queue-"));
       try {
         const specFile = join(dir, `${req.itemId}-${req.attempt}.txt`);
         writeFileSync(specFile, req.spec, "utf8");

@@ -1,3 +1,4 @@
+import { ensureNoindexTmp } from "./no-index.js";
 /**
  * pane.ts — the per-worker follow pane in iTerm2.
  *
@@ -594,7 +595,7 @@ export function readItermPlist(plistPath: string): PrefsRead {
 export function itermPrefs(): PrefsRead {
   let dir: string | null = null;
   try {
-    dir = mkdtempSync(join(tmpdir(), "pai-iterm-"));
+    dir = mkdtempSync(join(ensureNoindexTmp(), "pai-iterm-"));
     const plist = join(dir, "iterm2.plist");
     execFileSync("defaults", ["export", "com.googlecode.iterm2", plist], {
       encoding: "utf8",

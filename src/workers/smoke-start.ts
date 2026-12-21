@@ -1,3 +1,4 @@
+import { ensureNoindexTmp } from "./no-index.js";
 /**
  * smoke-start.ts — the merge gate and `pai release` start ONE worker for real.
  *
@@ -196,7 +197,7 @@ function smokeProviderYaml(url: string): string {
 class TempCopyProviderOps {
   private dir: string | null = null;
   add(url: string): void {
-    this.dir = mkdtempSync(join(tmpdir(), "pai-smoke-"));
+    this.dir = mkdtempSync(join(ensureNoindexTmp(), "pai-smoke-"));
     const copy = join(this.dir, "workers.yaml");
     try {
       copyFileSync(defaultWorkersYamlPath(), copy);

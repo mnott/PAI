@@ -1,3 +1,4 @@
+import { ensureNoindexTmp } from "./no-index.js";
 /**
  * worktree.ts — one git worktree per writing worker.
  *
@@ -18,7 +19,6 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { removeScratch } from "./scratch.js";
 import { provisionDeps as provisionDepsImpl } from "./deps.js";
-import { ensureNoSpotlightIndex } from "./no-index.js";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, renameSync, cpSync, chmodSync, symlinkSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -363,7 +363,7 @@ export function ensureScratchDir(dir: string): void {
  * exactly what was on disk, uncommitted or not.
  */
 function snapshotUncommitted(cwd: string, id: string, head: string, bookkeeping: string[]): { commit: string; omitted: string[] } {
-  const idxDir = mkdtempSync(join(tmpdir(), "pai-worktree-idx-"));
+  const idxDir = mkdtempSync(join(ensureNoindexTmp(), "pai-worktree-idx-"));
   const idx = join(idxDir, "index");
   try {
     const env = { ...process.env, GIT_INDEX_FILE: idx };
@@ -488,7 +488,6 @@ export function addWorktree(logDir: string, id: string, cwd: string, baseRef?: s
   }
   // -B: a reusable leftover branch is reset to base; a fresh name is simply created
   recordGitIdentity(logDir, id, cwd);
-  ensureNoSpotlightIndex(worktreesDir(logDir));
   git(cwd, ["worktree", "add", "-B", branch, dir, base]);
   ensureScratchDir(dir);
   provisionDeps(logDir, id, cwd, dir);
@@ -2033,7 +2032,7 @@ function autoResolveMerge(cwd: string, files: string[], cfg: MergeSettings): str
   const rest = files.filter((f) => !isGen(f));
   const unionRes = cfg.union.map(globToRegExp);
   if (rest.some((f) => !unionRes.some((r) => r.test(f)))) return null;
-  const tmp = mkdtempSync(join(tmpdir(), "pai-union-"));
+  const tmp = mkdtempSync(join(ensureNoindexTmp(), "pai-union-"));
   const unions: Array<{ file: string; content: string }> = [];
   try {
     for (const f of rest) {
