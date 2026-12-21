@@ -12,9 +12,10 @@ import type { EmbeddingBackend } from "./types.js";
 import { TRANSFORMERS_ID, createTransformersBackend } from "./transformers-cpu.js";
 import { OLLAMA_ID, OLLAMA_DEFAULT_MODEL, ollamaDefaultUrl, createOllamaBackend, probeOllama } from "./ollama.js";
 import { COREML_ANE_ID, createCoremlAneBackend } from "./coreml-ane.js";
+import { ONNX_FP32_ID, createOnnxFp32Backend } from "./onnx-cpu.js";
 import { ollamaBinaryPath } from "./ollama-provision.js";
 
-export const BACKEND_IDS = [OLLAMA_ID, COREML_ANE_ID, TRANSFORMERS_ID] as const;
+export const BACKEND_IDS = [OLLAMA_ID, COREML_ANE_ID, ONNX_FP32_ID, TRANSFORMERS_ID] as const;
 export { COREML_ANE_ID, OLLAMA_ID, TRANSFORMERS_ID, OLLAMA_DEFAULT_MODEL, ollamaDefaultUrl };
 
 export function createBackend(
@@ -30,6 +31,8 @@ export function createBackend(
       });
     case COREML_ANE_ID:
       return createCoremlAneBackend();
+    case ONNX_FP32_ID:
+      return createOnnxFp32Backend();
     case TRANSFORMERS_ID:
       return createTransformersBackend(cfg.embeddingModel || "Snowflake/snowflake-arctic-embed-m-v1.5");
     default:
