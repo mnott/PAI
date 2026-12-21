@@ -163,7 +163,18 @@ export interface TripleRow extends TripleSpec {
   validTo: number | null;
 }
 
+/** Stored embedding of one symbol (see semantic.ts). */
+export interface EmbeddingState { symbolId: number; hash: string; backendId: string }
+export interface EmbeddingRow extends EmbeddingState { vec: Uint8Array }
+
 export interface CodeGraphStore extends CodeSummaryStore {
+  /** (symbol id, text hash, backend id) of every stored symbol embedding of a repo (no vectors). */
+  embeddingStates(repoRoot: string): Promise<EmbeddingState[]>;
+  /** Stored vectors of a repo: all, or only the given symbol ids. */
+  embeddingRows(repoRoot: string, ids?: number[]): Promise<EmbeddingRow[]>;
+  putEmbeddings(repoRoot: string, rows: EmbeddingRow[]): Promise<void>;
+  deleteEmbeddings(repoRoot: string, ids: number[]): Promise<void>;
+
   /** Insert or replace a file with its symbols+refs in one transaction.
    *  Returns the file row id. Symbols/refs of the previous version are removed
    *  (cascade); refs from OTHER files that pointed at its symbols are nulled

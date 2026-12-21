@@ -9,7 +9,8 @@ import { SQLiteBackend } from "../storage/sqlite.js";
 import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
 import { overlaySignature } from "./indexer.js";
 import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf, symbolsAt } from "./api.js";
-import { toolCodeImpact, toolCodeCallees, toolCodeGrepResult, toolCodeResult } from "../mcp/tools/code.js";
+import { syncSymbolEmbeddings, semanticSearch, rankGrepSymbols, setEmbedder, type Embedder } from "./semantic.js";
+import { toolCodeSearch, toolCodeImpact, toolCodeCallees, toolCodeGrepResult, toolCodeResult } from "../mcp/tools/code.js";
 import { putResultSet, getResultSet, dropOwner, groupByFile, renderResult, clearResultSets, IDLE_MS } from "./result-sets.js";
 import { execFileSync } from "node:child_process";
 import { GRAPH_INDEXING_LINE, incrementalIndexIfIndexed, lockPath, markDirty, readDirty, runningIndex, sessionGraphLine, startBackgroundIndex, type BgDeps } from "./session.js";
@@ -819,5 +820,129 @@ describe("result sets (in memory)", () => {
     expect(dropOwner("other")).toBe(0);
     expect(dropOwner("w")).toBe(1);
     expect(getResultSet(t.id, 5000)).toBeNull();
+  });
+});
+
+describe("semantic embeddings + grep ranking (fake embedder)", () => {
+  // bag-of-words hashed into 64 dims: texts that share words are close, no model involved
+  function fake(id = "ollama-f16") {
+    const calls: string[][] = [];
+    const embedder: Embedder = {
+      id,
+      async embed(texts) {
+        calls.push(texts);
+        return texts.map((t) => {
+          const v = new Float32Array(64);
+          for (const w of t.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)) {
+            let h = 0;
+            for (const c of w) h = (h * 31 + c.charCodeAt(0)) % 64;
+            v[h] += 1;
+          }
+          const n = Math.hypot(...v) || 1;
+          return v.map((x) => x / n);
+        });
+      },
+    };
+    return { embedder, calls, count: () => calls.reduce((n, c) => n + c.length, 0) };
+  }
+  async function repo() {
+    const root = tmp();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/a.ts"), "/** open a network tunnel to a host */\nexport function openTunnel(host: string){ return host; }\nexport function paintWidget(){ }\n");
+    writeFileSync(join(root, "src/b.ts"), "export function closeTunnel(){ }\n");
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    const backend = new SQLiteBackend(openFederation(join(tmp(), "db.sqlite")));
+    await indexRepo(backend, root);
+    return { root, backend, store: backend.codeGraph(), rootAbs: graphRoot(root) };
+  }
+
+  it("embeds incrementally: unchanged symbols are not re-embedded, deleted ones are removed", async () => {
+    const { root, backend, store, rootAbs } = await repo();
+    const f = fake();
+    const first = await syncSymbolEmbeddings(store, rootAbs, f.embedder);
+    expect(first.embedded).toBe(3);
+    expect(f.count()).toBe(3);
+    expect((await syncSymbolEmbeddings(store, rootAbs, f.embedder)).embedded).toBe(0);
+    expect(f.count()).toBe(3);
+    // edit one symbol of a.ts: the file is re-written (new ids) but only the changed text is embedded
+    writeFileSync(join(root, "src/a.ts"), "/** open a network tunnel to a host */\nexport function openTunnel(host: string){ return host; }\nexport function paintGadget(){ }\n");
+    await indexRepo(backend, root);
+    const again = await syncSymbolEmbeddings(store, rootAbs, f.embedder);
+    expect(again.embedded).toBe(1);
+    expect(again.reused).toBe(1);
+    expect(f.count()).toBe(4);
+    rmSync(join(root, "src/b.ts"));
+    await indexRepo(backend, root);
+    const gone = await syncSymbolEmbeddings(store, rootAbs, f.embedder);
+    expect(gone.removed).toBeGreaterThanOrEqual(1);
+    expect((await store.embeddingStates(rootAbs)).length).toBe(2);
+  });
+
+  it("treats coreml-ane and ollama-f16 as one vector space, other backends as stale", async () => {
+    const { store, rootAbs } = await repo();
+    const a = fake("ollama-f16");
+    await syncSymbolEmbeddings(store, rootAbs, a.embedder);
+    const b = fake("coreml-ane");
+    expect((await syncSymbolEmbeddings(store, rootAbs, b.embedder)).embedded).toBe(0);
+    const c = fake("transformers-cpu");
+    expect((await syncSymbolEmbeddings(store, rootAbs, c.embedder)).embedded).toBe(3);
+  });
+
+  it("answers a natural-language query with related-by-meaning symbols (MCP code_search)", async () => {
+    const { root, backend, store, rootAbs } = await repo();
+    const f = fake();
+    await syncSymbolEmbeddings(store, rootAbs, f.embedder);
+    setEmbedder(f.embedder);
+    try {
+      const hits = await semanticSearch(store, rootAbs, "open a network tunnel", 2);
+      expect(hits[0].symbol.name).toBe("openTunnel");
+      const r = JSON.parse((await toolCodeSearch(backend, { root, query: "network to a host" })).content[0].text) as { hits: Array<{ name: string }>; relatedByMeaning: Array<{ name: string }> };
+      expect([...r.hits, ...r.relatedByMeaning].map((x) => x.name)).toContain("openTunnel");
+    } finally { setEmbedder(undefined); }
+  });
+
+  it("ranks real definitions above name collisions and marks them", async () => {
+    const { store, rootAbs } = await repo();
+    const items = [
+      { name: "state", kind: "variable", file: "src/a.ts", line: 3, exported: false, callers: 300 },
+      { name: "openState", kind: "function", file: "src/a.ts", line: 2, exported: true, callers: 4 },
+      { name: "state", kind: "variable", file: "src/b.ts", line: 1, exported: false, callers: 250 },
+    ];
+    const r = await rankGrepSymbols(store, rootAbs, items, "state", { embedder: null });
+    expect(r[0].item.name).toBe("openState");
+    expect(r.slice(1).every((x) => x.collision)).toBe(true);
+    expect(r[0].collision).toBe(false);
+  });
+
+  it("grep result: collisions sink and carry the mark, related-by-meaning joins; no backend = heuristics only", async () => {
+    const { root, backend, store, rootAbs } = await repo();
+    writeFileSync(join(root, "src/c.ts"), "export function run(){\n  const tunnel = 1;\n  return tunnel;\n}\n");
+    await indexRepo(backend, root);
+    const f = fake();
+    await syncSymbolEmbeddings(store, rootAbs, f.embedder);
+    const locs = [{ file: "src/c.ts", lines: [2] }, { file: "src/a.ts", lines: [2] }];
+    setEmbedder(f.embedder);
+    try {
+      const withSem = JSON.parse((await toolCodeGrepResult(backend, { root, locs, pattern: "open tunnel", context: "open tunnel host" })).content[0].text) as { symbols: Array<{ name: string }>; related?: Array<{ name: string }> };
+      expect(withSem.symbols.map((s) => s.name)).toContain("openTunnel");
+      expect(withSem.related?.map((x) => x.name)).toContain("closeTunnel");
+    } finally { setEmbedder(null); }
+    try {
+      expect(await semanticSearch(store, rootAbs, "tunnel", 3)).toEqual([]);
+      const plain = JSON.parse((await toolCodeGrepResult(backend, { root, locs, pattern: "open tunnel" })).content[0].text) as { symbols: Array<{ name: string }>; related?: unknown };
+      expect(plain.symbols.map((s) => s.name)).toContain("openTunnel");
+      expect(plain.related).toBeUndefined();
+    } finally { setEmbedder(undefined); }
+  });
+
+  it("warm-cache ranking adds well under 200 ms", async () => {
+    const { store, rootAbs } = await repo();
+    const f = fake();
+    await syncSymbolEmbeddings(store, rootAbs, f.embedder);
+    const items = (await store.allSymbols(rootAbs)).map((s) => ({ name: s.name, kind: s.kind, file: s.file, line: s.startLine, exported: s.exported, callers: 3, id: s.id }));
+    await rankGrepSymbols(store, rootAbs, items, "tunnel", { embedder: f.embedder });
+    const t0 = Date.now();
+    await rankGrepSymbols(store, rootAbs, items, "tunnel host", { embedder: f.embedder });
+    expect(Date.now() - t0).toBeLessThan(200);
   });
 });

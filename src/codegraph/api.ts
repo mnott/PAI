@@ -6,6 +6,7 @@
  * mtime→hash reconcile per call (ponytail: a watcher daemon would replace it).
  */
 
+import { scheduleEmbeddingSync } from "./semantic.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -192,6 +193,7 @@ export async function indexRepo(backend: StorageBackend, root: string, opts?: { 
   const rootAbs = graphRoot(resolve(root));
   const readFrom = resolve(root);
   const counts = await indexRoot(store, rootAbs, opts, readFrom === rootAbs ? undefined : readFrom);
+  scheduleEmbeddingSync(store, rootAbs);
   const stats = await store.stats(rootAbs);
   return {
     root: rootAbs,
@@ -279,6 +281,7 @@ async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<I
 }
 
 async function finishStats(backend: StorageBackend, store: CodeGraphStore, rootAbs: string, counts: { changed: number; deleted: number }, t0: number): Promise<IndexStats> {
+  scheduleEmbeddingSync(store, rootAbs);
   const s = await store.stats(rootAbs);
   return {
     root: rootAbs,
