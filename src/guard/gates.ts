@@ -12,7 +12,6 @@ import { ORCHESTRATOR_START_BLOCK, QUEUED_CHILD_RULE } from "../workers/report.j
 import { detectUnsafePlutil, plutilGuardMessage } from "../hooks/ts/lib/plutil-guard.js";
 import { decideWorkerGitGuard, workerGitGuardMessage } from "../hooks/ts/lib/worker-git-guard.js";
 import { mainSessionBashReason } from "../hooks/ts/lib/main-session-git-gate.js";
-import { mustWaitForBench } from "../hooks/ts/lib/bench-hold.js";
 import { buildGateReason, buildGateRewrite } from "../hooks/ts/lib/build-gate.js";
 import { memoryBashRules } from "../hooks/ts/lib/memory-bash-gate.js";
 import { modelServerReason } from "../hooks/ts/lib/model-server-guard.js";
@@ -38,7 +37,7 @@ export interface GateSet {
   /** In-place worker git guard: the worktrees root (null: unresolvable, fails closed) and whether cwd is a private clone. */
   workerGit?: { worktreesRoot: string | null; privateClone: (cwd: string) => boolean };
   /** The Bash gate chain; `localAnswer` is the daemon's cached local-model answer line. */
-  bash?: { localAnswer: () => string; /** A non-bench worker must queue heavy commands behind a running benchmark (default: freeze marker with a reason). */ benchHold?: (env: NodeJS.ProcessEnv, cwd: string) => boolean };
+  bash?: { localAnswer: () => string };
   /** Orchestrator worker (PAI_WORKER_ORCHESTRATOR=1): Bash may not write code in place. */
   orchestrator?: boolean;
   /** L1 lock (PAI_WORKER_CLASS orchestrate/plan without --orchestrate): edits denied until one child worker has failed. `worktreeRoot` is the cwd's git toplevel — the Bash lock denies only resolved targets inside it. */
@@ -158,14 +157,13 @@ export function decidePreGates(c: Call, g: GateSet): Decision | null {
   let memoNote: string | undefined;
   if (g.bash) {
     const ti = c.input as { run_in_background?: boolean; command?: string; description?: string; timeout?: number } | undefined;
-    const bench = isBash && (g.bash.benchHold ?? mustWaitForBench)(c.env, c.cwd);
     // a plain build invocation is routed through the queue instead of denied
-    const buildRewrite = isBash && typeof ti?.command === "string" && ti.command === (command ?? ti.command) ? buildGateRewrite(ti.command, c.cwd, undefined, bench) : null;
+    const buildRewrite = isBash && typeof ti?.command === "string" && ti.command === (command ?? ti.command) ? buildGateRewrite(ti.command, c.cwd) : null;
     const why = !isBash
       ? null
       : (typeof ti?.command === "string"
         ? (c.env.PAI_WORKER !== "1" ? mainSessionBashReason(command ?? ti.command, c.cwd) : null) ??
-          (buildRewrite ? null : buildGateReason(command ?? ti.command, c.cwd, undefined, bench)) ??
+          (buildRewrite ? null : buildGateReason(command ?? ti.command, c.cwd)) ??
           headlessReason(command ?? ti.command, c.env, c.cwd) ??
           modelServerReason(command ?? ti.command, c.env, g.bash.localAnswer()) ??
           hostSimulatorReason(command ?? ti.command, c.env)
