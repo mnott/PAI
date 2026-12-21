@@ -1766,3 +1766,11 @@ describe("progress watch: tree change is progress, one nudge per read loop", () 
     expect(msgs[0]).toContain("src/a.ts 20 times");
   });
 });
+
+describe("test env isolation", () => {
+  it("setup-home-guard strips run-mode env a worker launch exports", () => {
+    expect(process.env.PAI_BENCH_GO).toBeUndefined();
+    expect(process.env.PAI_BENCH_DIR).toBeUndefined();
+    expect(process.env.PAI_HARNESS_RUN).toBeUndefined();
+  });
+});
