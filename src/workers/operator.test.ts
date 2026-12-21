@@ -198,4 +198,81 @@ describe("say --expect: expectations on instructions", () => {
     expect(sent[0]).toContain("not met after 1m");
     expect(readExpectations(dir)).toEqual([]);
   });
+  describe("acceptance checks (run --accept*)", () => {
+    const S = { kind: "worker", id: "l1" } as const;
+    const setup = async () => {
+      const m = await import("./expect.js");
+      const dir = tmp();
+      const sent: string[] = [];
+      const deps = { runShell: () => false, deliver: async (_s: unknown, t: string) => void sent.push(t) };
+      return { ...m, dir, sent, deps };
+    };
+
+    it("turns: met when reached, unmet at the deadline", async () => {
+      const { addExpectation, evaluateExpectations, dir, sent, deps } = await setup();
+      addExpectation(dir, { target: "w1", text: "t", check: { kind: "turns", min: 2 }, within: "1m", sender: S }, 0);
+      const st = [liveStatus(dir, "w1", { turns: 1 })];
+      expect(await evaluateExpectations(dir, st, 30_000, deps)).toEqual([]);
+      st[0].turns = 2;
+      await evaluateExpectations(dir, st, 31_000, deps);
+      expect(sent[0]).toContain("turns >= 2 met");
+      addExpectation(dir, { target: "w1", text: "t2", check: { kind: "turns", min: 9 }, within: "1m", sender: S }, 0);
+      await evaluateExpectations(dir, st, 61_000, deps);
+      expect(sent[1]).toContain("not met after 1m");
+      expect(sent[1]).toContain("worker state: w1 running");
+    });
+
+    it("a terminal worker with an unmet turns check is unmet at once", async () => {
+      const { addExpectation, evaluateExpectations, dir, sent, deps } = await setup();
+      addExpectation(dir, { target: "w1", text: "t", check: { kind: "turns", min: 1 }, within: "3m", sender: S }, 0);
+      await evaluateExpectations(dir, [liveStatus(dir, "w1", { turns: 0, state: "failed", rc: 2, last: "boom" })], 1000, deps);
+      expect(sent[0]).toContain("Instruction not carried out");
+      expect(sent[0]).toContain("rc 2");
+    });
+
+    it("no-error: unmet immediately with the matching line; met only at the deadline", async () => {
+      const { addExpectation, evaluateExpectations, dir, sent, deps } = await setup();
+      addExpectation(dir, { target: "w1", text: "t", check: { kind: "no-error", re: "no worker provider" }, within: "3m", sender: S }, 0);
+      const st = [liveStatus(dir, "w1", {})];
+      expect(await evaluateExpectations(dir, st, 1000, deps)).toEqual([]);
+      writeFileSync(join(dir, "w1.log"), "starting\nerror: no worker provider named glm\n");
+      await evaluateExpectations(dir, st, 2000, deps);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("error: error: no worker provider named glm");
+      addExpectation(dir, { target: "w2", text: "t", check: { kind: "no-error", re: "EPERM" }, within: "1m", sender: S }, 0);
+      expect(await evaluateExpectations(dir, [liveStatus(dir, "w2", {})], 59_000, deps)).toEqual([]);
+      await evaluateExpectations(dir, [liveStatus(dir, "w2", {})], 60_000, deps);
+      expect(sent[1]).toContain("no error matching /EPERM/ met");
+    });
+
+    it("tool: met via the transcript", async () => {
+      const { addExpectation, evaluateExpectations, dir, sent, deps } = await setup();
+      addExpectation(dir, { target: "w1", text: "t", check: { kind: "tool", re: "^bash$" }, within: "3m", sender: S }, 0);
+      const st = [liveStatus(dir, "w1", {})];
+      expect(await evaluateExpectations(dir, st, 1000, deps)).toEqual([]);
+      writeFileSync(join(dir, "w1.jsonl"), JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash" }] } }) + "\n");
+      await evaluateExpectations(dir, st, 2000, deps);
+      expect(sent[0]).toContain("met");
+    });
+
+    it("quiet: met delivers nothing (ledger only); unmet still delivers", async () => {
+      const { addExpectation, evaluateExpectations, readExpectations, dir, sent, deps } = await setup();
+      addExpectation(dir, { target: "w1", text: "q", check: { kind: "turns", min: 1 }, within: "1m", sender: S, quiet: true }, 0);
+      expect(await evaluateExpectations(dir, [liveStatus(dir, "w1", { turns: 3 })], 1000, deps)).toEqual([]);
+      expect(sent).toEqual([]);
+      expect(readExpectations(dir)).toEqual([]);
+      expect(readFileSync(join(dir, "ledger.log"), "utf8")).toContain("EXPECT-MET");
+      addExpectation(dir, { target: "w1", text: "q", check: { kind: "turns", min: 1 }, within: "1m", sender: S, quiet: true }, 0);
+      await evaluateExpectations(dir, [liveStatus(dir, "w1", { turns: 0 })], 60_000, deps);
+      expect(sent).toHaveLength(1);
+    });
+
+    it("defaultAcceptChecks: turns >= 1 and the provider/permission no-error", async () => {
+      const { defaultAcceptChecks } = await import("./expect.js");
+      const c = defaultAcceptChecks().map((d) => d.check);
+      expect(c[0]).toEqual({ kind: "turns", min: 1 });
+      expect(c[1]).toMatchObject({ kind: "no-error" });
+      expect(new RegExp((c[1] as { re: string }).re).test("EPERM")).toBe(true);
+    });
+  });
 });
