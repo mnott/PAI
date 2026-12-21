@@ -8,12 +8,17 @@
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 import {
   checkRestartHealth,
   gateRestartAfterBuild,
   RESTART_HEALTH_WINDOW_MS,
   RESTART_HEALTH_WINDOW_MAX_MS,
   restartHealthWindowMs,
+  saveDistGeneration,
   runtimesUpBefore,
   type UpBeforeProbes,
   type RestartGateDeps,
@@ -234,3 +239,34 @@ describe("gateRestartAfterBuild rollback target", () => {
   });
 });
 
+
+describe("Spotlight marker", () => {
+  it("mark-no-index writes .metadata_never_index into existing dirs only", async () => {
+    // @ts-expect-error plain .mjs build script
+    const { markNoIndex, MARKER } = await import("../../scripts/mark-no-index.mjs");
+    const root = mkdtempSync(join(tmpdir(), "mni-"));
+    const dist = join(root, "dist");
+    mkdirSync(dist);
+    const marked = markNoIndex([dist, join(root, "missing")]);
+    expect(marked).toEqual([dist]);
+    expect(existsSync(join(dist, MARKER))).toBe(true);
+    expect(existsSync(join(root, "missing"))).toBe(false);
+  });
+
+  it("saveDistGeneration puts the marker in dist.prev", () => {
+    const root = mkdtempSync(join(tmpdir(), "mni-"));
+    const dist = join(root, "dist");
+    mkdirSync(dist);
+    writeFileSync(join(dist, "a.mjs"), "x");
+    expect(saveDistGeneration(dist)).toBe(true);
+    expect(existsSync(join(root, "dist.prev", ".metadata_never_index"))).toBe(true);
+  });
+
+  it("npm pack does not list the marker", () => {
+    mkdirSync("dist", { recursive: true });
+    writeFileSync("dist/.metadata_never_index", "");
+    const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { encoding: "utf8" });
+    expect(out).not.toContain("metadata_never_index");
+    expect(out).toContain("package.json");
+  }, 60000);
+});

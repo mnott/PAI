@@ -28,7 +28,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { cpus, loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveBindAddress } from "../router/cockpit-auth.js";
@@ -365,6 +365,7 @@ export function saveDistGeneration(distDir: string): boolean {
     rmSync(staging, { recursive: true, force: true });
     mkdirSync(dirname(prev), { recursive: true });
     cpSync(distDir, staging, { recursive: true });
+    writeFileSync(join(staging, ".metadata_never_index"), ""); // keep Spotlight out
     if (existsSync(prev)) rmSync(prev, { recursive: true, force: true });
     renameSync(staging, prev);
     return true;
