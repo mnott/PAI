@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { resolve } from "node:path";
 import { boardDir, brainstormRoot, exitCodeFor, loadIndex, post, readPosts, renderPost, waitPosts, type BoardIndex } from "../../brainstorm/board.js";
 import { harvest, readMeta } from "../../brainstorm/harvest.js";
-import { callerSession, startBrainstorm } from "../../brainstorm/start.js";
+import { awaitResult, callerSession, startBrainstorm } from "../../brainstorm/start.js";
 import { CliError, type CommandDef, type RunContext } from "../define.js";
 
 const out = (s: string) => process.stdout.write(s + "\n");
@@ -60,14 +60,8 @@ const startRun = async (ctx: RunContext): Promise<number> => {
   out(`board: ${join(r.dir, "board.md")}`);
   out(`watch: ${r.watch}`);
   if (!o.wait) return 0;
-  for (;;) {
-    const idx = loadIndex(r.id);
-    if (idx?.closed) break;
-    if (Date.now() > r.deadlineMs + 4 * 60000) break;
-    await new Promise((res) => setTimeout(res, 2000));
-  }
-  const res = join(r.dir, "result.md");
-  if (existsSync(res)) out(readFileSync(res, "utf8"));
+  const result = await awaitResult(r.id, r.dir, r.deadlineMs);
+  if (result !== null) out(result);
   else out(`brainstorm ${r.id}: ended without a closing post; posts: pai brainstorm show ${r.id}`);
   return 0;
 };

@@ -86,3 +86,12 @@ describe("exitCodeFor", () => {
     expect(exitCodeFor("closed")).toBe(4);
   });
 });
+
+describe("waitPosts argument validation", () => {
+  it("rejects NaN since and NaN maxSec instead of hanging", async () => {
+    createBoard("bn", "g", null, root);
+    await expect(waitPosts("bn", Number("abc"), undefined, root, 5)).rejects.toThrow("bad --since");
+    await expect(waitPosts("bn", 0, Number("abc"), root, 5)).rejects.toThrow("bad --max");
+    await expect(waitPosts("bn", -1, undefined, root, 5)).rejects.toThrow("bad --since");
+  });
+});
