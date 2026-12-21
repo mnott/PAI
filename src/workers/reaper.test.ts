@@ -208,6 +208,31 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses ends the worker's whole process tre
   }, 20000);
 });
 
+describe.skipIf(!PS_OK)("reapWorkerProcesses ends a re-parented driver and its next child", () => {
+  const MARK = `reapdrv${process.pid}x${Date.now()}`;
+  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK));
+  afterEach(() => {
+    for (const l of psLines()) try { process.kill(Number(l.trim().split(/\s+/)[0]), "SIGKILL"); } catch { /* gone */ }
+  });
+
+  it("driver (ppid 1, own group, env-owned) and its sleep child die; another worker's driver in a different group lives", async () => {
+    const id = `reapt-${process.pid}-drv`;
+    const driver = (wid: string, tag: string) => {
+      const c = spawn("sh", ["-c", `i=0; while [ $i -lt 6 ]; do perl -e 'sleep 30' ${MARK}-${tag}; i=$((i+1)); done`], { detached: true, stdio: "ignore", env: { ...process.env, PAI_WORKER_ID: wid } });
+      c.unref();
+    };
+    driver(id, "mine");
+    driver(`${id}-other`, "foreign");
+    for (let i = 0; i < 50 && psLines().length < 4; i++) await new Promise((r) => setTimeout(r, 100));
+    expect(psLines().filter((l) => l.includes("-mine")).length).toBeGreaterThanOrEqual(1);
+    await reapWorkerProcesses({ rootPid: process.pid, id }, () => undefined, 300);
+    await new Promise((r) => setTimeout(r, 300));
+    const left = psLines();
+    expect(left.filter((l) => l.includes("-mine"))).toEqual([]);
+    expect(left.some((l) => l.includes("-foreign"))).toBe(true);
+  }, 20000);
+});
+
 describe.skipIf(!PS_OK)("reapWorkerProcesses kills only the worker's own processes", () => {
   const spawned: number[] = [];
   const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
