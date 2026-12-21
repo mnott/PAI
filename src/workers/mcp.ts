@@ -66,7 +66,7 @@ export const CODE_SERVER = "pai-code";
 export const CODE_SET = "code";
 /** Classes that carry the `code` set unless their class entry names its own `mcp` (an empty list opts out). */
 export const DEFAULT_CODE_MCP_CLASSES: readonly string[] = ["implement", "review"];
-export const CODE_TOOLS = "code_explore,code_search,code_callers";
+export const CODE_TOOLS = "code_explore,code_search,code_callers,code_impact,code_callees";
 
 /** Server definition for `pai-code`, or null when this install has no built daemon-mcp bundle. */
 export function builtinCodeServer(moduleUrl: string = import.meta.url): Record<string, unknown> | null {

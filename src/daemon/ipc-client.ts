@@ -69,7 +69,7 @@ const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
   "status", "memory_dashboard", "notification_get_config", "work_queue_stats",
   "observation_query", "observation_recent", "observation_list", "observation_stats",
   "skill_telemetry_query",
-  "code_activity", "code_callers", "code_explore", "code_search", "code_summary",
+  "code_activity", "code_callees", "code_callers", "code_explore", "code_impact", "code_search", "code_summary",
   "graph_clusters", "graph_latent_ideas", "graph_neighborhood", "graph_note_context", "graph_related", "graph_trace",
   "kg_contradictions", "kg_query",
   "memory_get", "memory_kg_search", "memory_lessons", "memory_outline", "memory_search",

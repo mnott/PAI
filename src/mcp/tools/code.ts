@@ -10,7 +10,7 @@ import type { StorageBackend } from "../../storage/interface.js";
 import type { ToolResult } from "./types.js";
 import { registeredProjects } from "../../codegraph/projects.js";
 import { related, formatRelated, type Domain } from "../../codegraph/graph.js";
-import { explore, searchSymbols, callers, activityFor } from "../../codegraph/api.js";
+import { explore, searchSymbols, callers, callees, impact, activityFor } from "../../codegraph/api.js";
 import { requireRoot } from "../../codegraph/root-guard.js";
 import { findSummary } from "../../codegraph/summaries.js";
 
@@ -79,6 +79,36 @@ export async function toolCodeCallers(backend: StorageBackend, params: CodeCalle
     return ok(JSON.stringify(hits, null, 2));
   } catch (e) {
     return fail("code_callers", e);
+  }
+}
+
+export interface CodeCalleesParams {
+  name: string;
+  root?: string;
+  limit?: number;
+}
+
+export async function toolCodeCallees(backend: StorageBackend, params: CodeCalleesParams): Promise<ToolResult> {
+  try {
+    const root = await requireRoot(params.root);
+    return ok(JSON.stringify(await callees(backend, root, params.name, params.limit), null, 2));
+  } catch (e) {
+    return fail("code_callees", e);
+  }
+}
+
+export interface CodeImpactParams {
+  name: string;
+  root?: string;
+  depth?: number;
+}
+
+export async function toolCodeImpact(backend: StorageBackend, params: CodeImpactParams): Promise<ToolResult> {
+  try {
+    const root = await requireRoot(params.root);
+    return ok(JSON.stringify(await impact(backend, root, params.name, params.depth), null, 2));
+  } catch (e) {
+    return fail("code_impact", e);
   }
 }
 

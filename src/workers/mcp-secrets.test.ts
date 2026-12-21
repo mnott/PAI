@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeMcpConfig, gcMcpConfigs, defaultMcpForClass, expandMcpNames, builtinCodeServer, readWorkerMcpServers, readMcpServers } from "./mcp.js";
+import { writeMcpConfig, gcMcpConfigs, defaultMcpForClass, expandMcpNames, builtinCodeServer, CODE_TOOLS, readWorkerMcpServers, readMcpServers } from "./mcp.js";
 import { resolveSessionMcp } from "./slim-profile.js";
 import { parseToolFilter, applyToolFilter } from "../daemon-mcp/tool-filter.js";
 
@@ -76,7 +76,7 @@ describe("default code MCP set", () => {
     writeFileSync(join(root, "dist", "daemon-mcp", "index.mjs"), "");
     const b = builtinCodeServer(pathToFileURL(join(root, "a.js")).href) as { args: string[]; env: Record<string, string> };
     expect(b.args[0]).toBe(join(root, "dist", "daemon-mcp", "index.mjs"));
-    expect(b.env.PAI_MCP_TOOLS).toBe("code_explore,code_search,code_callers");
+    expect(b.env.PAI_MCP_TOOLS).toBe(CODE_TOOLS);
   });
   it("with a built bundle, pai-code is worker-only: sessions exclude it, worker runs and mcp list include it", () => {
     const root = mkdtempSync(join(tmpdir(), "mcpbw-"));
@@ -105,6 +105,11 @@ describe("pai MCP tool filter", () => {
     expect(f("code_explore")).toBe(true);
     expect(f("code_search")).toBe(false);
     expect(f("memory_get")).toBe(true);
+  });
+  it("the worker slim set lists code_impact and code_callees", () => {
+    const f = parseToolFilter(CODE_TOOLS)!;
+    for (const t of ["code_explore", "code_search", "code_callers", "code_impact", "code_callees"]) expect(f(t)).toBe(true);
+    expect(f("code_activity")).toBe(false);
   });
   it("applyToolFilter registers only allowed tools and drops resources and prompts", () => {
     const seen: string[] = [];
