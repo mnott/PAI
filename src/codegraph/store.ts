@@ -248,6 +248,9 @@ export interface CodeGraphStore extends CodeSummaryStore {
 
   stats(repoRoot: string): Promise<CodeGraphStats>;
 
+  /** Cheap "is this repo indexed" check (one indexed row probe, no counting). */
+  hasFiles(repoRoot: string): Promise<boolean>;
+
   /** Make the open triples owned by `scope` equal `desired`: new ones are inserted, ones that
    *  vanished get valid_to set (never deleted). Rows live in kg_triples (source_session = scope). */
   syncTriples(scope: string, desired: TripleSpec[]): Promise<{ added: number; closed: number; kept: number }>;

@@ -39,6 +39,15 @@ describe("graphGrepBlock", () => {
     expect(await graphGrepBlock("Grep", { pattern: "handle.*Foo" }, "/x", answer)).toBeNull();
     expect(await graphGrepBlock("Bash", { command: "grep 'some text' f" }, "/x", answer)).toBeNull();
   });
+  it("logs one line on timeout and on error", async () => {
+    const lines: string[] = [];
+    const slow: GraphQuery = () => new Promise(() => undefined);
+    await graphGrepBlock("Grep", { pattern: "handleFoo" }, "/x", slow, 20, (l) => lines.push(l));
+    await graphGrepBlock("Grep", { pattern: "handleFoo" }, "/x", async () => { throw new Error("boom"); }, 20, (l) => lines.push(l));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("within 20 ms");
+    expect(lines[1]).toContain("boom");
+  });
   it("is silent on timeout, unknown symbol and errors", async () => {
     const slow: GraphQuery = () => new Promise(() => undefined);
     expect(await graphGrepBlock("Grep", { pattern: "handleFoo" }, "/x", slow, 30)).toBeNull();

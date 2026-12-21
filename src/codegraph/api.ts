@@ -154,6 +154,9 @@ export async function indexRepo(backend: StorageBackend, root: string, opts?: { 
   };
 }
 
+const RECONCILE_TTL_MS = 2000;
+const lastReconcile = new Map<string, number>();
+
 /**
  * Lazy full index when the repo was never indexed; else a cheap reconcile. Null
  * when nothing changed. `root` may be a linked worktree: the rows live under
@@ -169,13 +172,20 @@ export async function ensureFresh(backend: StorageBackend, root?: string): Promi
   const rootAbs = graphRoot(start);
   const readFrom = readRoot(rootAbs, start);
   const t0 = Date.now();
-  const existing = await store.stats(rootAbs);
-  if (existing.files === 0) {
+  const key = `${rootAbs}\0${readFrom}`;
+  if (!(await store.hasFiles(rootAbs))) {
     return indexRepo(backend, start); // the caller's tree: a worktree indexes its own files into the parent's rows
   }
   // files the Edit/Write hook marked dirty are re-read first (no parse happened in the hook)
   const dirty = consumeDirty(rootAbs);
   let changed = dirty.length ? (await indexFiles(store, readFrom, dirty)).changed : 0;
+  // hot path: a long-lived process (daemon) does the file-system change check at most
+  // once per RECONCILE_TTL_MS per tree; edits in between arrive through the dirty list.
+  const last = lastReconcile.get(key);
+  if (last !== undefined && t0 - last < RECONCILE_TTL_MS) {
+    return changed ? finishStats(backend, store, rootAbs, { changed, deleted: 0 }, t0) : null;
+  }
+  lastReconcile.set(key, t0);
   // reconcile against the caller's tree: a worktree's changed files (git status +
   // mtime walk of its own checkout) land in the parent's rows — never a second index.
   const rec = await reconcile(store, rootAbs, readFrom === rootAbs ? undefined : readFrom);

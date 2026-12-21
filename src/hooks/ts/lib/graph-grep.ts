@@ -5,10 +5,10 @@
  * listed (benchmark 20261221-114919-42389: Grep 7, code_* 0). When the pattern
  * is a plain identifier (or `function X` style), the PostToolUse hook adds the
  * definition(s) and up to 10 callers from the code graph. Limits: 25 lines,
- * 300 ms; unknown symbol, timeout or any error adds nothing.
+ * 1 s; unknown symbol, timeout or any error adds nothing (a timeout or error logs one line).
  */
 
-export const GRAPH_BUDGET_MS = 300;
+export const GRAPH_BUDGET_MS = 1000;
 export const MAX_BLOCK_LINES = 25;
 const MAX_CALLERS = 10;
 const MAX_DEFS = 5;
@@ -75,6 +75,7 @@ export async function graphGrepBlock(
   cwd: string,
   query: GraphQuery,
   budgetMs = GRAPH_BUDGET_MS,
+  log: (line: string) => void = () => {},
 ): Promise<string | null> {
   const symbol = symbolFromToolCall(tool, input);
   if (!symbol) return null;
@@ -84,9 +85,11 @@ export async function graphGrepBlock(
       query(symbol, cwd),
       new Promise<null>((r) => { timer = setTimeout(() => r(null), budgetMs); }),
     ]);
-    if (!answer || answer.defs.length === 0) return null;
+    if (!answer) { log(`graph-grep: no answer for ${symbol} within ${budgetMs} ms`); return null; }
+    if (answer.defs.length === 0) return null;
     return formatGraphBlock(symbol, answer);
-  } catch {
+  } catch (e) {
+    log(`graph-grep: query for ${symbol} failed: ${String(e).slice(0, 120)}`);
     return null;
   } finally {
     if (timer) clearTimeout(timer);

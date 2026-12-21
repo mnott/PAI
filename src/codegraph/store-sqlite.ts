@@ -613,6 +613,11 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
     });
   }
 
+  async hasFiles(repoRoot: string): Promise<boolean> {
+    this.ensure();
+    return this.db.prepare("SELECT 1 FROM code_files WHERE repo_root = ? LIMIT 1").get(repoRoot) !== undefined;
+  }
+
   async stats(repoRoot: string): Promise<CodeGraphStats> {
     this.ensure();
     const db = this.db;

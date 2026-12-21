@@ -225,6 +225,23 @@ export async function indexRoot(store: CodeGraphStore, root: string, opts: { for
 }
 
 /**
+ * Repo-relative files of `tree` (a linked worktree/clone) that differ from `base`'s HEAD:
+ * committed changes since the base commit plus uncommitted/untracked ones. null = could
+ * not tell (fall back to checking every file).
+ */
+function overlayCandidates(tree: string, base: string): Set<string> | null {
+  const git = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, timeout: 10_000 });
+  try {
+    const baseHead = gitHead(base);
+    if (!baseHead) return null;
+    const out = new Set<string>();
+    for (const p of git(tree, ["diff", "--name-only", "-z", baseHead, "HEAD"]).split("\0")) if (p) out.add(p);
+    for (const e of git(tree, ["status", "--porcelain", "-z", "--untracked-files=all"]).split("\0")) if (e.length > 3) out.add(e.slice(3));
+    return out;
+  } catch { return null; }
+}
+
+/**
  * Cheap reconcile for ensureFresh(): mtime → hash only for files whose mtime
  * moved; deletions are picked up from the git listing. Returns null when
  * nothing changed (the common case). `readFrom` reconciles against a different
@@ -254,10 +271,15 @@ export async function reconcile(store: CodeGraphStore, root: string, readFrom?: 
 
   let changed = 0;
   const yieldLoop = sliceYielder();
+  // A second checkout shares the main checkout's rows at their base: only files that
+  // differ from it (working-tree status + commits ahead of the main HEAD) are overlaid;
+  // never a full re-hash of the tree per query.
+  const overlay = tree === rootAbs ? null : overlayCandidates(tree, rootAbs);
   for (const path of disk) {
     await yieldLoop();
     const prev = storedByPath.get(path);
     if (!prev) { touched = true; continue; } // new file → full index needed
+    if (overlay && !overlay.has(path)) continue;
     const abs = join(tree, path);
     let st;
     try { st = statSync(abs); } catch { continue; }
