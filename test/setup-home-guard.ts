@@ -27,9 +27,12 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { withBunOnPath } from "../src/bun-path.js";
 import { stripMergeOverrides } from "../src/workers/merge-env.js";
+import { ensureNoindexTmp } from "../src/workers/no-index.js";
 import { RUNTIME_PATH_ENV_VARS } from "../src/runtime-paths.js";
 
 const realHome = homedir();
+// Every temp tree of the run (mkdtemp prefixes, clones, build output) goes under <tmp>/pai.noindex: Spotlight skips *.noindex dirs.
+process.env.TMPDIR = ensureNoindexTmp();
 const sandbox = mkdtempSync(join(tmpdir(), "pai-test-home-"));
 
 // Hook tests spawn `bun`; a worker env often lacks its bin dir. Resolve it

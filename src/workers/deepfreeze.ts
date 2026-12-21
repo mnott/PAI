@@ -1,3 +1,4 @@
+import { ensureNoindexTmp } from "./no-index.js";
 /**
  * deepfreeze.ts — `pai stop` (= `pai freeze --deep`) and `pai resume`: preserve ALL worker work across a reboot.
  *
@@ -127,7 +128,7 @@ const ts = (ms: number): string => new Date(ms).toISOString().replace(/[:.]/g, "
 export const GIT_NO_INPUT_ARGS = ["-c", "core.hooksPath=", "-c", "commit.gpgsign=false"] as const;
 
 /** Env that makes git unaskable: no terminal prompt, no askpass GUI, a non-interactive editor, an isolated temp HOME (no global config: the operator's `core.editor=cursor` and credential helpers are exactly what blocks). */
-export function gitNoInputEnv(homeDir = mkdtempSync(join(tmpdir(), "pai-git-home-"))): NodeJS.ProcessEnv {
+export function gitNoInputEnv(homeDir = mkdtempSync(join(ensureNoindexTmp(), "pai-git-home-"))): NodeJS.ProcessEnv {
   return { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "echo", GIT_EDITOR: "true", HOME: homeDir, XDG_CONFIG_HOME: join(homeDir, ".config") };
 }
 
