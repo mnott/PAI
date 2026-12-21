@@ -61,6 +61,12 @@ export interface WaitOptions {
   intervalMs?: number;
   /** Return as soon as ANY named worker is terminal (default: wait for all). */
   any?: boolean;
+  /** Monotonic ms clock for the hard bound (default performance.now; tests inject a fake). */
+  clock?: () => number;
+  /** Sleep between polls (default a timer; tests inject a fake that advances `clock`). */
+  sleepFn?: (ms: number) => Promise<void>;
+  /** True when the caller is gone (default: our parent pid changed); the wait then returns at once as timed out. */
+  orphaned?: () => boolean;
   /** Pid ownership check (default: the one kill uses). */
   owns?: (s: Pick<WorkerStatus, "pid" | "started">) => boolean;
 }
@@ -177,7 +183,12 @@ export async function waitWorkers(
   opts: WaitOptions = {}
 ): Promise<{ results: WaitResult[]; timedOut: string[]; blocked: string[] }> {
   const timeoutMs = opts.timeoutMs ?? 900_000;
-  const intervalMs = opts.intervalMs ?? 3_000;
+  // never poll faster than 1 s: a tight interval is a busy loop over every status file
+  const intervalMs = opts.intervalMs ?? 3_000; // the CLI never passes less than its 3 s default
+  const clock = opts.clock ?? (() => performance.now());
+  const doSleep = opts.sleepFn ?? sleep;
+  const ppid0 = process.ppid;
+  const orphaned = opts.orphaned ?? (() => process.ppid !== ppid0);
   let reconciledAt = activeNow();
   const known = new Map<string, WorkerStatus>();
   reconcileStatuses(logDir, new Date(), 0, opts.owns);
@@ -201,8 +212,9 @@ export async function waitWorkers(
     known.set(id, st);
     if (!settled(id, st)) pending.add(id);
   }
-  // the budget runs on the active clock: `pai freeze` time is not waited
-  const deadline = activeNow() + timeoutMs;
+  // --max is a HARD bound on the monotonic clock. (It used to run on activeNow(), which stands still while a
+  // global `pai freeze` marker is open: a wait then never returned and spun for hours, 2026-12-21.)
+  const deadline = clock() + timeoutMs;
   const blockedBy = new Map<string, { kind: string; reason: string }>();
   const grace = opts.graceMs ?? 0;
   const checkBlocked = (): void => {
@@ -216,10 +228,12 @@ export async function waitWorkers(
       blockedBy.set(id, { kind: b.kind, reason: b.reason });
     }
   };
+  let blockerAt = clock();
   checkBlocked();
   const anyDone = () => opts.any === true && pending.size < ids.length;
-  while (pending.size > 0 && !anyDone() && blockedBy.size === 0 && activeNow() < deadline) {
-    await sleep(Math.min(intervalMs, Math.max(1, deadline - activeNow())));
+  while (pending.size > 0 && !anyDone() && blockedBy.size === 0 && clock() < deadline) {
+    await doSleep(Math.min(intervalMs, Math.max(1, deadline - clock())));
+    if (orphaned()) break;
     // reconcile scans every status file: at most every 20 s, the per-id reads below are cheap
     if (activeNow() - reconciledAt >= 20_000) {
       reconcileStatuses(logDir, new Date(), 0, opts.owns);
@@ -230,7 +244,11 @@ export async function waitWorkers(
       if (st) known.set(id, st); // a vanished file keeps the last known status
       if (!st || settled(id, known.get(id)!)) pending.delete(id);
     }
-    checkBlocked();
+    // the blocker scans every status file: every 10 s is plenty
+    if (clock() - blockerAt >= 10_000) {
+      blockerAt = clock();
+      checkBlocked();
+    }
   }
   // a chain whose last worker is still live (running/queued) is never an end, whatever the loop's bookkeeping says
   const live = (id: string): boolean => !TERMINAL.includes(followChain(logDir, known.get(id)!).cur.state);
