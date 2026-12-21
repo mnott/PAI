@@ -9,6 +9,7 @@ import { ensureOwnPane } from "../self-pane.js";
 import { DEFAULT_MERGE_WINDOW_SEC, announceLeader, closeQueue, joinRepoQueue, mergeNotice, mergedBrief, waitLeaderId } from "../../workers/orchestrate-merge.js";
 import { isDeliverable, DELIVERABLES, type Deliverable } from "../../workers/deliverable.js";
 import { effectiveMode } from "../../workers/mode.js";
+import { workerBlocker } from "../../workers/blocker.js";
 import { lowPowerActive } from "../../daemon/low-power.js";
 import { isUhpOrigin } from "../../workers/pane-waiver.js";
 import { isCi } from "../../utils/ci.js";
@@ -1750,7 +1751,7 @@ const waitOnCommand: CommandDef = {
       }
       return await waitOn(
         { pid: Number(ctx.args.PID), log: str(ctx.opts.log), rcFile: str(ctx.opts.rc), maxSecs: num(ctx.opts.max), tail: num(ctx.opts.tail), maxMinutes: num(ctx.opts["max-minutes"]), stallMinutes: num(ctx.opts["stall-minutes"]) },
-        { ...waitOnDeps, mark, queue: statusQueue(logDir()) /* WIRE: workerBlocker */ }
+        { ...waitOnDeps, mark, queue: statusQueue(logDir()), blocker: (id: string) => workerBlocker(logDir(), id) }
       );
     }),
 };
@@ -1770,7 +1771,7 @@ const waitCommand: CommandDef = {
   seeAlso: ["pai worker ps", "pai worker wait-on", "pai worker wait-url", "pai worker wait-file"],
   run: (ctx) =>
     guard("pai worker ps", () =>
-      runWait(logDir(), ctx.args.IDS as string[], { max: num(ctx.opts.max), timeout: num(ctx.opts.timeout) /* WIRE: workerBlocker -> blocker: */ }, out, (l) =>
+      runWait(logDir(), ctx.args.IDS as string[], { max: num(ctx.opts.max), timeout: num(ctx.opts.timeout), blocker: (d: string, id: string) => workerBlocker(d, id) }, out, (l) =>
         process.stderr.write(err(l) + "\n")
       )
     ),
