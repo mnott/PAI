@@ -96,6 +96,15 @@ describe("default code MCP set", () => {
     expect(Object.keys(j.mcpServers)).toEqual(["pai-code"]);
     expect(j.mcpServers["pai-code"].env.PAI_MCP_TOOLS).toBe("code_explore,code_search,code_callers");
   });
+  it("worker run: pai-code alwaysLoad true, other servers deferred", () => {
+    const { dir } = setup();
+    const own = join(dir, "own.json");
+    writeFileSync(own, JSON.stringify({ mcpServers: { todoist: { command: "x" }, "pai-code": { command: "y" } } }));
+    const p = writeMcpConfig(dir, "w3", ["pai-code", "todoist"], own);
+    const j = JSON.parse(readFileSync(p, "utf8")) as { mcpServers: Record<string, { alwaysLoad: boolean }> };
+    expect(j.mcpServers["pai-code"].alwaysLoad).toBe(true);
+    expect(j.mcpServers.todoist.alwaysLoad).toBe(false);
+  });
 });
 
 describe("pai MCP tool filter", () => {
