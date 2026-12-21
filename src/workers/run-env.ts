@@ -22,6 +22,7 @@ import { readWorkersCached, resolveModelCapability, providerKeyPath, resolveProv
 import { workersYamlPath } from "./workers-config.js";
 import { workersLogDir } from "./paths.js";
 import { writePinFile } from "./settings-file.js";
+import { withGrepShims } from "./grep-shims.js";
 import { loopbackUrl } from "../utils/loopback.js";
 import { isLoopbackHostname } from "../utils/loopback.js";
 
@@ -262,7 +263,10 @@ export function buildRunEnv(
 ): NodeJS.ProcessEnv {
   const env = buildRunEnvInner(provider, headless, proxyUrl, providerName, routerEnabled, orchestrate, runToken);
   // every headless worker spawn (direct, pooled slot, resume, reroute, L1->L2) builds its env here
-  if (headless) applyEnvUnset(env, readWorkersCached().envUnset ?? []);
+  if (headless) {
+    applyEnvUnset(env, readWorkersCached().envUnset ?? []);
+    withGrepShims(env); // grep/rg in the worker shell answer with a code-graph block on stderr
+  }
   return env;
 }
 

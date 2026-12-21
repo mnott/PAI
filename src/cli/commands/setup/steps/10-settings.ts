@@ -61,8 +61,8 @@ export const SETTINGS_HOOKS: HookEntry[] = [
     // Local workers read an empty or no-match result as "try again" and repeat the call
     // (2026-11-24: three signal-2 workers loop-guarded on identical repeats); this names the result.
     { hookType: "PostToolUse", matcher: "Bash", command: "${ADAPTER_DIR}/Hooks/worker-result-hint.mjs" },
-    // Workers only: a Grep / grep|rg for a plain symbol gets definitions + callers from the code graph appended.
-    { hookType: "PostToolUse", matcher: "Grep|Bash", command: "${ADAPTER_DIR}/Hooks/worker-graph-grep.mjs" },
+    // Workers only: a Grep result gets the code graph (symbols at the matched lines, definitions, all callers) appended; Bash greps get it through the PATH shim.
+    { hookType: "PostToolUse", matcher: "Grep", command: "${ADAPTER_DIR}/Hooks/worker-graph-grep.mjs" },
     // Workers only: a Bash result over 4000 chars goes to a file; the context gets head+tail and the path.
     { hookType: "PostToolUse", matcher: "Bash", command: "${ADAPTER_DIR}/Hooks/spill-long-output.mjs" },
     // Marks edited files dirty for the code graph (no parsing here; the next query re-reads them).

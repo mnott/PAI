@@ -7,7 +7,7 @@ import { loadConfig } from "../daemon/config.js";
 import { openFederation } from "../storage/sqlite/federation-db.js";
 import { SQLiteBackend } from "../storage/sqlite.js";
 import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
-import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf } from "./api.js";
+import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf, symbolsAt } from "./api.js";
 import { toolCodeImpact, toolCodeCallees } from "../mcp/tools/code.js";
 import { execFileSync } from "node:child_process";
 import { GRAPH_INDEXING_LINE, incrementalIndexIfIndexed, lockPath, markDirty, readDirty, runningIndex, sessionGraphLine, startBackgroundIndex, type BgDeps } from "./session.js";
@@ -46,6 +46,22 @@ describe("extractFile", () => {
 });
 
 describe("index + resolve + incremental (SQLite)", () => {
+  it("symbolsAt maps match lines to the enclosing and referenced symbols, with all callers", async () => {
+    const root = tmp();
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/a.ts"), 'import { helper } from "./b.js";\nexport function main(){\n  helper();\n}\n');
+    writeFileSync(join(root, "src/b.ts"), "export function helper(){}\n");
+    const backend = new SQLiteBackend(openFederation(join(tmp(), "db.sqlite")));
+    await indexRepo(backend, root);
+    const hits = await symbolsAt(backend, root, [{ file: "src/a.ts", lines: [3] }, { file: "./src/b.ts", lines: [1] }, { file: "src/none.ts", lines: [1] }]);
+    const names = hits.map((h) => h.symbol.name).sort();
+    expect(names).toEqual(["helper", "main"]);
+    const helper = hits.find((h) => h.symbol.name === "helper")!;
+    expect(helper.symbol.file).toBe("src/b.ts");
+    expect(helper.callers.some((c) => c.file === "src/a.ts" && c.line === 3)).toBe(true);
+    expect(helper.lines).toEqual([1, 3]);
+  });
+
   it("links cross-file calls, reindexes after edit and delete", async () => {
     const root = tmp();
     mkdirSync(join(root, "src"));
