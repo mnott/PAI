@@ -157,7 +157,7 @@ export function aneShareLedger(logDir: string, now: Date, last: { at?: number },
       ane: u.helper.ane + u.embed.ane,
       gpu: u.helper.gpu + u.embed.gpu,
       cloud: u.helper.cloud + u.embed.cloud,
-      gpuBusy: u.gpuBusy,
+      gpuBusy: String(u.gpuBusy),
     },
     now
   );
