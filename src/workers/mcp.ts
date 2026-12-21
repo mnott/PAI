@@ -62,10 +62,8 @@ function isServerDefinition(name: string, value: unknown): boolean {
 
 /** Built-in slim server: the pai MCP server restricted to the code-graph tools (see src/daemon-mcp/tool-filter.ts). */
 export const CODE_SERVER = "pai-code";
-/** The set every implement/review worker gets by default (shipped `mcp_sets.code`). */
+/** The set every worker gets by default (shipped `mcp_sets.code`). */
 export const CODE_SET = "code";
-/** Classes that carry the `code` set unless their class entry names its own `mcp` (an empty list opts out). */
-export const DEFAULT_CODE_MCP_CLASSES: readonly string[] = ["implement", "review"];
 export const CODE_TOOLS = "code_explore,code_search,code_callers,code_impact,code_callees";
 
 /** Server definition for `pai-code`, or null when this install has no built daemon-mcp bundle. */
@@ -81,14 +79,14 @@ export function builtinCodeServer(moduleUrl: string = import.meta.url): Record<s
   }
 }
 
-/** Implicit MCP names for a class: the code set for implement/review unless the class sets `mcp` itself. */
+/** Implicit MCP names for a class: the code set for every headless worker unless the class sets `mcp` itself (an empty list opts out). */
 export function defaultMcpForClass(
-  className: string | undefined,
+  _className: string | undefined,
   classMcp: string[] | null | undefined,
   config: Pick<WorkersConfig, "mcpSets">,
   claudeJson = claudeJsonPath()
 ): string[] {
-  if (classMcp || !className || !DEFAULT_CODE_MCP_CLASSES.includes(className)) return [];
+  if (classMcp) return [];
   const members = config.mcpSets[CODE_SET] ?? [];
   if (!members.length) return [];
   // a member this install cannot start (no built bundle, user removed it) drops the default instead of failing the run

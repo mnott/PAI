@@ -237,9 +237,9 @@ describe("worker sandbox", () => {
   it("bench go travels through the slim profile: no sandbox block in the --settings file", () => {
     const logDir = tmp();
     const wt = tmp();
-    // no sandbox block and no user settings file -> no settings file at all
+    // no sandbox block and no user settings file -> at most the graph-Grep hook
     const args = slimProfileArgs(logDir, "w-go", [], { PAI_BENCH_GO: "1" }, join(logDir, "missing.json"), undefined, undefined, wt);
-    expect(args).toEqual([]);
+    if (args.length) expect(JSON.parse(readFileSync(args[1]!, "utf8")).sandbox).toBeUndefined();
     const args2 = slimProfileArgs(logDir, "w-nogo", [], {}, join(logDir, "missing.json"), undefined, undefined, wt);
     const written2 = JSON.parse(readFileSync(args2[1]!, "utf8"));
     expect(written2.sandbox.enabled).toBe(true);
@@ -332,5 +332,17 @@ describe("worker sandbox", () => {
     expect(JSON.parse(readFileSync(open[3]!, "utf8")).permissions.allow).toEqual(["WebFetch(domain:*)", "WebFetch", "Bash(ls:*)"]);
     const closed = slimProfileArgs(logDir, "o2", [], { PAI_WORKER_SANDBOX_NETWORK: "restricted" }, user, undefined, undefined, wt);
     expect(JSON.parse(readFileSync(closed[3]!, "utf8")).permissions.allow).toEqual(["WebFetch(domain:*)", "WebFetch", "Bash(ls:*)"]);
+  });
+});
+
+describe("graph-Grep hook without a user settings file", () => {
+  it("a run with no user settings still gets a settings file carrying the hook (when built)", async () => {
+    const { graphGrepHookCommand } = await import("./slim-profile.js");
+    const logDir = tmp();
+    const args = slimProfileArgs(logDir, "w-gg", [], { PAI_BENCH_GO: "1" }, join(logDir, "missing.json"), undefined, undefined, tmp());
+    if (!graphGrepHookCommand()) return expect(args).toEqual([]);
+    const written = JSON.parse(readFileSync(args[1]!, "utf8"));
+    expect(written.sandbox).toBeUndefined();
+    expect(written.hooks.PostToolUse[0].hooks[0].command).toContain("worker-graph-grep");
   });
 });
