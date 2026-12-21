@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, isAbsolute } from "node:path";
 import { paiHomePath } from "../config/pai-home.js";
 import { ensureNoSpotlightIndex } from "./no-index.js";
-import { git,uncommittedPaths, worktreeBranch, worktreesDir, ensureScratchDir, ensureScratchExcluded, provisionDeps, type WorktreeInfo } from "./worktree.js";
+import { git,uncommittedPaths, worktreeBranch, worktreesDir, ensureScratchDir, ensureScratchExcluded, provisionDeps, assertNotRealRepoInTests, type WorktreeInfo } from "./worktree.js";
 
 export function slotsDir(logDir: string): string {
   return join(logDir, "slots");
@@ -114,6 +114,7 @@ export function spareBranch(sid: string): string {
  * Throws when git refuses (the caller starts no spare).
  */
 export function addSpareWorktree(logDir: string, repo: string, sid: string): { dir: string; branch: string; base: string } {
+  assertNotRealRepoInTests(repo);
   const dir = join(worktreesDir(logDir), sid);
   const branch = spareBranch(sid);
   const base = git(repo, ["rev-parse", "HEAD"]);

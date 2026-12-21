@@ -457,6 +457,26 @@ describe("worktree gc stale markers and old trees", () => {
     expect(res.some((r) => r.id === "w-live" && /merge in progress/.test(r.skipped ?? ""))).toBe(true);
   });
 
+  it("a merge marker whose recorded pid is dead is stale at once (fresh file, no status)", async () => {
+    const { logDir, repo, tree } = fixture();
+    const dir = tree("w-deadpid");
+    writeFileSync(join(dir, ".pai-keep"), "merge in progress: w-deadpid pid=2147483646\n");
+    status(logDir, "w-deadpid", { cwd: repo, worktreeDir: dir, branch: "worker/w-deadpid" }, 20);
+    const { gcWorktrees, staleMergeMarker } = await import("./worktree.js");
+    expect(staleMergeMarker(logDir, dir, "merge in progress: w-deadpid pid=2147483646")).toBe(true);
+    expect(staleMergeMarker(logDir, dir, `merge in progress: w-deadpid pid=${process.pid}`)).toBe(false);
+    gcWorktrees(logDir, 24, false, NOW, true);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("addWorktree and addSpareWorktree refuse a repo outside the temp dir under vitest", async () => {
+    const { logDir } = fixture();
+    const { addWorktree } = await import("./worktree.js");
+    const { addSpareWorktree } = await import("./slots.js");
+    expect(() => addWorktree(logDir, "probe-real", process.cwd())).toThrow(/refusing to create a worker branch/);
+    expect(() => addSpareWorktree(logDir, process.cwd(), "spare-x")).toThrow(/refusing to create a worker branch/);
+  });
+
   it("a non-merge marker stays authoritative", async () => {
     const { logDir, repo, tree } = fixture();
     const dir = tree("w-hand");
