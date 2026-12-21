@@ -44,6 +44,7 @@ process.on("exit", (code) => logHostExit(logDir, process.pid, `exit code ${code}
 
 const host = createPoolHost({
   port,
+  handover: process.argv.includes("--handover"),
   // a build replaces this file: once no slot is busy the host starts its successor on the same argv and exits
   bundlePath: process.argv[1],
   // the listener is already closed when reexec runs: start the successor and report whether it answers /healthz

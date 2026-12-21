@@ -90,6 +90,7 @@ import {
   poolCarry,
   poolMetricsPath,
   poolStatePath,
+  readPoolState,
   pooledTaskText,
   pooledUnitPrompt,
   splitSharedSpec,
@@ -342,6 +343,8 @@ export interface PoolHostOptions {
   now?: () => Date;
   /** Disable the idle reaper interval (tests drive reapSlots directly). */
   noReaper?: boolean;
+  /** Started with --handover: a predecessor host is leaving, its recorded spares are swept at boot. */
+  handover?: boolean;
   /** (provider, model, cwd) triples to start spares for at boot; defaults to the workers of the last 60 min in the ledger. */
   warmKeys?: WarmKey[];
   /**
@@ -462,6 +465,44 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   }
 }
 
+/**
+ * Spares a previous host left in the state file: removed (worktree, branch, process) when that host is
+ * gone or this start is its handover. A live host that is not handing over keeps its own.
+ * Returns the ids removed.
+ */
+export function sweepPredecessorSpares(
+  logDir: string,
+  selfPid: number,
+  handover: boolean,
+  alive: (pid: number) => boolean = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  ledger?: string
+): string[] {
+  const prev = readPoolState(logDir);
+  const out: string[] = [];
+  if (!prev?.spares?.length || prev.hostPid === selfPid) return out;
+  if (!handover && alive(prev.hostPid)) return out;
+  for (const sp of prev.spares) {
+    if (sp.pid > 0 && sp.pid !== selfPid) {
+      try {
+        process.kill(sp.pid, "SIGTERM");
+      } catch {
+        /* gone */
+      }
+    }
+    removeSpareWorktree(sp.repo, sp.dir, sp.branch);
+    if (ledger) appendLedger(ledger, "WORKER-POOL-SPARE-END", { spare: sp.id, provider: sp.provider, note: "swept: previous host's spare" });
+    out.push(sp.id);
+  }
+  return out;
+}
+
 export function createPoolHost(opts: PoolHostOptions = {}): PoolHost {
   const { workers: startupConfig } = opts.config ? { workers: opts.config } : readWorkersSection();
   const logDir = opts.logDir ?? workersLogDir(startupConfig);
@@ -488,6 +529,7 @@ export function createPoolHost(opts: PoolHostOptions = {}): PoolHost {
       settings = poolSettings(next);
       config = next;
       retireHeldSpares();
+      if (settings.spares <= 0) retireSpares("workers.pool.spares is 0");
       return true;
     } catch {
       return false; // a half-written file: keep the settings in force, retry on the next change
@@ -504,6 +546,9 @@ export function createPoolHost(opts: PoolHostOptions = {}): PoolHost {
   const now = opts.now ?? (() => new Date());
   const ledger = ledgerPath(logDir);
   mkdirSync(logDir, { recursive: true });
+
+  // spares left by the host this one replaces (or by a dead one) go before anything starts
+  sweepPredecessorSpares(logDir, process.pid, opts.handover === true, undefined, ledger);
 
   const slots = new Map<string, PoolSlotSession>();
   /** Spares by spare id: pre-started task-less workers, one task each; the spareKey groups them for claims. */
