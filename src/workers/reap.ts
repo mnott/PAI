@@ -169,25 +169,7 @@ export function argvOrphansOf(rows: PsRow[], dir: string, self = process.pid): P
   return rows.filter((r) => r.pid !== self && r.ppid === 1 && re.test(r.args) && !isProtectedCmd(r.args));
 }
 
-/**
- * Pids a worker's teardown must never touch: the ancestors of the worker pid (pane shell, bench driver, its tee) and everything sharing
- * a process group with them, except the worker itself and its own descendants. A driver's command line or environment may name the
- * worker's label/id; that is no ownership.
- */
-export function shieldedFor(rootPid: number | undefined): Set<number> {
-  const out = new Set<number>();
-  if (!rootPid) return out;
-  const table = procTable();
-  const anc: number[] = [];
-  for (let p = table.ppid.get(rootPid) ?? 0, i = 0; p > 1 && !anc.includes(p) && i < 100; p = table.ppid.get(p) ?? 0, i++) anc.push(p);
-  const own = new Set(withDescendants([rootPid]));
-  const groups = new Set(anc.map((p) => table.pgid.get(p) ?? 0).filter((g) => g > 1));
-  for (const p of anc) out.add(p);
-  for (const [p, g] of table.pgid) if (groups.has(g) && !own.has(p)) out.add(p);
-  return out;
-}
-
-type Reason ="descendant" | "group" | "orphan+scratch" | "orphan+worktree" | "orphan+env";
+type Reason = "descendant" | "group" | "orphan+scratch" | "orphan+worktree" | "orphan+env";
 export interface Reaped extends OrphanProc {
   reason: string;
 }
@@ -260,7 +242,6 @@ export function selectReapable(opts: { rootPid?: number; dir?: string; id?: stri
     for (const p of pidsMentioning(`PAI_WORKER_ID=${opts.id}`, false)) if (fresh(p) && !reasons.has(p) && p !== opts.rootPid) reasons.set(p, "orphan+env");
   }
   const out: Reaped[] = [];
-  const shield = shieldedFor(opts.rootPid);
   const skip = (pid: number, cmd: string, why: string) => log?.(`REAP-SKIP pid ${pid}: ${why}: ${cmd.slice(0, 200)}`);
   for (const [pid, why] of looks) if (!reasons.has(pid)) skip(pid, commandOf(pid), why);
   for (const [pid, reason] of reasons) {
@@ -268,8 +249,7 @@ export function selectReapable(opts: { rootPid?: number; dir?: string; id?: stri
     const cmd = commandOf(pid);
     if (!cmd) continue; // gone already
     const envId = /(?:^|\s)PAI_WORKER_ID=(\S+)/.exec(cmd)?.[1];
-    if (shield.has(pid)) skip(pid, cmd, "ancestor of the worker (or shares its group)");
-    else if (envId && spareIds?.has(envId)) skip(pid, cmd, "live sub-worker handed over");
+    if (envId && spareIds?.has(envId)) skip(pid, cmd, "live sub-worker handed over");
     else if (ancestors.has(pid)) skip(pid, cmd, "ancestor of the reaper");
     else if (isProtectedCmd(cmd)) skip(pid, cmd, "protected process");
     else if (isScanner(cmd)) skip(pid, cmd, "transient process scanner");
@@ -400,8 +380,7 @@ export async function reapTree(
   const groups = groupsOf(tree);
   const ended = new Map<number, { pid: number; cmd: string; left?: boolean }>();
   const mk = (pid: number, reason: string) => ({ pid, cmd: realCommands([pid]).get(pid) ?? "", reason });
-  const shield = shieldedFor(rootPid);
-  const ok = (p: { pid: number; cmd: string }) => !!p.cmd && !shield.has(p.pid) && !spared.has(p.pid) && !isProtectedCmd(p.cmd) && !isScanner(p.cmd) && p.pid !== process.pid && p.pid !== rootPid;
+  const ok = (p: { pid: number; cmd: string }) => !!p.cmd && !spared.has(p.pid) && !isProtectedCmd(p.cmd) && !isScanner(p.cmd) && p.pid !== process.pid && p.pid !== rootPid;
   for (let round = 0; round < 6; round++) {
     const found = selectReapable(opts, undefined, undefined, log, spareIds);
     const known = new Set(found.map((f) => f.pid));
