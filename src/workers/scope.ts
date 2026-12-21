@@ -22,7 +22,7 @@
  */
 
 import { currentWorkerId } from "./worker-id.js";
-import { existsSync, readFileSync, renameSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { loadStatus, type WorkerStatus } from "./status.js";
@@ -93,6 +93,10 @@ export function workerInScope(worker: WorkerStatus, term: string): boolean {
   if (!term) return false;
   const uuid = itermUuid(term);
   // the host terminal the worker was started from: its own iTerm session id counts as well as the registry's
+  // …unless a known spawner put the worker under another session than the tab it was started in
+  if (worker.spawnerSession && worker.session?.id && itermUuid(worker.term) !== worker.session.id) {
+    return worker.session.id === uuid;
+  }
   if (uuid && itermUuid(worker.term) === uuid) return true;
   if (worker.session?.id && uuid) return worker.session.id === uuid;
   return tabKey(worker.term) === tabKey(term) && tabKey(term) !== "";
@@ -326,4 +330,100 @@ export function terminalHasName(
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// owner resolution — the launching Claude session decides, not the tab's name
+// ---------------------------------------------------------------------------
+
+export interface OwnerDeps {
+  registryPath?: string;
+  /** AIBroker's iTerm UUID → project directory map. */
+  projectsPath?: string;
+  /** Claude's transcript root (~/.claude/projects). */
+  projectsDir?: string;
+  /** Directory holding claude-session-map.json. */
+  logDir?: string;
+  warn?: (msg: string) => void;
+}
+
+const warnedOwner = new Set<string>();
+
+function encodeProject(p: string): string {
+  return p.replace(/[/\s.\-]/g, "-");
+}
+
+function readJson<T>(path: string): T | null {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+/** Encoded project dir of the transcript for a Claude session id, or null when none is found. */
+function spawnerProjectDir(claudeSession: string, projectsDir: string): string | null {
+  try {
+    for (const d of readdirSync(projectsDir)) {
+      if (existsSync(join(projectsDir, d, `${claudeSession}.jsonl`))) return d;
+    }
+  } catch {
+    // no transcripts: the spawner's project is unknown
+  }
+  return null;
+}
+
+/**
+ * The session a worker run belongs to. The terminal tab only names the owner
+ * when it belongs to the project of the Claude session that launched the run:
+ * a session resumed inside another project's tab must not hand its workers,
+ * freezes and notices to that tab. On disagreement the spawner wins (its own
+ * registered name, else a tab registered for its project) and one
+ * WORKER-OWNER-MISMATCH warning is logged. Without a spawner, or without
+ * enough information to compare, the tab is used as before.
+ */
+export function resolveOwnerSession(
+  term: string,
+  spawnerSession: string | null | undefined,
+  deps: OwnerDeps = {}
+): SessionIdentity | null {
+  const registry = deps.registryPath ?? AIBROKER_REGISTRY;
+  const tab = resolveSession(term, registry);
+  if (!spawnerSession) return tab;
+  const dir = spawnerProjectDir(spawnerSession, deps.projectsDir ?? join(homedir(), ".claude", "projects"));
+  if (!dir) return tab;
+  const projects =
+    readJson<Record<string, string>>(deps.projectsPath ?? join(homedir(), ".aibroker", "session-names-projects.json")) ?? {};
+  const names = readJson<Record<string, unknown>>(registry) ?? {};
+  const nameOf = (uuid: string): string => (typeof names[uuid] === "string" ? (names[uuid] as string) : "");
+  const inProject = (uuid: string): boolean => !!projects[uuid] && encodeProject(projects[uuid]) === dir;
+
+  if (tab && (!projects[tab.id] || inProject(tab.id))) return tab;
+
+  // the tab disagrees with the spawner's project: derive the owner from the spawner
+  let owner: SessionIdentity | null = null;
+  const map = deps.logDir ? readJson<Record<string, SessionMapEntry>>(sessionMapPath(deps.logDir)) : null;
+  if (map) {
+    const own = Object.values(map)
+      .filter((e) => e.session === spawnerSession && e.term && nameOf(itermUuid(e.term)) && inProject(itermUuid(e.term)))
+      .sort((a, b) => b.ts - a.ts)[0];
+    if (own?.term) owner = { id: itermUuid(own.term), name: nameOf(itermUuid(own.term)) };
+  }
+  if (!owner) {
+    const uuid = Object.keys(projects).find((u) => inProject(u) && nameOf(u));
+    if (uuid) owner = { id: uuid, name: nameOf(uuid) };
+  }
+  if (tab) {
+    const key = `${tab.name}|${dir}`;
+    if (!warnedOwner.has(key)) {
+      warnedOwner.add(key);
+      (deps.warn ?? ((m: string) => process.stderr.write(`${m}\n`)))(`WORKER-OWNER-MISMATCH tab=${tab.name} spawner=${dir}`);
+    }
+  }
+  return owner ?? tab;
+}
+
+/** Test hook: forget which mismatches were already logged. */
+export function resetOwnerWarnings(): void {
+  warnedOwner.clear();
 }

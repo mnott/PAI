@@ -162,3 +162,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/daemon/topic-drift.test.ts | a | per-prompt topic drift: centroid cosine, hysteresis, min prompts, restart persistence; wrong shift = split or merged session notes |
 | src/workers/accel-probe.test.ts | a | per-host accelerator probe, unit routing and shared record: linux/no-ANE and cuda paths run in CI |
 | src/memory/vault/indexer.test.ts | a | 2026-12-21 a summary note written into a 92k-file vault was never searchable: post-write index ran only the project pass and the vault walk was capped at 10k files; indexVaultNote indexes the one note |
+| src/workers/scope.test.ts | a | owner resolution: tab project vs spawner transcript project (Jobs Matthias mis-attribution) |

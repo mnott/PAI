@@ -28,7 +28,7 @@ import { appendLedger } from "../ledger.js";
 import { ensureNoMcpConfig, ledgerPath } from "../paths.js";
 import { sandboxShimPath, slimProfileArgs, WORKER_BRIEF } from "../slim-profile.js";
 import { loadStatus, newWorkerId } from "../status.js";
-import { itermUuid, resolveSession, resolveSpawnerSession } from "../scope.js";
+import { itermUuid, resolveOwnerSession, resolveSpawnerSession } from "../scope.js";
 import { applySessionProviderEnv } from "../session-provider.js";
 import { detectSessionName } from "../session-name.js";
 import {
@@ -114,7 +114,7 @@ export interface PreparedRun {
   cwd: string;
   term: string;
   paneVerified: boolean;
-  session: ReturnType<typeof resolveSession>;
+  session: ReturnType<typeof resolveOwnerSession>;
   sessionKey: Awaited<ReturnType<typeof detectSessionName>>;
   spawnerSession: ReturnType<typeof resolveSpawnerSession>;
   worktree: WorktreeInfo | null;
@@ -252,11 +252,11 @@ export async function prepareRun(a: ExecuteArgs): Promise<PreparedRun | number> 
     ? a.panePrepared.verified
     : headless && (await requireVisiblePane(logDir, config, wid, term, systemWaiver, a.printCmd === true, ledgerPath(logDir), a.restart));
   a.spawnT0 = Date.now();
-  const session = resolveSession(term);
-  const sessionKey = await detectSessionName();
   // orchestrator Bash children have no terminal identity (see scope.ts) — the
   // session map supplies the claude session they were spawned by instead
   const spawnerSession = resolveSpawnerSession(logDir, cwd, process.env);
+  const session = resolveOwnerSession(term, spawnerSession, { logDir });
+  const sessionKey = await detectSessionName();
 
   // project preamble (.pai/worker.md): headless only, oversize refuses the run
   let preamble: Preamble | null = null;
