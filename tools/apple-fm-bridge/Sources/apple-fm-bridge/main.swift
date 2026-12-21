@@ -151,15 +151,15 @@ func checkAvailable() throws {
 
 /// Token count of the whole request (instructions + history + tool advert),
 /// refusing when it does not fit the model context; returns the response room.
-func guardContext(_ req: FMRequest) async throws -> Int {
+func guardContext(_ req: FMRequest, inTokens: inout Int) async throws -> Int {
   var instr = req.instructions ?? ""
   if let adv = toolAdvert(req.tools) { instr += (instr.isEmpty ? "" : "\n\n") + adv }
   var n = 0
   if !instr.isEmpty { n += try await model.tokenCount(for: Instructions(instr)) }
   n += try await model.tokenCount(for: req.entries)
+  inTokens = n
   let ctx = model.contextSize
   let want = min(req.maxTokens ?? 1024, 2048)
-  FileHandle.standardError.write(Data("apple-fm-bridge: prompt \(n) tokens of \(ctx), tools \(req.tools.count), max_tokens \(req.maxTokens ?? -1)\n".utf8))
   if n + 64 > ctx {
     throw RequestError(status: 400, type: "invalid_request_error",
       message: "request exceeds the apple-fm context limit: prompt is \(n) tokens, model context is \(ctx) tokens (FoundationModels SystemLanguageModel). Shorten the conversation.")
@@ -216,7 +216,7 @@ func makeParams() -> NWParameters {
   return p
 }
 
-struct HTTPRequest { let method: String; let path: String; let body: Data }
+struct HTTPRequest { let method: String; let path: String; let body: Data; let caller: String }
 
 func readHTTPRequest(_ conn: NWConnection, onDone: @escaping @Sendable (HTTPRequest?) -> Void) {
   let buf = Buf()
@@ -234,11 +234,18 @@ func readHTTPRequest(_ conn: NWConnection, onDone: @escaping @Sendable (HTTPRequ
       guard parts.count >= 2 else { onDone(nil); return }
       let method = String(parts[0]), path = String(parts[1])
       var contentLength = 0
+      var caller = "-"
+      for l in lines.dropFirst() {
+        let low = l.lowercased()
+        if low.hasPrefix("x-pai-caller:") || (caller == "-" && low.hasPrefix("x-pai-worker:")) {
+          caller = l.split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? "-"
+        }
+      }
       for l in lines.dropFirst() where l.lowercased().hasPrefix("content-length:") {
         contentLength = Int(l.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? "0") ?? 0
       }
       let bodyStart = buf.data.index(buf.data.startIndex, offsetBy: headEnd.upperBound - buf.data.startIndex)
-      func done() { onDone(HTTPRequest(method: method, path: path, body: buf.data[bodyStart..<min(buf.data.endIndex, bodyStart + contentLength)])) }
+      func done() { onDone(HTTPRequest(method: method, path: path, body: buf.data[bodyStart..<min(buf.data.endIndex, bodyStart + contentLength)], caller: caller)) }
       if buf.data.endIndex - bodyStart >= contentLength { done(); return }
       func fill() {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { d2, _, done2, err2 in
@@ -267,14 +274,27 @@ func send(_ conn: NWConnection, status: Int, type: String, body: Data) {
   conn.send(content: d, completion: .contentProcessed { _ in conn.cancel() })
 }
 
+/// One stderr log line per request: ISO timestamp, caller label, latency ms, in/out token counts.
+func logCall(caller: String, startedAt: Date, inTokens: Int, outTokens: Int, status: Int) {
+  let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+  let ts = ISO8601DateFormatter().string(from: Date())
+  FileHandle.standardError.write(Data("\(ts) apple-fm-bridge: caller=\(caller) status=\(status) latency_ms=\(ms) in_tokens=\(inTokens) out_tokens=\(outTokens)\n".utf8))
+}
+
 func sseEvent(_ conn: NWConnection, _ event: String, _ data: Any) {
   let payload = "event: \(event)\ndata: \(String(data: jsonOut(data), encoding: .utf8) ?? "{}")\n\n"
   conn.send(content: Data(payload.utf8), completion: .contentProcessed { _ in })
 }
 
-func handleMessages(_ conn: NWConnection, body: Data) async {
+func handleMessages(_ conn: NWConnection, body: Data, caller: String = "-") async {
+  let startedAt = Date()
+  var inTokens = 0
+  var outTokens = 0
+  var status = 200
+  defer { logCall(caller: caller, startedAt: startedAt, inTokens: inTokens, outTokens: outTokens, status: status) }
   let msgId = "msg_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
   guard let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+    status = 400
     send(conn, status: 400, type: "application/json", body: apiError(400, "invalid_request_error", "body is not JSON"))
     return
   }
@@ -282,11 +302,12 @@ func handleMessages(_ conn: NWConnection, body: Data) async {
   do {
     try checkAvailable()
     let req = try parseRequest(obj)
-    let maxTokens = try await guardContext(req)
+    let maxTokens = try await guardContext(req, inTokens: &inTokens)
     let allowed = Set(req.tools.compactMap { $0["name"] as? String })
 
     if !streaming {
       let text = try await generate(req, maxTokens: maxTokens, onDelta: nil)
+      outTokens = max(1, text.count / 4)
       var blocks: [[String: Any]] = []
       var stop = "end_turn"
       if let call = parseToolCall(text, allowed: allowed) {
@@ -320,21 +341,26 @@ func handleMessages(_ conn: NWConnection, body: Data) async {
       conn.cancel()
       return
     }
+    outTokens = max(1, text.count / 4)
     sseEvent(conn, "content_block_stop", ["type": "content_block_stop", "index": 0])
     sseEvent(conn, "message_delta", ["type": "message_delta", "delta": ["stop_reason": "end_turn", "stop_sequence": NSNull()], "usage": ["output_tokens": max(1, text.count / 4)]])
     sseEvent(conn, "message_stop", ["type": "message_stop"])
     conn.cancel()
   } catch let e as RequestError {
+    status = e.status
     send(conn, status: e.status, type: "application/json", body: apiError(e.status, e.type, e.message))
   } catch let e as LanguageModelError {
     // the model's own context refusal arrives here; speak it as a clean 400
     if case .contextSizeExceeded(let c) = e {
+      status = 400
       send(conn, status: 400, type: "application/json", body: apiError(400, "invalid_request_error",
         "request exceeds the apple-fm context limit of \(c.contextSize) tokens (prompt is \(c.tokenCount)): \(c.debugDescription)"))
     } else {
+      status = 500
       send(conn, status: 500, type: "application/json", body: apiError(500, "api_error", "apple-fm bridge: \(e)"))
     }
   } catch {
+    status = 500
     send(conn, status: 500, type: "application/json", body: apiError(500, "api_error", "apple-fm bridge: \(error)"))
   }
 }
@@ -351,7 +377,7 @@ func handle(_ conn: NWConnection) {
       return
     }
     if req.method == "POST", req.path.hasPrefix("/v1/messages") {
-      Task { await handleMessages(conn, body: req.body) }
+      Task { await handleMessages(conn, body: req.body, caller: req.caller) }
       return
     }
     send(conn, status: 404, type: "application/json", body: apiError(404, "not_found_error", "no route \(req.method) \(req.path)"))
