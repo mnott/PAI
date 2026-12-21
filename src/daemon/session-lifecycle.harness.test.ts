@@ -38,6 +38,8 @@ const CP = await import("../session/checkpoint-block.js");
 
 const fake = new FakeSummarizer();
 W.setSummarizerForTests(fake.fn);
+const indexed: string[] = [];
+W.setPostWriteIndexer(async (p: string) => { indexed.push(p); return { chunks: 2 }; });
 
 const MIN = 60_000;
 let seq = 0;
@@ -65,7 +67,7 @@ function notesOf(cwd: string): string[] {
 const read = (p: string) => readFileSync(p, "utf-8");
 const base = (p: string) => p.split("/").pop()!;
 const stem = (p: string) => base(p).replace(/\.md$/, "");
-const stateOf = (id: string) => JSON.parse(readFileSync(join(process.env.PAI_HOME!, "summary-sessions.json"), "utf-8"))[id] as { at: number; offset: number };
+const stateOf = (id: string) => JSON.parse(readFileSync(join(process.env.PAI_HOME!, "summary-sessions.json"), "utf-8"))[id] as { at: number; offset: number; writtenOffset?: number };
 
 /** Session-start hook (load-project-context): a stub note for the project. */
 function sessionStart(cwd: string): string {
@@ -115,6 +117,9 @@ describe("session note lifecycle", () => {
     expect(read(notes[0])).toMatch(/^# Session 0001: Fix Login Redirect Loop$/m);
     expect(read(notes[0])).toContain("Patched auth middleware");
     expect(stateOf(sid).offset).toBeGreaterThan(0);
+    // the write is measured and indexed right away
+    expect(stateOf(sid).writtenOffset).toBe(stateOf(sid).offset);
+    expect(indexed.at(-1)).toBe(notes[0]);
   });
 
   phase("3 periodic update on Stop between compacts", async () => {
