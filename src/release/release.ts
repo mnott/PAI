@@ -1,4 +1,3 @@
-import { ensureNoindexTmp } from "../workers/no-index.js";
 /**
  * `pai release`: one release flow. The private forge stays in the middle
  * (origin); GitHub gets main + the tag through the forge's push mirror and a
@@ -578,9 +577,9 @@ export async function runRelease(opts: ReleaseOptions, deps: ReleaseDeps = {}): 
 
     // 9. pack
     step = "pack";
-    const dir = (deps.packDir ?? (() => mkdtempSync(join(ensureNoindexTmp(), "pai-release-"))))();
+    const dir = (deps.packDir ?? (() => mkdtempSync(join(tmpdir(), "pai-release-"))))();
     // Pack from a clean build of the tag, never the live dist (it accumulates stale chunks).
-    const work = mkdtempSync(join(ensureNoindexTmp(), "pai-pack-"));
+    const work = mkdtempSync(join(tmpdir(), "pai-pack-"));
     const tree = join(work, "tree");
     const shIn = async (cwd: string, cmd: string, args: string[]): Promise<string> => {
       const r = await run(cmd, args, { cwd });

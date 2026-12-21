@@ -1,4 +1,3 @@
-import { ensureNoindexTmp } from "./no-index.js";
 /**
  * plan-deps.ts — the real RunnerDeps of `pai plan run`: workers, merges and
  * checks are the existing `pai worker run` / `pai worker merge` verbs, run as
@@ -234,7 +233,7 @@ export async function mergeBranch(repo: string, id: string, gate: string, onGate
 }
 
 export function realRunnerDeps(plan: Plan, logDir: string, logPath: string, tracker?: PlanTracker): RunnerDeps {
-  const dir = mkdtempSync(join(ensureNoindexTmp(), "pai-plan-"));
+  const dir = mkdtempSync(join(tmpdir(), "pai-plan-"));
   return {
     now: Date.now,
     log: (e) => {

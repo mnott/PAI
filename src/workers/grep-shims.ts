@@ -1,4 +1,3 @@
-import { noindexTmp } from "./no-index.js";
 /**
  * grep-shims.ts — the PATH shim dir that gives a worker's shell greps a code-graph block.
  *
@@ -41,7 +40,7 @@ export function ensureGrepShimDir(
 ): string | null {
   const script = opts.shimScript === undefined ? noteHookPath(undefined, undefined, "grep-shim.mjs") : opts.shimScript;
   if (!script || !existsSync(script)) return null;
-  const dir = opts.dir ?? join(noindexTmp(), `pai-worker-shims-${process.getuid?.() ?? "u"}`);
+  const dir = opts.dir ?? join(tmpdir(), `pai-worker-shims-${process.getuid?.() ?? "u"}`);
   const node = opts.node ?? process.execPath;
   try {
     mkdirSync(dir, { recursive: true });

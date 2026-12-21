@@ -9,10 +9,10 @@
 import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { noindexTmp } from "./no-index.js";
+import { ensureNoSpotlightIndex } from "./no-index.js";
 
 export function scratchDir(id: string): string {
-  return join(noindexTmp(), "pai-scratch", id);
+  return join(tmpdir(), "pai-scratch", id);
 }
 
 /**
@@ -22,6 +22,7 @@ export function scratchDir(id: string): string {
 export function applyScratchEnv(env: Record<string, string | undefined>, id: string, cwd?: string): string {
   const dir = scratchDir(id);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  ensureNoSpotlightIndex(join(tmpdir(), "pai-scratch"));
   env.TMPDIR = dir;
   // The Claude Code sandbox resets TMPDIR to <CLAUDE_CODE_TMPDIR or /tmp>/claude-<uid>, shared by all workers; rooting it in the scratch dir makes it per-run.
   env.CLAUDE_CODE_TMPDIR = dir;

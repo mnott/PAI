@@ -1,5 +1,4 @@
 import { existsSync, rmSync } from "node:fs";
-import { noindexTmp } from "./no-index.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -24,15 +23,12 @@ describe("applyScratchEnv", () => {
     }
   });
 
-  it("roots the scratch dir under a *.noindex parent, never nested twice", () => {
-    expect(noindexTmp("/var/T")).toBe("/var/T/pai.noindex");
-    expect(noindexTmp("/var/T/pai.noindex/pai-scratch/w1")).toBe("/var/T/pai.noindex");
+  it("keeps Spotlight out of the scratch root (macOS)", () => {
     const id = `t-${process.pid}-m`;
     try {
-      const dir = applyScratchEnv({}, id);
-      expect(dir.split("/")).toContain("pai.noindex");
-      expect(dir).toBe(join(noindexTmp(), "pai-scratch", id));
-      expect(tmpdir().split("/").some((p) => p.endsWith(".noindex"))).toBe(true);
+      applyScratchEnv({}, id);
+      applyScratchEnv({}, id);
+      expect(existsSync(join(tmpdir(), "pai-scratch", ".metadata_never_index"))).toBe(process.platform === "darwin");
     } finally {
       removeScratch(id);
     }

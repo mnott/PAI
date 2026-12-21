@@ -1,31 +1,20 @@
-import { mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
+import { join } from "node:path";
 
 /**
- * Spotlight (mds_stores) skips directories whose name ends in ".noindex"; a folder-level
- * .metadata_never_index is ignored by current macOS. Every temp tree PAI or its tests
- * create lives under one parent with that name.
+ * Keep Spotlight (mds_stores) out of the worktree root: dozens of checkouts
+ * churn constantly and indexing them burns CPU. macOS only, idempotent,
+ * errors ignored.
  */
-export const NOINDEX_DIR = "pai.noindex";
-
-/**
- * <tmpdir>/pai.noindex. When `base` already sits inside a *.noindex dir (a worker's TMPDIR,
- * the vitest TMPDIR) that dir is returned, so nested calls never stack another level.
- */
-export function noindexTmp(base: string = tmpdir()): string {
-  const parts = base.split(sep);
-  const i = parts.findIndex((p) => p.endsWith(".noindex"));
-  return i >= 0 ? parts.slice(0, i + 1).join(sep) : join(base, NOINDEX_DIR);
-}
-
-/** noindexTmp(), created (0700). Errors ignored: the caller's own mkdir reports a real failure. */
-export function ensureNoindexTmp(base?: string): string {
-  const dir = noindexTmp(base);
+export function ensureNoSpotlightIndex(root: string, os: string = process.platform): boolean {
+  if (os !== "darwin") return false;
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const marker = join(root, ".metadata_never_index");
+    if (existsSync(marker)) return false;
+    mkdirSync(root, { recursive: true });
+    closeSync(openSync(marker, "a"));
+    return true;
   } catch {
-    /* ignored */
+    return false;
   }
-  return dir;
 }

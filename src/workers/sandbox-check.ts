@@ -1,4 +1,3 @@
-import { ensureNoindexTmp } from "./no-index.js";
 /**
  * sandbox-check.ts — the post-merge smoke check for the worker write sandbox.
  *
@@ -58,8 +57,8 @@ export function runSandboxCheck(env: NodeJS.ProcessEnv = process.env): SandboxCh
   // the probe is an L2, not an L1: PAI_WORKER_CLASS must not make it skip the sandbox (L1s get none)
   const probeEnv = { ...env, PAI_WORKER_CLASS: "implement" };
   const home = env.HOME ?? process.env.HOME ?? "";
-  const wt = mkdtempSync(join(ensureNoindexTmp(), "pai-sbx-check-wt-"));
-  const logDir = mkdtempSync(join(ensureNoindexTmp(), "pai-sbx-check-log-"));
+  const wt = mkdtempSync(join(tmpdir(), "pai-sbx-check-wt-"));
+  const logDir = mkdtempSync(join(tmpdir(), "pai-sbx-check-log-"));
   try {
     const block = sandboxSettings(cfg, { cwd: wt, logDir }, probeEnv);
     if (!block) return { ok: false, failures: ["no sandbox block was produced for an L2"] };

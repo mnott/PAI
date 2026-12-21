@@ -1,4 +1,3 @@
-import { noindexTmp } from "./no-index.js";
 /**
  * run-env.ts — the provider environment every Claude Code spawn must run with.
  *
@@ -156,7 +155,7 @@ const LOCAL_STREAM_IDLE_VARS = [
 ] as const;
 
 /** Parent of every per-worker config copy; outside ~/.pai so the worker guard treats the copy as safe. */
-export const WORKER_CONFIG_COPY_ROOT = join(noindexTmp(), "pai-worker-config");
+export const WORKER_CONFIG_COPY_ROOT = join(tmpdir(), "pai-worker-config");
 const COPY_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 
 /**
