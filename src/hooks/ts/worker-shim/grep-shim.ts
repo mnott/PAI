@@ -13,7 +13,7 @@
 
 import { spawnSync } from "node:child_process";
 import { statSync, writeSync } from "node:fs";
-import { daemonGraphQuery, graphBlockFor, loggedGraphBlock, matchLocations, lineAddressed, lineNumberedArgs, rerunSearch } from "../lib/graph-grep.js";
+import { patternOfArgs, daemonGraphQuery, graphBlockFor, loggedGraphBlock, matchLocations, lineAddressed, lineNumberedArgs, rerunSearch } from "../lib/graph-grep.js";
 
 /**
  * Write all of `data` to a file descriptor, synchronously. Matches go to fd 1 and the graph
@@ -60,7 +60,7 @@ async function main(): Promise<number> {
   const file = onlyExistingFile(args);
   const block = await loggedGraphBlock(`Bash:${real.split("/").pop()}`, process.cwd(), async () => ({
     hadLines: matchLocations(source, file).length > 0,
-    block: await graphBlockFor(source, process.cwd(), daemonGraphQuery, file),
+    block: await graphBlockFor(source, process.cwd(), daemonGraphQuery, file, patternOfArgs(args)),
   }));
   if (block) writeFd(2, Buffer.from(block + "\n"));
   return status;

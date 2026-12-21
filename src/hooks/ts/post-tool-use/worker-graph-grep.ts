@@ -36,7 +36,7 @@ async function main(): Promise<void> {
       const args = grepToolRerunArgs(j.tool_input, listedFiles(text, cwd));
       source = args ? rerunSearch("rg", args, cwd) : "";
     }
-    return { hadLines: matchLocations(source, defaultFile).length > 0, block: await graphBlockFor(source, cwd, daemonGraphQuery, defaultFile) };
+    return { hadLines: matchLocations(source, defaultFile).length > 0, block: await graphBlockFor(source, cwd, daemonGraphQuery, defaultFile, typeof j.tool_input?.pattern === "string" ? j.tool_input.pattern : undefined) };
   });
   if (!block) return;
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: block } }) + "\n");

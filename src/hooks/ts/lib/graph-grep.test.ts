@@ -190,7 +190,7 @@ describe("grep shim on PATH against real grep and a fake graph endpoint", () => 
     expect(r.stdout).toBe('1:import { isBenchmarkRun } from "./guard.js";\n3:if (isBenchmarkRun(a)) run();\n4:const y = isBenchmarkLabel(b);\n');
     expectBlock(r.stderr);
     expect(r.stderr.startsWith("code graph: result ")).toBe(true);
-    expect(calls).toEqual([{ method: "code_grep_result", params: { root: realpathSync(dir), owner: "", locs: [{ file: "src/gate.ts", lines: [1, 3, 4], importLines: [1] }] } }]);
+    expect(calls).toEqual([{ method: "code_grep_result", params: { root: realpathSync(dir), owner: "", locs: [{ file: "src/gate.ts", lines: [1, 3, 4], importLines: [1] }], pattern: expect.any(String), context: expect.any(String) } }]);
   }, 30000);
 
   it("`grep -l` keeps stdout identical to the real tool and still gets the block on stderr", async () => {
@@ -313,5 +313,20 @@ describe("graph log", () => {
       expect(lines.map((l) => /outcome=(\S+)/.exec(l)![1])).toEqual(["start", "ok", "start", "error"]);
       expect(lines[3]).toContain("daemon down");
     } finally { delete process.env.PAI_GRAPH_LOG_DIR; delete process.env.PAI_WORKER_ID; rmSync(d, { recursive: true, force: true }); }
+  });
+});
+
+describe("graph block relevance marks", () => {
+  it("shows (likely name collision) and a related-by-meaning section", () => {
+    const b = formatGraphBlock({
+      id: "gr-aaaaaa",
+      symbols: [
+        { name: "openTunnel", kind: "function", file: "a.ts", line: 2, callers: 1, callerFiles: 1, importOnly: false },
+        { name: "state", kind: "variable", file: "b.ts", line: 1, callers: 300, callerFiles: 40, importOnly: false, collision: true },
+      ],
+      related: [{ kind: "function", name: "closeTunnel", file: "b.ts", line: 4 }],
+    })!;
+    expect(b).toContain("variable state  b.ts:1  (300 callers in 40 files) (likely name collision)");
+    expect(b).toContain("related by meaning:\n    function closeTunnel  b.ts:4");
   });
 });
