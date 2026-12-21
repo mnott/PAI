@@ -45,6 +45,7 @@ import { latestMergeGateLog, parseGateFailure, saveMergeGateLog } from "./gate-l
 import { summarizeGateFailure } from "./helper-uses.js";
 import type { SmokeStartResult } from "./smoke-start.js";
 import { acquireMergeLock, mergeLockHeldBy } from "./merge-lock.js";
+import { stepLine, stepStart, withTicker, withWaitHeartbeat } from "./merge-steps.js";
 import { asMergeReverted, mergeRevertedLine, MergeRevertedError } from "./merge-reverted.js";
 import { recordGitIdentity, restoreGitIdentity } from "./git-identity.js";
 import { parseKept } from "../testgov/kept.js";
@@ -2198,7 +2199,7 @@ function branchContentLanded(cwd: string, branch: string, base: string | undefin
 async function mergeWorkerInner(
   logDir: string,
   id: string,
-  opts: { noCommit?: boolean; verify?: string; force?: boolean; merge?: MergeSettings; verifyTests?: boolean; rebuild?: boolean; build?: BuildRunner; restartVerify?: RestartVerifier; restartGate?: RestartGate; revertMergeCommits?: (cwd: string, oldHead: string) => string; cliRoot?: string | null; targetToplevel?: string | null; install?: DepInstaller; smoke?: SmokeRunner; journalDir?: string; swiftBuild?: SwiftBuildRunner; lockTimeoutMs?: number; lockPollMs?: number } = {}
+  opts: { noCommit?: boolean; verify?: string; force?: boolean; merge?: MergeSettings; verifyTests?: boolean; rebuild?: boolean; build?: BuildRunner; restartVerify?: RestartVerifier; restartGate?: RestartGate; revertMergeCommits?: (cwd: string, oldHead: string) => string; cliRoot?: string | null; targetToplevel?: string | null; install?: DepInstaller; smoke?: SmokeRunner; journalDir?: string; swiftBuild?: SwiftBuildRunner; lockTimeoutMs?: number; lockPollMs?: number; lockHeartbeatMs?: number } = {}
 ): Promise<string> {
   const live = opts.force ? liveWorker(logDir, id) : assertWorkerEnded(logDir, id);
   // --force on a live worker: still run the configured verify gate unless the caller opted out
@@ -2313,7 +2314,11 @@ async function mergeWorkerInner(
       }
     }
     if (reapply) git(st.cwd, ["commit", "--amend", "-q", "-m", `fix: reapply ${git(st.cwd, ["log", "-1", "--format=%s", reapply.merge]).replace(/^merge worker (\S+) \((.*?)\).*$/, "$2 ($1)")} after a failed merge gate`]);
-    if (incoming > 0) git(st.cwd, ["merge", "--no-ff", st.branch!, "-m", `merge worker ${id} (${st.label})`]);
+    if (incoming > 0) {
+      const done = stepStart(`merge ${st.branch} into ${basename(st.cwd)}`);
+      git(st.cwd, ["merge", "--no-ff", st.branch!, "-m", `merge worker ${id} (${st.label})`]);
+      done(`ok (${git(st.cwd, ["rev-parse", "--short", "HEAD"])})`);
+    }
   } catch (e) {
     let files: string[] = [];
     let inProgress = false;
@@ -2351,6 +2356,7 @@ async function mergeWorkerInner(
   }
   syncMergeDeps(st.cwd, oldHead, st.worktreeDir ?? undefined, opts.install);
   regenCommandDocs(st.cwd, oldHead);
+  if (opts.verify) stepLine(`verify: ${opts.verify} …`);
   const verifyLine = gateLines(
     st.cwd,
     opts.verify,
@@ -2372,7 +2378,9 @@ async function mergeWorkerInner(
       swiftFiles = [];
     }
     if (swiftStepRequired(swiftFiles)) {
-      const res = (opts.swiftBuild ?? runMenubarSwiftBuild)(st.cwd);
+      stepLine("swift build: menubar app (build queue) …");
+      const res = withTicker("swift build", () => (opts.swiftBuild ?? runMenubarSwiftBuild)(st.cwd));
+      stepLine(`swift build: ${res.ok ? "ok" : "FAILED"} (${Math.round(res.ms / 1000)} s)`);
       if (!res.ok) {
         throw new Error(`${swiftBuildFailedReason(res)}: reverted ${revertMerge(st.cwd, oldHead)}; branch kept: fix it and merge again`);
       }
@@ -2386,6 +2394,7 @@ async function mergeWorkerInner(
     const cfg = opts.merge ?? mergeSettings();
     mergeCommit = git(st.cwd, ["rev-parse", "HEAD"]);
     related = runRelatedTests(st.cwd, oldHead, { ...cfg }, git, undefined, undefined, logDir, id);
+    stepLine(`tests: ${related!.line.split("\n")[0]}`);
     if (related.timing) mergePhases.set(id, { tsc: related.timing.tscSec, tests: related.timing.testsSec });
     appendLedger(ledgerPath(logDir), "WORKER-MERGE-TESTS", {
       id,
@@ -2415,6 +2424,7 @@ async function mergeWorkerInner(
       );
     }
   }
+  stepLine(`merge ${id}: gates passed, cleaning up the worktree and branch`);
   const keepTree = slot || !!live;
   if (!keepTree) {
     rmSync(join(st.worktreeDir!, KEEP_FILE), { force: true });
@@ -2555,12 +2565,14 @@ export async function mergeWorker(logDir: string, id: string, opts: Parameters<t
     try { lockCwd = mergeTargetForCaller(logDir, id, st0, process.env); } catch { lockCwd = null; }
   }
   lockCwd ??= st0?.cwd ?? null;
+  stepLine(`merge ${id} (${lockCwd ? basename(lockCwd) : "?"}, ${st0?.branch ?? "?"})`);
   const releaseLock = lockCwd && existsSync(lockCwd)
-    ? await acquireMergeLock(lockCwd, id, { timeoutMs: opts.lockTimeoutMs ?? ((opts.merge ?? mergeSettings()).verifyTimeoutSec + 300) * 1000, pollMs: opts.lockPollMs })
+    ? await acquireMergeLock(lockCwd, id, { timeoutMs: opts.lockTimeoutMs ?? ((opts.merge ?? mergeSettings()).verifyTimeoutSec + 300) * 1000, pollMs: opts.lockPollMs, heartbeatMs: opts.lockHeartbeatMs })
     : () => {};
   try {
     const runDiff = readRunDiffForActivity(st0);
     const merged = await mergeWorkerInner(logDir, id, opts);
+    stepLine(`merge ${id}: done`);
     // the merge landed: one journal line for the month (never fails the merge it records)
     if (!merged.includes("already merged")) {
       appendJournalLine({ repo: st0?.cwd ? basename(st0.cwd) : "repo", what: `worker ${id} merged`, id }, { dir: opts.journalDir });
@@ -2608,8 +2620,10 @@ function defaultBuild(cwd: string): BuildResult {
   const env: NodeJS.ProcessEnv = {};
   for (const k of BUILD_ENV_KEYS) if (process.env[k] !== undefined) env[k] = process.env[k];
   const t0 = Date.now();
-  const r = spawnSync("npm", ["run", "build"], { cwd, env, encoding: "utf8", timeout: 300_000, maxBuffer: 32 * 1024 * 1024 });
+  stepLine(`build: npm run build in ${basename(cwd)} …`);
+  const r = withTicker("build", () => spawnSync("npm", ["run", "build"], { cwd, env, encoding: "utf8", timeout: 300_000, maxBuffer: 32 * 1024 * 1024 }));
   const tail = `${r.stdout ?? ""}\n${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}`.trim().split("\n").filter((l) => l.trim()).slice(-3).join(" | ").slice(-400);
+  stepLine(`build: ${r.status === 0 && !r.error ? "ok" : "FAILED"} (${Math.round((Date.now() - t0) / 1000)} s)`);
   return { ok: r.status === 0 && !r.error, ms: Date.now() - t0, tail };
 }
 
@@ -2655,7 +2669,8 @@ async function rebuildOtherRepo(logDir: string, id: string, target: string, buil
   const name = basename(target);
   let res: BuildResult;
   try {
-    res = (build ?? defaultBuild)(target);
+    stepLine(`build: ${name} …`);
+    res = withTicker("build", () => (build ?? defaultBuild)(target));
   } catch (e) {
     res = { ok: false, ms: 0, tail: (e as Error).message };
   }
@@ -2719,7 +2734,10 @@ async function rebuildDistInner(
   // snapshot the daemon BEFORE the build replaces dist: its watcher may restart it while smoke runs
   const verifyRestart: RestartVerifier = opts.restartVerify ?? startDaemonRestartWatch();
   // the build restarts the daemon and router: let interactive turns in flight finish first (bounded)
-  if (opts.build === undefined) await waitForInteractiveIdle();
+  if (opts.build === undefined) {
+    stepLine("waiting for interactive turns in flight to finish (build restarts the daemon and router)");
+    await withWaitHeartbeat("waiting for interactive turns to finish", () => waitForInteractiveIdle());
+  }
   let res: BuildResult;
   try {
     res = (opts.build ?? defaultBuild)(target);
@@ -2736,7 +2754,8 @@ async function rebuildDistInner(
     let smokeNote = "";
     const smoke = opts.smoke ?? (opts.build === undefined ? async (cwd: string) => (await import("./smoke-start.js")).smokeStart({ cwd }) : null);
     if (smoke) {
-      const sm = await smoke(target).catch((e: unknown): SmokeStartResult => ({ ok: false, ms: 0, error: e instanceof Error ? e.message : String(e) }));
+      stepLine("smoke start …");
+      const sm = await withWaitHeartbeat("smoke start running (may queue for the test slot)", () => smoke(target)).catch((e: unknown): SmokeStartResult => ({ ok: false, ms: 0, error: e instanceof Error ? e.message : String(e) }));
       phase.smoke = Math.round(sm.ms / 1000);
       // the bound covers the run only; a long queue for the machine-wide test slot is reported as wait, not time
       if (sm.ok) smokeNote = `${sm.note ? `${sm.note}\n` : ""}smoke start: ok (run ${(sm.ms / 1000).toFixed(1)} s${sm.waitedMs ? `, waited ${(sm.waitedMs / 1000).toFixed(1)} s for the test slot` : ""})\n`;
@@ -2777,7 +2796,8 @@ async function rebuildDistInner(
         gateReverted = true;
         return (opts.build ?? defaultBuild)(target).ok;
       };
-      const g = opts.restartGate !== undefined ? await opts.restartGate(logDir, distDir) : await gatePrepared(logDir, distDir, prepared ?? { prevKept: false, runtimesUpBefore: [] }, revertAndRebuild);
+      stepLine("restart health gate …");
+      const g = await withWaitHeartbeat("restart health gate running", async () => opts.restartGate !== undefined ? await opts.restartGate(logDir, distDir) : await gatePrepared(logDir, distDir, prepared ?? { prevKept: false, runtimesUpBefore: [] }, revertAndRebuild));
       phase.restart = Math.round((Date.now() - restartT0) / 1000);
       if (g === null || g.ok) {
         return g === null ? line : `${line}\n${g.line}`;
@@ -2966,7 +2986,7 @@ function installedVersion(dir: string): string | null {
 function npmInstallLowPriority(cwd: string, count: number): void {
   console.log(`installing ${count} new packages for the merge (npm install at background priority)`);
   const [cmd, ...args] = lowPriorityWrap(["npm", "install", "--no-audit", "--no-fund", "--prefer-offline"]);
-  spawnSync(cmd, args, { cwd, stdio: "inherit", timeout: 600_000 });
+  withTicker("npm install", () => spawnSync(cmd, args, { cwd, stdio: "inherit", timeout: 600_000 }));
 }
 
 /**
@@ -3019,7 +3039,8 @@ function regenCommandDocs(cwd: string, oldHead: string): void {
   const script = join(cwd, "scripts", "regen-docs.ts");
   if (!existsSync(script)) return;
   if (!git(cwd, ["diff", "--name-only", oldHead, "HEAD", "--", "src/cli"])) return;
-  const r = spawnSync(process.execPath, ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href, script], { cwd, encoding: "utf8" });
+  stepLine("docs: regenerating command docs …");
+  const r = withTicker("docs regeneration", () => spawnSync(process.execPath, ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href, script], { cwd, encoding: "utf8" }));
   if (r.status !== 0) {
     console.error(`docs regeneration failed (${(r.stderr || r.stdout || "").trim().split("\n").pop()}); continuing without it`);
     return;
@@ -3083,7 +3104,7 @@ function gateLines(
     delete env.PAI_WORKER;
     delete env.PAI_WORKER_ORCHESTRATOR;
     // one test run per machine slot; the verify command's own test runs (wrapped by the guard) reuse it
-    const lease = holdsTestSlot() ? null : acquireTestSlotSync();
+    const lease = holdsTestSlot() ? null : acquireTestSlotSync({ log: (s) => stepLine(s.trimEnd()), heartbeatMs: 15_000 });
     if (lease) env[SLOT_HELD_ENV] = "1";
     let status: number | null;
     let out: string | null = null;
@@ -3092,12 +3113,12 @@ function gateLines(
         status = runGateTimed(cwd, verify, env);
       } else if (keep) {
         // capture the output so a failure can name the failing tests and keep the full log
-        const r = spawnSync("sh", ["-c", verify], { cwd, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+        const r = withTicker("verify running", () => spawnSync("sh", ["-c", verify], { cwd, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }));
         status = r.status;
         out = `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}`;
         if (status !== 0) process.stdout.write(out); // the operator still sees it live
       } else {
-        status = spawnSync("sh", ["-c", verify], { cwd, env, stdio: "inherit" }).status;
+        status = withTicker("verify running", () => spawnSync("sh", ["-c", verify], { cwd, env, stdio: "inherit" })).status;
       }
     } finally {
       lease?.release();

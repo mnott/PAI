@@ -4,6 +4,7 @@
  * keeps only the governed core in tests/KEPT.md. A failure reverts the merge like the other gates.
  */
 
+import { stepLine, withTicker } from "./merge-steps.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync, mkdirSync } from "node:fs";
 import { cpus, loadavg, homedir } from "node:os";
@@ -227,7 +228,8 @@ export function runRelatedTests(
   if (/\b(npm|npx|node|tsc|tsx|vitest|jest|mocha)\b/.test(resolved.cmd) && depsNeedInstall(cwd)) {
     const t0 = Date.now();
     const install = existsSync(join(cwd, "package-lock.json")) ? "npm ci" : "npm install";
-    const ir = runner(cwd, env, [install], timeoutSec, pipeGraceMs);
+    stepLine(`deps: ${install} …`);
+    const ir = withTicker(`deps ${install}`, () => runner(cwd, env, [install], timeoutSec, pipeGraceMs));
     const secs = Math.round((Date.now() - t0) / 1000);
     if (ir.timedOut || ir.code !== 0 || ir.signal || ir.error) {
       const why = ir.timedOut ? "timed out" : ir.error ? ir.error.split("\n")[0].slice(0, 200) : ir.signal ? `killed by ${ir.signal}` : `exit ${ir.code ?? 1}`;
@@ -238,7 +240,10 @@ export function runRelatedTests(
   }
   const parallel = resolved.cmd === DEFAULT_VERIFY;
   const cmd = parallel ? parallelVerifyCmd(cwd, vitestWorkers()) : resolved.cmd;
-  const r = runner(cwd, env, [cmd], timeoutSec, pipeGraceMs);
+  stepLine(`tests: ${cmd} …`);
+  const tests0 = Date.now();
+  const r = withTicker("tests running", () => runner(cwd, env, [cmd], timeoutSec, pipeGraceMs));
+  stepLine(`tests: finished (${Math.round((Date.now() - tests0) / 1000)} s, exit ${r.timedOut ? "timeout" : (r.code ?? r.signal ?? "?")})`);
   const timing = parallel ? parseGateTiming(r.output) : undefined;
   r.output = r.output.replace(TIMING_RE, "");
   // a timeout says nothing about the code: it is its own status, never a red suite (the gate must not revert on it)

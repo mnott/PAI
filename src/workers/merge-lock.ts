@@ -8,6 +8,7 @@ import { closeSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { pidAlive } from "./status.js";
+import { HEARTBEAT_WAIT_MS, stepLine } from "./merge-steps.js";
 
 export const MERGE_LOCK_FILE = "pai-merge.lock";
 
@@ -19,6 +20,8 @@ export interface MergeLockOpts {
   pollMs?: number;
   alive?: (pid: number) => boolean;
   log?: (line: string) => void;
+  /** Repeat a "still waiting" line this often, ms (default 15 s). */
+  heartbeatMs?: number;
 }
 
 function lockPath(cwd: string): string | null {
@@ -39,14 +42,17 @@ function readLock(path: string): MergeLockInfo | null {
   }
 }
 
-const hhmm = (ms: number): string => new Date(ms).toTimeString().slice(0, 5);
+const hhmmss = (ms: number): string => new Date(ms).toTimeString().slice(0, 8);
 
 /** Takes the lock for `cwd`'s repo, waiting for a live holder; returns the release function. A non-git cwd takes no lock. */
 export async function acquireMergeLock(cwd: string, id: string, opts: MergeLockOpts): Promise<() => void> {
   const path = lockPath(cwd);
   if (!path) return () => {};
   const alive = opts.alive ?? ((p: number) => pidAlive(p));
-  const log = opts.log ?? ((l: string) => console.log(l));
+  const log = opts.log ?? stepLine;
+  const beatMs = opts.heartbeatMs ?? HEARTBEAT_WAIT_MS;
+  const t0 = Date.now();
+  let lastBeat = t0;
   const deadline = Date.now() + opts.timeoutMs;
   let told = false;
   for (;;) {
@@ -68,7 +74,11 @@ export async function acquireMergeLock(cwd: string, id: string, opts: MergeLockO
     }
     if (held && !told) {
       told = true;
-      log(`waiting for merge ${held.id} (pid ${held.pid}, since ${hhmm(held.started)})`);
+      log(`waiting for the merge lock (held by merge ${held.id}, pid ${held.pid}, since ${hhmmss(held.started)})`);
+      lastBeat = Date.now();
+    } else if (held && Date.now() - lastBeat >= beatMs) {
+      lastBeat = Date.now();
+      log(`still waiting (${Math.round((Date.now() - t0) / 1000)} s) for the merge lock held by merge ${held.id} (pid ${held.pid})`);
     }
     if (Date.now() >= deadline) {
       throw new Error(`worker ${id}: timed out waiting for merge ${held?.id ?? "?"} (pid ${held?.pid ?? "?"}) to release ${path}; re-run pai worker merge ${id} when it ends`);
