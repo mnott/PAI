@@ -299,6 +299,26 @@ describe("behaviour digest", () => {
     expect(computeBehaviourFlags([{ id: "n", label: "t", session: "S0", isBench: false, recent: [bash(0, "npx vitest run")] }], { benchActive: false, nowMs: NOW })).toEqual([]);
   });
 
+  it("identical-loop: 5 identical calls in a row flag at once (past the 10-minute gate), one flag per loop, any tool", async () => {
+    const grep = (t: number) => ({ ts: NOW + t * MIN, tool: "Grep", sig: 'Grep\u0000{"pattern":"classes"}' });
+    const four = [1, 2, 3, 4].map(grep);
+    expect(computeBehaviourFlags([{ id: "g", label: "t", session: "S0", isBench: false, recent: four }], { benchActive: false, nowMs: NOW })).toEqual([]);
+    expect(computeBehaviourFlags([{ id: "g", label: "t", session: "S0", isBench: false, recent: [bash(0, "ls"), ...four, grep(5)] }], { benchActive: false, nowMs: NOW }).map((f) => f.kind)).toEqual(["identical-loop"]);
+    let recent: Array<Record<string, unknown>> = [bash(0, "git status")];
+    const opts = { statuses: [w("l1")], now: new Date(NOW), reroute: false, behaviour: { recent: () => recent }, push: async () => true };
+    await runSupervisionTick(dir, opts as never); // opens the 10-minute gate
+    recent = [1, 2, 3, 4, 5, 6].map(grep);
+    const r = await runSupervisionTick(dir, { ...opts, now: new Date(NOW + 2 * MIN) } as never);
+    const ev = r.events.filter((e) => e.kind === "behaviour");
+    expect(ev).toHaveLength(1);
+    expect(ev[0].text).toContain("identical-loop");
+    expect(ev[0].text).toContain("6x Grep");
+    const again = await runSupervisionTick(dir, { ...opts, now: new Date(NOW + 4 * MIN) } as never);
+    expect(again.events.filter((e) => e.kind === "behaviour")).toHaveLength(0);
+    const ledger = readFileSync(join(dir, "ledger.log"), "utf8").split("\n").filter((l) => l.includes("BEHAVIOUR-FLAG") && l.includes("identical-loop"));
+    expect(ledger).toHaveLength(1);
+  });
+
   it("repeat, detach and outside-worktree; lines clipped to 120 chars, max 4", () => {
     const long = "echo " + "x".repeat(200);
     const f = computeBehaviourFlags(

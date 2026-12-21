@@ -142,7 +142,7 @@ export interface LoopState {
   /** result-fingerprint: "<pattern id>\t<key>" -> tool, results seen (they survive edits) and calls denied for it. */
   results?: Record<string, { tool: string; n: number; d: number }>;
   /** no-edit-stall: calls and start time (ms) since the start or the last edit of a repo file, and the notes already given. */
-  stall?: { calls: number; since: number; fired1?: boolean; fired2?: boolean; edited?: boolean };
+  stall?: { calls: number; since: number; fired1?: boolean; fired2?: boolean; edited?: boolean; rep?: { sig: string; n: number } };
   /** Per-run FAIL ledger (workers.failLedger); absent while the experiment is off. */
   fail?: FailLedgerState;
 }
@@ -1211,6 +1211,32 @@ export function isWaitCommand(command: string): boolean {
   });
 }
 
+/** The identical-denial escalation: the deny text names the repetition from the 4th, a bench run ends at the 20th. */
+export const IDENTICAL_DENY_TEXT_AT = 4;
+export const IDENTICAL_DENY_BENCH_STOP = 20;
+
+/** A bench worker: label ends in " bench" (env PAI_WORKER_LABEL) or the checkout carries the .pai-bench marker. */
+function isBenchRun(cwd?: string): boolean {
+  if (/ bench$/.test((process.env.PAI_WORKER_LABEL ?? "").trim())) return true;
+  try {
+    return !!cwd && existsSync(join(cwd, ".pai-bench"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The same call denied again and again: from the 4th the text names the repetition and the next step, and a bench run
+ * ends at the 20th ("model loop", a stop the driver counts as a fail).
+ */
+export function identicalDenial(prev: { sig: string; n: number } | undefined, tool: string, input: string | Record<string, unknown> | undefined, bench: boolean): { rep: { sig: string; n: number }; reason?: string; stop: boolean } {
+  const sig = `${tool}\u0000${typeof input === "string" ? input : JSON.stringify(input ?? {})}`;
+  const rep = { sig, n: (prev?.sig === sig ? prev.n : 0) + 1 };
+  if (bench && rep.n >= IDENTICAL_DENY_BENCH_STOP) return { rep, stop: true, reason: `model loop: the same blocked call ${rep.n} times in a bench run; ending the run.` };
+  if (rep.n >= IDENTICAL_DENY_TEXT_AT) return { rep, stop: false, reason: `You have sent this exact call ${rep.n} times; it will stay blocked. Edit a file your task names (Edit, or a python/cat heredoc) or run the tests now.` };
+  return { rep, stop: false };
+}
+
 type StallState = NonNullable<LoopState["stall"]>;
 type StallKind = "note1" | "note2" | "deny";
 
@@ -1259,12 +1285,20 @@ function withStall(base: LoopStep, tool: string, input: string | Record<string, 
   const out: LoopStep = { ...base, state: { ...base.state, stall: s.stall } };
   if (!s.kind) return out;
   const vars = { n: s.n, min: s.min };
+  let denyReason = fillMessage(message, vars);
+  let stopBench = false;
+  if (s.kind === "deny") {
+    const e = identicalDenial(base.state.stall?.rep, tool, input, isBenchRun(cwd));
+    out.state = { ...out.state, stall: { ...s.stall, rep: e.rep } };
+    if (e.reason) denyReason = e.reason;
+    stopBench = e.stop;
+  }
   const step: LoopStep =
     s.kind === "deny"
-      ? { state: out.state, deny: true, id: "no-edit-stall", key: tool, count: s.n, reason: fillMessage(message, vars) }
+      ? { state: out.state, deny: true, ...(stopBench ? { stop: true } : {}), id: "no-edit-stall", key: tool, count: s.n, reason: denyReason }
       : { state: out.state, deny: false, id: "no-edit-stall", key: tool, count: s.n, note: fillMessage(params[s.kind === "note1" ? "note1_message" : "note2_message"] as string, vars) };
   const ls = applyLifecycle(step, source);
-  if (ls.deny) return { ...out, deny: true, stop: false, id: ls.id, key: ls.key, count: ls.count, reason: ls.reason, note: undefined };
+  if (ls.deny) return { ...out, deny: true, stop: stopBench && ls.id === "no-edit-stall", id: ls.id, key: ls.key, count: ls.count, reason: ls.reason, note: undefined };
   if (ls.note) return { ...out, note: ls.note, id: ls.id, key: ls.key, count: ls.count };
   if (ls.monitored && !out.monitored) return { ...out, id: ls.id, key: ls.key, count: ls.count, monitored: ls.monitored };
   return out;

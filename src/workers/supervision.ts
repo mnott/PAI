@@ -1016,7 +1016,7 @@ function readRecentCalls(logDir: string, id: string): RecentCall[] {
       for (const b of blocks) {
         if (b?.type !== "tool_use") continue;
         const inp = b.input ?? {};
-        out.push({ ts: Number.isFinite(t) ? t : 0, tool: String(b.name ?? "?"), ...(typeof inp.command === "string" ? { command: inp.command } : {}), ...(typeof inp.file_path === "string" ? { file: inp.file_path } : {}) });
+        out.push({ ts: Number.isFinite(t) ? t : 0, tool: String(b.name ?? "?"), sig: `${String(b.name ?? "?")}\u0000${JSON.stringify(inp)}`, ...(typeof inp.command === "string" ? { command: inp.command } : {}), ...(typeof inp.file_path === "string" ? { file: inp.file_path } : {}) });
       }
     }
   } catch {
@@ -1030,8 +1030,9 @@ function readRecentCalls(logDir: string, id: string): RecentCall[] {
  * judged; each flag is a BEHAVIOUR-FLAG ledger line (not repeated within 30 min); one urgent event per owning session.
  */
 function behaviourPass(logDir: string, statuses: WorkerStatus[], state: SupervisionState, now: Date, opts: TickOptions): SupervisionEvent[] {
-  if (now.getTime() - (state.behaviourTickAt ?? 0) < BEHAVIOUR_EVERY_MS) return [];
-  state.behaviourTickAt = now.getTime();
+  // the 10-minute gate covers the digest; an identical-call loop is checked every tick (one flag per loop)
+  const loopOnly = now.getTime() - (state.behaviourTickAt ?? 0) < BEHAVIOUR_EVERY_MS;
+  if (!loopOnly) state.behaviourTickAt = now.getTime();
   const seen = (state.behaviourAt ??= {});
   for (const [k, t] of Object.entries(seen)) if (now.getTime() - t > 86_400_000) delete seen[k];
   const running = statuses.filter((s) => s.state === "running" && ownershipKey(s));
@@ -1039,7 +1040,7 @@ function behaviourPass(logDir: string, statuses: WorkerStatus[], state: Supervis
   const recent = opts.behaviour?.recent ?? ((id: string) => readRecentCalls(logDir, id));
   const flags = computeBehaviourFlags(
     running.map((s) => ({ id: s.id, label: s.label, session: ownershipKey(s)!, recent: recent(s.id), isBench: isBenchWorker(s), ...((s.worktreeDir ?? undefined) ? { worktree: s.worktreeDir! } : {}) })),
-    { benchActive, nowMs: now.getTime() }
+    { benchActive, nowMs: now.getTime(), loopOnly }
   ).filter((f) => now.getTime() - (seen[`${f.worker}:${f.kind}`] ?? 0) >= BEHAVIOUR_DEDUP_MS);
   const bySession = new Map<string, typeof flags>();
   for (const f of flags) {
