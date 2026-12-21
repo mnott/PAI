@@ -120,8 +120,18 @@ function hashOf(content: Buffer): string {
 }
 
 /** Extract symbols unless the file looks binary (NUL in the first 8 KB): those are indexed as a file row only. */
+/**
+ * Parse cost is superlinear for large Swift files (measured: 41 KB 0.4 s, 117 KB 13 s, 182 KB 25 s), so one
+ * generated 250 KB file stalled the first query of a fresh clone for minutes. Past the cap a Swift file is
+ * recorded without symbols, like any other file the extractor skips.
+ */
+export const MAX_SWIFT_PARSE_BYTES = 100_000;
+export function tooSlowToParse(path: string, size: number): boolean {
+  return path.endsWith(".swift") && size > MAX_SWIFT_PARSE_BYTES;
+}
+
 function extractSource(buf: Buffer, input: Parameters<typeof extractFile>[0]): ReturnType<typeof extractFile> {
-  return looksBinary(buf) ? Promise.resolve(null) : extractFile(input);
+  return looksBinary(buf) || tooSlowToParse(input.path, buf.length) ? Promise.resolve(null) : extractFile(input);
 }
 
 /**

@@ -25,7 +25,8 @@ Notes/
 notes/
 TODO*.md
 .aibroker/
-.pai/
+.pai/*
+!.pai/worker.md
 # Root-anchored: this hides the working tasks/todo.md convention, NOT src/tasks/
 # (the task-bus module). A bare `tasks/` matches any depth and silently drops
 # source from commits while the build still succeeds locally.

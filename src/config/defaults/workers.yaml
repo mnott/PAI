@@ -370,6 +370,9 @@ prices:
 # the clickr server so `--mcp desktop` hands a worker the machine controls.
 mcp_sets:
   desktop: [clickr]
+  # the code-graph tools only (code_explore, code_search, code_callers): implement and review
+  # workers get this set by default (`mcp: []` on a class opts out); pai-code is built in
+  code: [pai-code]
 
 # The default delegation table: one row per tier, each an ordered model list
 # (the first available entry serves, the rest is the fallback order), plus the
