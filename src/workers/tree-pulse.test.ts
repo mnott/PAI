@@ -130,3 +130,46 @@ describe("supervision tick pulse", () => {
     expect(computePulses([], deps({}), {}, NOW, { panes: [pane] })).toEqual([]);
   });
 });
+
+describe("bench start failures (supervision tick)", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "startfail-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const bf = (id: string, key: string, at: number, over: Partial<WorkerStatus> = {}): WorkerStatus =>
+    w(id, { label: `eval ${key} short rep1 bench`, benchGo: true, state: "failed", turns: 0, rc: 1, started: nowStamp(new Date(at)), ended: nowStamp(new Date(at + 5000)), error: 'pai: no worker provider named "g13-q4"\nmore', ...over } as Partial<WorkerStatus>);
+  const tick = async (sts: WorkerStatus[], sent: string[], at = NOW) => {
+    const deliver = async (s: unknown, t: string) => void sent.push(`${JSON.stringify(s)} ${t}`);
+    await runSupervisionTick(dir, { statuses: sts, push: async () => true, reroute: false, now: new Date(at), expect: { deliver, now: at } } as never);
+  };
+
+  it("one failure -> nothing; second consecutive -> one message with count and first err line; delivered once", async () => {
+    const sent: string[] = [];
+    await tick([bf("a", "k1", NOW - 10 * MIN)], sent);
+    expect(sent).toEqual([]);
+    const two = [bf("a", "k1", NOW - 10 * MIN), bf("b", "k1", NOW - 9 * MIN)];
+    await tick(two, sent);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('Run k1: 2 start failures — pai: no worker provider named "g13-q4"');
+    expect(sent[0]).toContain('"S0"');
+    await tick([...two, bf("c", "k1", NOW - 8 * MIN)], sent);
+    expect(sent).toHaveLength(1);
+    expect(readFileSync(join(dir, "start-failures.json"), "utf8")).toContain("k1");
+  });
+
+  it("a success between resets; another family is independent", async () => {
+    const sent: string[] = [];
+    const ok = bf("ok", "k2", NOW - 9.5 * MIN, { state: "done", turns: 7, rc: 0, error: undefined });
+    await tick([bf("a", "k2", NOW - 10 * MIN), ok, bf("b", "k2", NOW - 9 * MIN), bf("x", "k3", NOW - 9 * MIN)], sent);
+    expect(sent).toEqual([]);
+  });
+
+  it("a slow failure (over 60 s) or a non-bench run is not a start failure", async () => {
+    const sent: string[] = [];
+    const slow = (id: string, at: number) => bf(id, "k4", at, { ended: nowStamp(new Date(at + 5 * MIN)) });
+    await tick([slow("a", NOW - 20 * MIN), slow("b", NOW - 10 * MIN), bf("c", "k5", NOW - 9 * MIN, { benchGo: false }), bf("d", "k5", NOW - 8 * MIN, { benchGo: false })], sent);
+    expect(sent).toEqual([]);
+  });
+});

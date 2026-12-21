@@ -88,6 +88,12 @@ Give a worker an MCP tool by naming mcp__server__tool in --allowedTools; the ser
 | `--sandbox` | flag | — | Force the OS write sandbox (Seatbelt) for THIS run even when workers.sandbox.enabled is off — test a sandboxed worker without flipping the global switch. PAI_WORKER_NO_SANDBOX=1 still opts out; orchestrate/plan classes are never sandboxed |
 | `--sandbox-network open|restricted` | string | — | Let this run's sandboxed Bash reach remote hosts (ssh, dns tools run outside the sandbox) or force restricted; default comes from workers.sandbox / the session's entry |
 | `--prune-file PATH` | string | — | Internal (`pai tests prune --apply` only): one tracked file this worker's delete guard (PAI_WORKER_PRUNE_FILES) allows it to remove; every other tracked-file deletion stays blocked |
+| `--accept CMD` | string | — | Acceptance check on this run: a shell command, exit 0 = ok; evaluated by the supervision tick within --accept-after, failure goes to the starter with an evidence line |
+| `--accept-turns >=N` | string | — | Acceptance check: the run has made at least N turns (e.g. ">=1") |
+| `--accept-no-error REGEX` | string | — | Acceptance check: no error text of the run (status error, failed-to-start, tail of its log) matches REGEX; unmet the moment it does |
+| `--accept-tool REGEX` | string | — | Acceptance check: the run's transcript has a tool call whose name matches REGEX |
+| `--accept-after DUR` | string | — | Deadline of the acceptance checks (90s, 3m; default 3m) |
+| `--no-accept` | flag | — | Skip the implicit acceptance checks (turns >= 1, no provider/permission error within 3m) that every run with a known starter carries |
 | `--print-cmd` | flag | — | Print the claude command as JSON and exit without starting anything |
 | `--report FORMAT` | string | — | Final report format: json or ag2 (default ag2) |
 | `--no-report-retry` | flag | — | Do not ask once more when the final report is malformed |

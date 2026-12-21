@@ -13,18 +13,24 @@
  * State: <logDir>/expectations.json (pending only).
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { writeFileAtomic } from "../config/atomic-file.js";
 import { appendLedger } from "./ledger.js";
-import { ledgerPath } from "./paths.js";
+import { eventsPath, ledgerPath, workerFilePath } from "./paths.js";
 import type { WorkerStatus } from "./status.js";
 
 export type ExpectCheck =
   | { kind: "shell"; cmd: string }
   | { kind: "worker"; re: string }
-  | { kind: "no-worker"; re: string };
+  | { kind: "no-worker"; re: string }
+  /** Met when the target's turns >= min. */
+  | { kind: "turns"; min: number }
+  /** Unmet at once when the regex matches the target's error text (status error/last, tail of its .log); met only at the deadline. */
+  | { kind: "no-error"; re: string }
+  /** Met when the target's transcript has an assistant tool_use whose name matches re. */
+  | { kind: "tool"; re: string };
 
 /** Who gets the verdict: an L1 worker (say) or an L0 session (AIBroker target). */
 export type ExpectSender = { kind: "worker"; id: string } | { kind: "session"; target: string };
@@ -40,6 +46,8 @@ export interface Expectation {
   createdMs: number;
   deadlineMs: number;
   sender: ExpectSender;
+  /** A met result writes the ledger line but delivers nothing; unmet always delivers. */
+  quiet?: boolean;
 }
 
 export const expectPath = (logDir: string): string => join(logDir, "expectations.json");
@@ -75,13 +83,14 @@ export interface AddExpectation {
   check: ExpectCheck;
   within: string;
   sender: ExpectSender;
+  quiet?: boolean;
 }
 
 /** Record a pending expectation; throws on an unparsable --within or a bad regex. */
 export function addExpectation(logDir: string, a: AddExpectation, nowMs: number = Date.now()): Expectation {
   const ms = parseWithin(a.within);
   if (ms === null) throw new Error(`--within "${a.within}" is not a duration (use 90s, 5m, 2h)`);
-  if (a.check.kind !== "shell") new RegExp(a.check.re); // validate now, not at the deadline
+  if (a.check.kind !== "shell" && a.check.kind !== "turns") new RegExp(a.check.re); // validate now, not at the deadline
   const e: Expectation = {
     id: `x${nowMs.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     target: a.target,
@@ -91,18 +100,102 @@ export function addExpectation(logDir: string, a: AddExpectation, nowMs: number 
     createdMs: nowMs,
     deadlineMs: nowMs + ms,
     sender: a.sender,
+    ...(a.quiet ? { quiet: true } : {}),
   };
   writeExpectations(logDir, [...readExpectations(logDir), e]);
   return e;
 }
 
 export function describeCheck(c: ExpectCheck): string {
-  return c.kind === "shell" ? c.cmd : c.kind === "worker" ? `worker /${c.re}/ running or finished` : `no worker /${c.re}/ running`;
+  switch (c.kind) {
+    case "shell": return c.cmd;
+    case "worker": return `worker /${c.re}/ running or finished`;
+    case "no-worker": return `no worker /${c.re}/ running`;
+    case "turns": return `turns >= ${c.min}`;
+    case "no-error": return `no error matching /${c.re}/`;
+    case "tool": return `a tool call matching /${c.re}/`;
+  }
+}
+
+const TERMINAL = new Set(["done", "failed", "killed", "lost", "discarded"]);
+
+function tailOf(path: string, bytes: number): string {
+  try {
+    const fd = openSync(path, "r");
+    try {
+      const size = fstatSync(fd).size;
+      const len = Math.min(size, bytes);
+      const buf = Buffer.alloc(len);
+      readSync(fd, buf, 0, len, size - len);
+      return buf.toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return "";
+  }
+}
+
+/** The first line of the worker's error text that matches re, or null. */
+export function matchingErrorLine(re: RegExp, st: WorkerStatus | undefined, logDir: string, id: string): string | null {
+  const cands: string[] = [];
+  if (st?.error) cands.push(...st.error.split("\n"));
+  if (st?.last && /^failed to start/i.test(st.last)) cands.push(st.last);
+  cands.push(...tailOf(workerFilePath(logDir, id, ".log"), 8192).split("\n"));
+  const hit = cands.find((l) => re.test(l));
+  return hit === undefined ? null : hit.replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+function hasToolUse(logDir: string, id: string, re: RegExp): boolean {
+  const p = eventsPath(logDir, id);
+  if (!existsSync(p)) return false;
+  let text: string;
+  try {
+    text = readFileSync(p, "utf8");
+  } catch {
+    return false;
+  }
+  for (const line of text.split("\n")) {
+    if (!line.includes("tool_use")) continue;
+    try {
+      const o = JSON.parse(line) as { type?: string; message?: { content?: unknown } };
+      const content = o.message?.content;
+      if (o.type === "assistant" && Array.isArray(content) && content.some((b: { type?: string; name?: string }) => b?.type === "tool_use" && re.test(String(b.name ?? "")))) return true;
+    } catch {
+      /* partial line */
+    }
+  }
+  return false;
+}
+
+export type CheckState = { state: "met" } | { state: "pending" } | { state: "unmet"; evidence?: string };
+
+/** One check against the current picture; "unmet" here means unmet NOW (before the deadline). */
+export function evalCheck(e: Expectation, statuses: WorkerStatus[], logDir: string, runShell: (cmd: string) => boolean): CheckState {
+  const c = e.check;
+  const st = statuses.find((w) => w.id === e.target);
+  switch (c.kind) {
+    case "turns":
+    case "tool": {
+      const ok = c.kind === "turns" ? (st?.turns ?? 0) >= c.min : hasToolUse(logDir, e.target, new RegExp(c.re, "i"));
+      if (ok) return { state: "met" };
+      if (st && TERMINAL.has(st.state)) return { state: "unmet", evidence: `worker state: ${nowLine(statuses, e.target)}, rc ${st.rc ?? "-"}` };
+      return { state: "pending" };
+    }
+    case "no-error": {
+      const line = matchingErrorLine(new RegExp(c.re, "i"), st, logDir, e.target);
+      return line === null ? { state: "pending" } : { state: "unmet", evidence: `error: ${line}` };
+    }
+    default: {
+      const b = evalBuiltin(c, statuses) ?? runShell((c as { cmd: string }).cmd);
+      return b ? { state: "met" } : { state: "pending" };
+    }
+  }
 }
 
 /** The built-in worker checks, against the status list; null = not a built-in. */
 export function evalBuiltin(c: ExpectCheck, statuses: WorkerStatus[]): boolean | null {
-  if (c.kind === "shell") return null;
+  if (c.kind !== "worker" && c.kind !== "no-worker") return null;
   const re = new RegExp(c.re, "i");
   const hit = (s: WorkerStatus) => re.test(s.label ?? "");
   if (c.kind === "worker") return statuses.some((s) => hit(s) && (s.state === "running" || (s.state === "done" && (s.rc ?? 0) === 0)));
@@ -112,6 +205,14 @@ export function evalBuiltin(c: ExpectCheck, statuses: WorkerStatus[]): boolean |
 export function runShellCheck(cmd: string, cwd?: string): boolean {
   const r = spawnSync("/bin/sh", ["-c", cmd], { stdio: "ignore", timeout: 15_000, cwd });
   return r.status === 0;
+}
+
+/** The acceptance checks every plain `pai worker run` carries unless told otherwise. */
+export function defaultAcceptChecks(): { check: ExpectCheck; text: string }[] {
+  return [
+    { check: { kind: "turns", min: 1 }, text: "run started working (accept: turns >= 1)" },
+    { check: { kind: "no-error", re: "no worker provider|unrecognized_model|EPERM" }, text: "run started without provider/permission errors (accept: no-error)" },
+  ];
 }
 
 export interface ExpectDeps {
@@ -145,24 +246,29 @@ export async function evaluateExpectations(
   const sent: string[] = [];
   const run = deps.runShell ?? ((c: string) => runShellCheck(c));
   for (const e of pending) {
-    let met: boolean;
+    let r: CheckState;
     try {
-      met = evalBuiltin(e.check, statuses) ?? run((e.check as { cmd: string }).cmd);
+      r = evalCheck(e, statuses, logDir, run);
     } catch {
-      met = false;
+      r = { state: "pending" };
     }
-    if (!met && nowMs < e.deadlineMs) {
+    const expired = nowMs >= e.deadlineMs;
+    if (r.state === "pending" && !expired) {
       keep.push(e);
       continue;
     }
+    // at the deadline a no-error check that never matched is met; any other pending check is unmet
+    const met = r.state === "met" || (r.state === "pending" && e.check.kind === "no-error");
+    const evidence = r.state === "unmet" && r.evidence ? r.evidence : `worker state: ${nowLine(statuses, e.target)}`;
     const text = met
       ? `Instruction carried out: ${head(e.text)} (${describeCheck(e.check)} met)`
-      : `Instruction not carried out: ${head(e.text)} → expected ${describeCheck(e.check)}, not met after ${e.within}; worker state: ${nowLine(statuses, e.target)}`;
+      : `Instruction not carried out: ${head(e.text)} → expected ${describeCheck(e.check)}, ${r.state === "unmet" ? "not met" : `not met after ${e.within}`}; ${evidence}`;
     try {
       appendLedger(ledgerPath(logDir), met ? "EXPECT-MET" : "EXPECT-UNMET", { worker: e.target, text: head(e.text), check: describeCheck(e.check), within: e.within }, new Date(nowMs));
     } catch {
       /* ledger is best effort */
     }
+    if (met && e.quiet) continue;
     try {
       await deps.deliver(e.sender, text);
       sent.push(text);

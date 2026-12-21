@@ -959,6 +959,17 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
     // an unreadable expectation file never stops the tick
   }
 
+  // benchmark batch fail-fast: the second start failure in a row of one series tells the starter (start-failures.ts)
+  try {
+    const { evaluateStartFailures } = await import("./start-failures.js");
+    const { deliverToSender } = await import("./expect.js");
+    await evaluateStartFailures(logDir, statuses, opts.expect?.now ?? Date.now(), {
+      deliver: opts.expect?.deliver ?? ((sender, text) => deliverToSender(logDir, sender, text)),
+    });
+  } catch {
+    // a failed check never stops the tick
+  }
+
   const written: SupervisionEvent[] = [];
   for (const ev of pending) {
     await yieldToLoop();
