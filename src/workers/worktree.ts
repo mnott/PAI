@@ -493,6 +493,8 @@ export function addWorktree(logDir: string, id: string, cwd: string, baseRef?: s
   provisionDeps(logDir, id, cwd, dir);
   let startBranch = "";
   try { startBranch = git(cwd, ["symbolic-ref", "-q", "--short", "HEAD"]); } catch { /* detached */ }
+  // the daemon warms the worker's graph overlay in the background (never blocks the start)
+  if (!process.env.VITEST) void import("../codegraph/prewarm.js").then((m) => m.requestPrewarm(dir)).catch(() => undefined);
   return { dir, branch, base, snapshot: dirty, ...(startBranch ? { startBranch } : {}), ...(snapshotSkipped ? { snapshotSkipped } : {}), ...(omitted.length ? { snapshotOmitted: omitted, snapshotSource: cwd } : {}) };
 }
 

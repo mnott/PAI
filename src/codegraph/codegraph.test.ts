@@ -7,6 +7,7 @@ import { loadConfig } from "../daemon/config.js";
 import { openFederation } from "../storage/sqlite/federation-db.js";
 import { SQLiteBackend } from "../storage/sqlite.js";
 import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
+import { overlaySignature } from "./indexer.js";
 import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf, symbolsAt } from "./api.js";
 import { toolCodeImpact, toolCodeCallees, toolCodeGrepResult, toolCodeResult } from "../mcp/tools/code.js";
 import { putResultSet, getResultSet, dropOwner, groupByFile, renderResult, clearResultSets, IDLE_MS } from "./result-sets.js";
@@ -361,6 +362,12 @@ describe("worker worktrees share the main checkout's index", () => {
     const ms = Date.now() - t0;
     console.log(`first clone query at old base: ${ms} ms`);
     expect((await backend.codeGraph().stats(clone)).files).toBe(0); // no second index
+    // the overlay is cached: same base+tree+changed set = same signature, an edit changes it
+    const sig = overlaySignature(clone, root);
+    expect(sig).toBe(overlaySignature(clone, root));
+    expect(await ensureFresh(backend, clone)).toBeNull();
+    writeFileSync(join(clone, "src/f2.ts"), "export function fn2Local2(){}\n");
+    expect(overlaySignature(clone, root)).not.toBe(sig);
     // a clone of an unindexed origin never builds its own index
     const root2 = mkTmpRepo();
     const clone2 = join(tmp(), "clone2");
