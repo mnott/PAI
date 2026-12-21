@@ -155,3 +155,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | tools/kld/Top-and-KLD/tests/test_score_logits.py | c | KLD scoring contract: identical logits give zero KL and full agreement, McNemar/NLL/top-k metrics that the logit comparison reports (published numbers) depend on; salvaged in c114ba235 |
 | src/workers/tree-pulse.test.ts | a | tree pulse |
 | src/workers/blocker.test.ts | a | shared blocker facts |
+| src/hooks/ts/lib/graph-grep.test.ts | b | worker Grep on a symbol gets code-graph block; regex/timeout untouched (2026-12-21 benchmark: code_* 0 calls) |

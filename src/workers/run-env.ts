@@ -238,6 +238,7 @@ function spillEnv(env: NodeJS.ProcessEnv): void {
     const w = readWorkersCached();
     env.PAI_WORKER_LOG_DIR = workersLogDir(w);
     env.PAI_TOOL_SPILL_CHARS = String(w.toolOutputSpillChars ?? 4000);
+    env.PAI_GRAPH_GREP_AUGMENT = w.codeGraphGrepAugment === false ? "0" : "1";
   } catch {
     /* the hook falls back to its defaults */
   }

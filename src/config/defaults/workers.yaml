@@ -111,6 +111,10 @@ workers:
   # first 800 and last 1600 characters plus the path (PostToolUse hook
   # spill-long-output). Fewer prompt tokens per turn. 0 = off.
   toolOutputSpillChars: 4000
+  # A Grep (or Bash grep/rg) for a plain symbol name gets a short "code graph:"
+  # block appended to its result: definitions and up to 10 callers, within
+  # 300 ms (PostToolUse hook worker-graph-grep). false = off.
+  codeGraphGrepAugment: true
   # Progress-based time budget (src/workers/time-budget.ts): a run opens with
   # `start` minutes of own time; at each checkpoint, new edits/commits, test
   # runs, or (read-only jobs) successful tool calls double the allowance up to
