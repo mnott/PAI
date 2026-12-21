@@ -55,6 +55,33 @@ function detachedForm(command: string): string | null {
 }
 
 /**
+ * A pipeline whose first stage feeds `tail` / `head` / `cut` prints nothing until EOF, so the pane
+ * would look dead. Insert `| tee /dev/tty` after that first stage so the pane streams live while the
+ * tool output stays what the command asked for. Quote-aware; commands without such a pipe are unchanged.
+ */
+export function teeLiveStream(command: string): string {
+  let quote = "";
+  let stageStart = 0;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"') i++;
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === "\\") { i++; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === ";" || ch === "\n" || ch === "&") { stageStart = i + 1; continue; }
+    if (ch !== "|") continue;
+    if (command[i + 1] === "|") { stageStart = i + 2; i++; continue; }
+    const next = /^\s*(?:\S*\/)?(tail|head|cut)(?=\s|$)/.exec(command.slice(i + 1));
+    if (!next || command.slice(stageStart, i).trim() === "") return command;
+    return `${command.slice(0, i).trimEnd()} | tee /dev/tty ${command.slice(i)}`;
+  }
+  return command;
+}
+
+/**
  * The pane-wrapped form of a background command that is not an allowed start, or null when it
  * needs no rewrite (foreground, worker, already an allowed start).
  */
@@ -74,7 +101,7 @@ export function backgroundRewrite(
   }
   const raw = typeof input.description === "string" && input.description.trim() ? input.description : command;
   const label = raw.replace(/\s+/g, " ").trim().slice(0, 60).replace(/["$`\\]/g, "");
-  return `pai pane run --label "${label}" -- zsh -c ${shQuote(command)}`;
+  return `pai pane run --label "${label}" -- zsh -c ${shQuote(teeLiveStream(command))}`;
 }
 
 export function backgroundReason(
