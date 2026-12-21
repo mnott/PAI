@@ -35,6 +35,8 @@ import { deferIfQuiet } from "./quiet.js";
 
 import {
   handleSessionSummary,
+  handlePromptObserve,
+  type PromptObservePayload,
   type SessionSummaryPayload,
 } from "./session-summary-worker.js";
 
@@ -162,6 +164,10 @@ async function processNextItem(): Promise<void> {
 
       case "context-handover":
         await handleContextHandover(item.payload as unknown as ContextHandoverPayload);
+        break;
+
+      case "prompt-observe":
+        await handlePromptObserve(item.payload as unknown as PromptObservePayload);
         break;
 
       case "topic-detect":

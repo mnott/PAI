@@ -34,7 +34,8 @@ export type WorkItemType =
   | "note-update"
   | "todo-update"
   | "topic-detect"
-  | "registry-scan";
+  | "registry-scan"
+  | "prompt-observe";
 
 export type WorkItemStatus =
   | "pending"

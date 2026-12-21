@@ -159,3 +159,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/pool-sweep.test.ts | a | pool host left spare worktrees of dead/handed-over hosts behind with spares: 0 (2026-12-21) |
 | src/workers/ane-usage.test.ts | a | ANE share visibility: per-minute buckets, tier derivation, hourly ane-share ledger line, GPU-up-ANE-idle flag (operator 2026-12-21) |
 | src/memory/backends/coreml-ane.test.ts | a | alias binding ollama-f16/coreml-ane, routed fallback chain, runner JSON-lines protocol with fake process |
+| src/daemon/topic-drift.test.ts | a | per-prompt topic drift: centroid cosine, hysteresis, min prompts, restart persistence; wrong shift = split or merged session notes |
