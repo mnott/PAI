@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatGraphBlock, graphBlockFor, isImportLine, grepResponseText, lineAddressed, matchLocations, type GraphQuery } from "./graph-grep.js";
+import { formatGraphBlock, graphBlockFor, grepToolRerunArgs, lineNumberedArgs, listedFiles, rerunSearch, isImportLine, grepResponseText, lineAddressed, matchLocations, type GraphQuery } from "./graph-grep.js";
 import { ensureGrepShimDir, withGrepShims } from "../../../workers/grep-shims.js";
 
 const fake: GraphQuery = async () => ({
@@ -190,6 +190,14 @@ describe("grep shim on PATH against real grep and a fake graph endpoint", () => 
     expect(calls).toEqual([{ method: "code_grep_result", params: { root: realpathSync(dir), owner: "", locs: [{ file: "src/gate.ts", lines: [1, 3, 4], importLines: [1] }] } }]);
   }, 30000);
 
+  it("`grep -l` keeps stdout identical to the real tool and still gets the block on stderr", async () => {
+    calls.length = 0;
+    const r = await sh(`grep -l "${PATTERN}" src/gate.ts`);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("src/gate.ts\n");
+    expectBlock(r.stderr);
+    expect(calls[0].params.locs).toEqual([{ file: "src/gate.ts", lines: [1, 3, 4], importLines: [1] }]);
+  }, 30000);
   it("repro 3: worker env, `2>&1 >/dev/null` shows the block and not one match line", async () => {
     const r = await sh(`grep -n "${PATTERN}" src/gate.ts 2>&1 >/dev/null`, { PAI_WORKER: "1", PAI_WORKER_ID: "t", PAI_GRAPH_GREP_AUGMENT: "1" });
     expect(r.status).toBe(0);
@@ -249,5 +257,31 @@ describe("shim dir", () => {
   });
   it("is absent when the shim script is not built", () => {
     expect(ensureGrepShimDir({ PATH: "/usr/bin" }, { shimScript: null })).toBeNull();
+  });
+});
+
+describe("file-list results (no line numbers) are searched again with line numbers", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pai-filelist-"));
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "src/a.ts"), "const x = 1;\nif (isBenchmarkRun(a)) run();\n");
+  writeFileSync(join(dir, "src/b.ts"), "isBenchmarkLabel();\n");
+  const resp = "Found 2 files\nsrc/a.ts\nsrc/b.ts";
+  it("listedFiles drops the header and :count suffix, keeps only existing files", () => {
+    expect(listedFiles(resp, dir)).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(listedFiles("src/a.ts:3\nnope.ts:2", dir)).toEqual(["src/a.ts"]);
+  });
+  it("the replay of the benchmark call yields a summary", async () => {
+    const input = { pattern: "isBenchmarkRun|isBenchmarkLabel", path: join(dir, "src"), output_mode: "files_with_matches" };
+    expect(matchLocations(resp)).toEqual([]);
+    const args = grepToolRerunArgs(input, listedFiles(resp, dir))!;
+    const again = rerunSearch("rg", args, dir);
+    expect(matchLocations(again)).toEqual([{ file: "src/a.ts", lines: [2] }, { file: "src/b.ts", lines: [1] }]);
+    expect(await graphBlockFor(again, dir, fake)).toContain("code graph: result gr-ab12cd");
+  });
+  it("lineNumberedArgs turns -l/-c into -n -H and refuses -L/-q", () => {
+    expect(lineNumberedArgs(["-rl", "foo", "src"])).toEqual(["-n", "-H", "-r", "foo", "src"]);
+    expect(lineNumberedArgs(["--count", "-e", "-c", "src"])).toEqual(["-n", "-H", "-e", "-c", "src"]);
+    expect(lineNumberedArgs(["-rn", "foo"])).toBeNull();
+    expect(lineNumberedArgs(["-rL", "foo"])).toBeNull();
   });
 });

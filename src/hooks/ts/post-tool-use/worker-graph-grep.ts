@@ -12,7 +12,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { isWorkerSession } from "../lib/worker-session.js";
-import { daemonGraphQuery, graphBlockFor, grepResponseText } from "../lib/graph-grep.js";
+import { daemonGraphQuery, graphBlockFor, grepResponseText, grepToolRerunArgs, listedFiles, matchLocations, rerunSearch } from "../lib/graph-grep.js";
 
 async function main(): Promise<void> {
   if (!isWorkerSession() || process.env.PAI_GRAPH_GREP_AUGMENT === "0") return;
@@ -27,7 +27,14 @@ async function main(): Promise<void> {
   const path = typeof j.tool_input?.path === "string" ? j.tool_input.path : undefined;
   let defaultFile: string | undefined;
   try { if (path && statSync(path).isFile()) defaultFile = path; } catch { /* a directory or missing */ }
-  const block = await graphBlockFor(text, j.cwd ?? process.cwd(), daemonGraphQuery, defaultFile);
+  const cwd = j.cwd ?? process.cwd();
+  let source = text;
+  if (matchLocations(text, defaultFile).length === 0) {
+    // files_with_matches / count: no lines. Repeat the search with line numbers on exactly those files.
+    const args = grepToolRerunArgs(j.tool_input, listedFiles(text, cwd));
+    source = args ? rerunSearch("rg", args, cwd) : "";
+  }
+  const block = await graphBlockFor(source, cwd, daemonGraphQuery, defaultFile);
   if (!block) return;
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: block } }) + "\n");
 }
