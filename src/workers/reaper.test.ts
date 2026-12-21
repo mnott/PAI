@@ -223,9 +223,23 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses ends a re-parented driver and its n
     };
     driver(id, "mine");
     driver(`${id}-other`, "foreign");
-    for (let i = 0; i < 50 && psLines().length < 4; i++) await new Promise((r) => setTimeout(r, 100));
-    expect(psLines().filter((l) => l.includes("-mine")).length).toBeGreaterThanOrEqual(1);
-    await reapWorkerProcesses({ rootPid: process.pid, id }, () => undefined, 300);
+    // both drivers must be re-parented to init (their launching sh gone) before the reap: until then the foreign one is
+    // still a descendant of this process and a root-descendant sweep would rightly take it
+    const orphaned = (): boolean => {
+      const rows = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK) && l.includes("perl"));
+      const tags = ["-mine", "-foreign"].map((t) => rows.filter((l) => l.includes(t)));
+      return tags.every((r) => r.length >= 1 && r.every((l) => l.trim().split(/\s+/)[1] === "1"));
+    };
+    for (let i = 0; i < 100 && !orphaned(); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(orphaned()).toBe(true);
+    // "mine" is rooted at a dummy process, not the vitest process that also launched the foreign driver
+    const root = spawn("sleep", ["25"], { detached: true, stdio: "ignore" });
+    root.unref();
+    try {
+      await reapWorkerProcesses({ rootPid: root.pid!, id }, () => undefined, 300);
+    } finally {
+      try { process.kill(root.pid!, "SIGKILL"); } catch { /* gone */ }
+    }
     await new Promise((r) => setTimeout(r, 300));
     const left = psLines();
     expect(left.filter((l) => l.includes("-mine"))).toEqual([]);
