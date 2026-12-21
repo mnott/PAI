@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nowStamp, type WorkerStatus } from "./status.js";
 import { computePulses, PULSE_ENDING, repeatCount, type PulseDeps, type PulseState } from "./tree-pulse.js";
 import { runPulseTick, runSupervisionTick, supervisionEventsPath, type PushTarget } from "./supervision.js";
+import { computeBehaviourFlags } from "./behaviour-digest.js";
 import { supervisionPass } from "../daemon/daemon/scheduler.js";
 
 const NOW = Date.parse("2026-12-21T12:00:00");
@@ -243,5 +244,72 @@ describe("bench start failures (supervision tick)", () => {
     const slow = (id: string, at: number) => bf(id, "k4", at, { ended: nowStamp(new Date(at + 5 * MIN)) });
     await tick([slow("a", NOW - 20 * MIN), slow("b", NOW - 10 * MIN), bf("c", "k5", NOW - 9 * MIN, { benchGo: false }), bf("d", "k5", NOW - 8 * MIN, { benchGo: false })], sent);
     expect(sent).toEqual([]);
+  });
+});
+
+describe("behaviour digest", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "behaviour-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const bash = (t: number, command: string) => ({ ts: NOW + t * MIN, tool: "Bash", command });
+  const pollRecent = [bash(0, "sleep 45; cat /tmp/x.log"), ...[1, 2, 3, 4, 5].map((i) => bash(i, `F=/tmp/run${i}.log; cat $F`))];
+
+  it("the 14:17 sleep-poll pattern: exactly one flag, one BEHAVIOUR-FLAG ledger line, one event to the owning L0 session", async () => {
+    const pushed: Array<{ to: string | null; text: string }> = [];
+    const opts = {
+      statuses: [w("p1")],
+      now: new Date(NOW),
+      reroute: false,
+      behaviour: { recent: () => pollRecent },
+      push: async (_d: string, t: PushTarget, ev: { text: string }) => (pushed.push({ to: t.claudeSession, text: ev.text }), true),
+    };
+    const r = await runSupervisionTick(dir, opts as never);
+    const ev = r.events.filter((e) => e.kind === "behaviour");
+    expect(ev).toHaveLength(1);
+    expect(ev[0].session).toBe("S0");
+    expect(ev[0].text).toContain("p1");
+    expect(ev[0].text).toContain("sleep 45; cat /tmp/x.log");
+    expect(ev[0].text).toContain("pai worker wait-file");
+    expect(pushed.filter((p) => p.text.includes("sleep-poll"))).toHaveLength(1);
+    expect(pushed[0].to).toBe("S0");
+    const ledger = readFileSync(join(dir, "ledger.log"), "utf8").split("\n").filter((l) => l.includes("BEHAVIOUR-FLAG"));
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toContain("kind=sleep-poll");
+    // 10-minute gate and 30-minute dedup: the same pattern 11 and 12 minutes later flags nothing new
+    const again = await runSupervisionTick(dir, { ...opts, now: new Date(NOW + 11 * MIN) } as never);
+    expect(again.events.filter((e) => e.kind === "behaviour")).toHaveLength(0);
+  });
+
+  it("clean worker: no event, no ledger line; bench worker is exempt from heavy-during-bench", async () => {
+    const clean = [bash(0, "git status"), { ts: NOW, tool: "Edit", file: "/x/a.ts" }];
+    const opts = { statuses: [w("c1")], now: new Date(NOW), reroute: false, behaviour: { recent: () => clean }, push: async () => true };
+    const r = await runSupervisionTick(dir, opts as never);
+    expect(r.events.filter((e) => e.kind === "behaviour")).toHaveLength(0);
+    const flags = computeBehaviourFlags(
+      [
+        { id: "b", label: "m bench", session: "S0", isBench: true, recent: [bash(0, "npx vitest run")] },
+        { id: "n", label: "task", session: "S0", isBench: false, recent: [bash(0, "npx vitest run")] },
+      ],
+      { benchActive: true, nowMs: NOW }
+    );
+    expect(flags.map((f) => `${f.worker}:${f.kind}`)).toEqual(["n:heavy-during-bench"]);
+    expect(computeBehaviourFlags([{ id: "n", label: "t", session: "S0", isBench: false, recent: [bash(0, "npx vitest run")] }], { benchActive: false, nowMs: NOW })).toEqual([]);
+  });
+
+  it("repeat, detach and outside-worktree; lines clipped to 120 chars, max 4", () => {
+    const long = "echo " + "x".repeat(200);
+    const f = computeBehaviourFlags(
+      [{ id: "r", label: "t", session: "S0", isBench: false, worktree: "/wt/a", recent: [bash(0, long), bash(1, long), bash(2, long), bash(3, "nohup foo &"), { ts: NOW, tool: "Write", file: "/other/z.ts" }, { ts: NOW, tool: "Edit", file: "/wt/a/ok.ts" }] }],
+      { benchActive: false, nowMs: NOW }
+    );
+    expect(f.map((x) => x.kind).sort()).toEqual(["detach", "outside-worktree", "repeat"]);
+    for (const x of f) {
+      expect(x.lines.length).toBeLessThanOrEqual(4);
+      for (const l of x.lines) expect(l.length).toBeLessThanOrEqual(120);
+    }
+    expect(f.find((x) => x.kind === "outside-worktree")!.lines).toEqual(["Write /other/z.ts"]);
   });
 });
