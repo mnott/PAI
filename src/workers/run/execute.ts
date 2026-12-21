@@ -15,7 +15,7 @@ import { appendLedger } from "../ledger.js";
 import { parentInfo } from "../endreason.js";
 import { eventsPath, ledgerPath } from "../paths.js";
 import { type WorkerStatus, newWorkerId, loadStatus, saveStatus, nowStamp, markStartFailed, selfProcStart } from "../status.js";
-import { resolveSession, resolveSpawnerSession } from "../scope.js";
+import { resolveOwnerSession, resolveSpawnerSession } from "../scope.js";
 import { runImageCapability } from "../engines/image.js";
 import { resolveHostSession } from "../pane.js";
 import { paneTitle } from "../pane-title.js";
@@ -236,9 +236,9 @@ async function executeCliEngineRun(a: CodexArgs | OpencodeArgs, spec: CliEngineR
   // a continuation anchors its pane to the run it repeats when this process has no terminal of its own
   const term = (restart && a.fallThroughOf ? loadStatus(logDir, a.fallThroughOf)?.term : undefined) || (await resolveHostSession()).term;
   const paneVerified = await requireVisiblePane(logDir, config, wid, term, systemWaiver, false, ledgerPath(logDir), restart);
-  const session = resolveSession(term);
   const originSt = restart && a.fallThroughOf ? loadStatus(logDir, a.fallThroughOf) : null;
   const spawnerSession = resolveSpawnerSession(logDir, cwd, process.env);
+  const session = resolveOwnerSession(term, spawnerSession, { logDir });
 
   let worktree: WorktreeInfo | null = null;
   if (worktreeWanted(a.worktreeFlag, { cwd, allowedTools: parsed.allowedTools })) {
