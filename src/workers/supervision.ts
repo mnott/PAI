@@ -55,6 +55,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { writeFileAtomic } from "../config/atomic-file.js";
 import { dirname, join } from "node:path";
+import type { PaneRunStatus } from "./pane-run.js";
 import { isChatPane, isHarnessRun, loadStatusesCached, nowStamp, ownsPidCached, type WorkerStatus } from "./status.js";
 import { getProviderOrNative, isLocalProvider, readWorkersSection } from "./config.js";
 import { itermForClaudeSession, itermUuid } from "./scope.js";
@@ -90,7 +91,7 @@ import { escalateIfDue } from "./ask.js";
 import { checkLoops, type LoopDeps } from "./loop-watch.js";
 import { activeMsOf, frozenSince, ownMsOf, readFreeze } from "./freeze.js";
 import { sayToWorker } from "./operator.js";
-import { computePulses, PULSE_EVERY_MS, type FreezeInfo, type PulseDeps } from "./tree-pulse.js";
+import { computePulses, isWaitLoop, PULSE_EVERY_MS, type FreezeInfo, type PanePulseInfo, type PulseDeps } from "./tree-pulse.js";
 import { detectSleepGap, monoNow, wallNow } from "./sleep-clock.js";
 import { readSchedFile, type SchedSnapshot } from "../router/scheduler.js";
 import { yieldToLoop } from "./yield.js";
@@ -726,7 +727,7 @@ export interface TickOptions {
   /** Injectable messenger for the digest pass (tests); default the live run messenger. */
   digest?: { msg?: Pick<Messenger, "toSession"> };
   /** Tree progress pulse (tree-pulse.ts): deps (blocker, lastProgress) enable the pass; say delivers to an L1 (default: pai worker say); freeze overrides the live marker. */
-  pulse?: { deps?: PulseDeps; say?: (logDir: string, id: string, text: string) => Promise<unknown>; freeze?: FreezeInfo | null };
+  pulse?: { deps?: PulseDeps; say?: (logDir: string, id: string, text: string) => Promise<unknown>; freeze?: FreezeInfo | null; /** pane-run entries (default: the real registry) */ panes?: PaneRunStatus[]; paneLogDir?: string };
 }
 
 export interface TickResult {
@@ -913,7 +914,19 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
       freeze = null;
     }
     const say = opts.pulse?.say ?? sayToWorker;
-    for (const p of computePulses(statuses, pulseDeps, state, now.getTime(), { ownerKey: ownershipKey, freeze })) {
+    const panes: PanePulseInfo[] = [];
+    try {
+      const { awaitedState, loadPaneRunStatuses, paneLastOutputMs, paneRunLogDir } = await import("./pane-run.js"); // lazy: pane-run pulls in the router (import cycle)
+      for (const pr of opts.pulse?.panes ?? loadPaneRunStatuses(opts.pulse?.paneLogDir ?? paneRunLogDir(), now.getTime())) {
+        const owner = pr.spawnerSession ?? pr.session;
+        if (pr.state !== "running" || !owner) continue;
+        const aw = isWaitLoop(pr.command) ? awaitedState(pr.command, statuses) : { ended: null };
+        panes.push({ id: pr.id, label: pr.label, command: pr.command, startedMs: pr.startedMs, lastOutputMs: paneLastOutputMs(pr), owner, awaitedEnded: aw.ended, awaited: "awaited" in aw ? aw.awaited : undefined });
+      }
+    } catch {
+      // an unreadable pane registry never stops the pulse
+    }
+    for (const p of computePulses(statuses, pulseDeps, state, now.getTime(), { ownerKey: ownershipKey, freeze, panes })) {
       if (p.via === "l1") {
         await say(logDir, p.target, p.text).catch(() => undefined);
         continue;

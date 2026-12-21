@@ -79,6 +79,27 @@ export interface FreezeInfo {
   reason?: string;
 }
 
+/** A session's background run (`pai pane run`) as a pulse subject. */
+export interface PanePulseInfo {
+  id: string;
+  label: string;
+  command?: string;
+  startedMs: number;
+  /** Last output (the pane log's mtime); null = none known. */
+  lastOutputMs: number | null;
+  /** Owning session key (spawnerSession, else the session name). */
+  owner: string;
+  /** For a wait loop: whether the awaited thing has already ended (null = not known / not a wait loop). */
+  awaitedEnded?: boolean | null;
+  awaited?: string;
+}
+
+/** A command that waits: `while … pgrep|sleep`, `until …`, `pai worker wait…`. */
+export function isWaitLoop(command: string | undefined): boolean {
+  if (!command) return false;
+  return /\bpai\s+worker\s+wait/.test(command) || (/\b(?:while|until)\b/.test(command) && /\b(?:pgrep|sleep)\b|\bkill\s+-0\b/.test(command)) || /\buntil\b/.test(command);
+}
+
 const isLive = (s: WorkerStatus): boolean => s.state === "running" || s.state === "queued";
 const stampMs = (ts: string | undefined): number | null => {
   if (!ts) return null;
@@ -159,7 +180,7 @@ export function computePulses(
   deps: PulseDeps,
   state: PulseState,
   now: number,
-  opts: { ownerKey?: (s: WorkerStatus) => string | null; freeze?: FreezeInfo | null } = {}
+  opts: { ownerKey?: (s: WorkerStatus) => string | null; freeze?: FreezeInfo | null; panes?: PanePulseInfo[] } = {}
 ): Pulse[] {
   const pulseAt = (state.pulseAt ??= {});
   const ownerKey = opts.ownerKey ?? ((s) => s.spawnerSession ?? s.session?.id ?? null);
@@ -192,6 +213,30 @@ export function computePulses(
     out.push({ key: t.key, via: t.via, target: t.target, text: lines.join("\n"), worker: t.members[0].id });
   }
   for (const k of Object.keys(pulseAt)) if (k.startsWith("l1:") || k.startsWith("session:")) if (!seenKeys.has(k)) delete pulseAt[k];
+
+  // pane runs (`pai pane run`): alive >= SILENT_MS with no output -> ask the owning session
+  const livePaneKeys = new Set<string>();
+  for (const pr of opts.panes ?? []) {
+    const key = `pane:${pr.id}`;
+    livePaneKeys.add(key);
+    const silentMs = now - Math.max(pr.startedMs, pr.lastOutputMs ?? 0);
+    if (silentMs <= SILENT_MS) {
+      delete pulseAt[key];
+      continue;
+    }
+    if (pulseAt[key] !== undefined && now - pulseAt[key] < REPEAT_MS) continue;
+    pulseAt[key] = now;
+    const cmd = (pr.command ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+    const lines = [`What's happening? Background run ${pr.id} "${pr.label}" has run ${mins(now - pr.startedMs)}m with no output for ${mins(silentMs)}m.`, `Command: ${cmd || "?"}`];
+    if (isWaitLoop(pr.command)) {
+      if (pr.awaitedEnded === true) lines.push(`It is a wait loop and ${pr.awaited ?? "what it waits for"} has ALREADY ENDED: the loop will never finish by itself. Stop it and act on the result.`);
+      else if (pr.awaitedEnded === false) lines.push(`It is a wait loop; ${pr.awaited ?? "what it waits for"} is still running.`);
+      else lines.push("It is a wait loop; what it waits for is not known (a pgrep -f pattern that appears in the loop's own command line matches itself forever).");
+    }
+    lines.push(PULSE_ENDING);
+    out.push({ key, via: "session", target: pr.owner, worker: pr.id, text: lines.join("\n") });
+  }
+  for (const k of Object.keys(pulseAt)) if (k.startsWith("pane:") && !livePaneKeys.has(k)) delete pulseAt[k];
 
   const f = opts.freeze;
   if (f) {

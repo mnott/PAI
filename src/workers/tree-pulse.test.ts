@@ -106,4 +106,27 @@ describe("supervision tick pulse", () => {
     expect(r2.events.filter((e) => e.kind === "pulse")).toHaveLength(0);
     expect(said).toEqual(["l1"]);
   });
+
+  it("pane run silent >= 5 min: pulse to the owner with label, command and ended wait target; repeat gate", () => {
+    const cmd = 'zsh -c \'while pgrep -f "pai worker merge 20261221-105825-59245" >/dev/null; do sleep 5; done; echo x\'';
+    const pane = { id: "pane-1", label: "After merge", command: cmd, startedMs: NOW - 18 * MIN, lastOutputMs: null, owner: "S0", awaitedEnded: true, awaited: "worker 20261221-105825-59245 (done)" };
+    const st: PulseState = {};
+    const p = computePulses([], deps({}), st, NOW, { panes: [pane] });
+    expect(p).toHaveLength(1);
+    expect(p[0].via).toBe("session");
+    expect(p[0].target).toBe("S0");
+    expect(p[0].text).toContain('"After merge" has run 18m with no output for 18m');
+    expect(p[0].text).toContain("pgrep -f");
+    expect(p[0].text).toContain("ALREADY ENDED");
+    expect(computePulses([], deps({}), st, NOW + 3 * MIN, { panes: [pane] })).toEqual([]);
+    expect(computePulses([], deps({}), st, NOW + 6 * MIN, { panes: [pane] })).toHaveLength(1);
+    // recent output resets
+    expect(computePulses([], deps({}), st, NOW + 7 * MIN, { panes: [{ ...pane, lastOutputMs: NOW + 6 * MIN }] })).toEqual([]);
+    expect(st.pulseAt?.["pane:pane-1"]).toBeUndefined();
+  });
+
+  it("pane run with recent output: no pulse", () => {
+    const pane = { id: "pane-2", label: "x", command: "sleep 1", startedMs: NOW - 30 * MIN, lastOutputMs: NOW - 1 * MIN, owner: "S0" };
+    expect(computePulses([], deps({}), {}, NOW, { panes: [pane] })).toEqual([]);
+  });
 });
