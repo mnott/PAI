@@ -56,7 +56,7 @@ export function matchLocations(output: string, defaultFile?: string): MatchLoc[]
     byFile.set(file, set);
     if (isImportLine(text)) imports.set(file, (imports.get(file) ?? new Set<number>()).add(n));
   }
-  return [...byFile].map(([file, lines]) => {
+  return [...byFile].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([file, lines]) => {
     const imp = imports.get(file);
     return { file, lines: [...lines].sort((a, b) => a - b), ...(imp ? { importLines: [...imp].sort((a, b) => a - b) } : {}) };
   });
