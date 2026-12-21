@@ -156,6 +156,20 @@ describe("a slow start against the smoke's window", () => {
     expect(Date.now() - t0).toBeGreaterThanOrEqual(1_500);
   }, 30_000);
 
+  it("the did-not-start error names the phase the child was stuck in", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "smoke-phase-"));
+    dirs.push(dir);
+    const phaseSpawn = ((bin: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv; outPath: string }) => {
+      void bin; void args;
+      const f = o.env.PAI_START_PHASE_FILE!;
+      writeFileSync(f, `${Date.now() - 900} cli-ready\n${Date.now() - 800} budget-probe\n`); // the child entered budget-probe and never left
+      const child = spawn("/bin/sh", ["-c", "sleep 10"], { detached: true, stdio: "ignore" });
+      child.unref();
+      return child.pid ?? process.pid;
+    }) as typeof import("./reroute.js").spawnSession;
+    await expect(startDetachedWorker(join(dir, "logs"), ["x"], { cwd: dir, env: {}, timeoutMs: 600, start: phaseSpawn, load: { load: 1, cores: 16 } })).rejects.toThrow(/stuck in phase "budget-probe" for \d/);
+  }, 30_000);
+
   it("a start that announces inside its window is ok even when the run itself ends late (housekeeping off)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "smoke-window-ok-"));
     dirs.push(dir);
