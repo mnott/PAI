@@ -5,6 +5,8 @@
  * lines verbatim and a suggested action. No I/O: supervision feeds it the recent calls.
  */
 
+import { scratchDir } from "./scratch.js";
+
 export type BehaviourKind = "sleep-poll" | "repeat" | "heavy-during-bench" | "detach" | "outside-worktree" | "identical-loop";
 
 /** Consecutive identical tool calls that make a loop. */
@@ -53,6 +55,8 @@ const HEAVY_RES: RegExp[] = [
   /\btsdown\b/,
   /\bswift\s+build\b|\bxcodebuild\b|\bcargo\s+build\b/,
 ];
+/** Commands that only mention a heavy tool in their text (ledger entries, commits, echo): they run nothing. */
+const NOT_HEAVY_RE = /^(pai\s+(tests|worker|issue)\b|git\s+(commit|log|add)\b|echo\b)/;
 const DETACH_RE = /\b(nohup|setsid|tmux)\b|(^|[^&])&\s*$/;
 
 const clip = (s: string): string => {
@@ -113,7 +117,7 @@ export function computeBehaviourFlags(workers: BehaviourWorker[], ctx: { benchAc
     }
 
     if (ctx.benchActive && !w.isBench) {
-      const heavy = cmds.filter((c) => HEAVY_RES.some((re) => re.test(c)));
+      const heavy = cmds.filter((c) => !NOT_HEAVY_RE.test(readPart(c)) && HEAVY_RES.some((re) => re.test(c)));
       if (heavy.length) flag("heavy-during-bench", heavy, "a benchmark is running: this load skews it; `pai worker say " + w.id + "` to hold off, or stop it");
     }
 
@@ -122,8 +126,15 @@ export function computeBehaviourFlags(workers: BehaviourWorker[], ctx: { benchAc
 
     if (w.worktree) {
       const wt = w.worktree.replace(/\/+$/, "");
+      const roots = [wt, scratchDir(w.id).replace(/\/+$/, "")];
+      const tmp = process.env.TMPDIR?.replace(/\/+$/, "");
+      if (tmp && tmp.includes(`/pai-scratch/${w.id}`)) roots.push(tmp);
+      const inside = (f: string): boolean =>
+        roots.some((d) => f === d || f.startsWith(d + "/")) ||
+        f.replace(/^\/private(?=\/)/, "").startsWith(scratchDir(w.id).replace(/^\/private(?=\/)/, "") + "/") ||
+        f.includes(`/pai.noindex/pai-scratch/${w.id}/`);
       const outside = w.recent
-        .filter((r) => (r.tool === "Edit" || r.tool === "Write") && r.file && r.file.startsWith("/") && r.file !== wt && !r.file.startsWith(wt + "/"))
+        .filter((r) => (r.tool === "Edit" || r.tool === "Write") && r.file && r.file.startsWith("/") && !inside(r.file))
         .map((r) => `${r.tool} ${r.file}`);
       if (outside.length) flag("outside-worktree", outside, "edit outside its worktree: `pai worker say " + w.id + "` to keep to the worktree, or stop it");
     }

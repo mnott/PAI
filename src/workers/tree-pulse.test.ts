@@ -6,6 +6,7 @@ import { nowStamp, type WorkerStatus } from "./status.js";
 import { computePulses, PULSE_ENDING, repeatCount, type PulseDeps, type PulseState } from "./tree-pulse.js";
 import { runPulseTick, runSupervisionTick, supervisionEventsPath, type PushTarget } from "./supervision.js";
 import { computeBehaviourFlags } from "./behaviour-digest.js";
+import { scratchDir } from "./scratch.js";
 import { supervisionPass } from "../daemon/daemon/scheduler.js";
 
 const NOW = Date.parse("2026-12-21T12:00:00");
@@ -331,5 +332,22 @@ describe("behaviour digest", () => {
       for (const l of x.lines) expect(l.length).toBeLessThanOrEqual(120);
     }
     expect(f.find((x) => x.kind === "outside-worktree")!.lines).toEqual(["Write /other/z.ts"]);
+  });
+
+  it("pai tests keep (ledger text mentioning vitest) is not heavy-during-bench", () => {
+    const cmd = 'pai tests keep src/workers/tree-pulse.test.ts --kind a --evidence "npx vitest run, npm run build, tsx x.ts"';
+    const mk = (c: string) => computeBehaviourFlags([{ id: "n", label: "t", session: "S0", isBench: false, recent: [{ ts: NOW, tool: "Bash", command: c }] }], { benchActive: true, nowMs: NOW });
+    expect(mk(cmd)).toEqual([]);
+    expect(mk("npx vitest run").map((x) => x.kind)).toEqual(["heavy-during-bench"]);
+  });
+
+  it("outside-worktree ignores the worker's own scratch dir and .pai-scratch, flags the main checkout", () => {
+    const own = `${scratchDir("w9")}/fix.py`;
+    const mk = (file: string) => computeBehaviourFlags([{ id: "w9", label: "t", session: "S0", isBench: false, worktree: "/wt/a", recent: [{ ts: NOW, tool: "Write", file }] }], { benchActive: false, nowMs: NOW });
+    expect(mk(own)).toEqual([]);
+    expect(mk("/var/folders/43/x/T/pai.noindex/pai-scratch/w9/fix.py")).toEqual([]);
+    expect(mk("/wt/a/.pai-scratch/p.ts")).toEqual([]);
+    expect(mk(`${scratchDir("other")}/fix.py`).map((x) => x.kind)).toEqual(["outside-worktree"]);
+    expect(mk("/main/checkout/src/a.ts").map((x) => x.kind)).toEqual(["outside-worktree"]);
   });
 });
