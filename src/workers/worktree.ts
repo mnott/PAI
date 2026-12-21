@@ -2387,6 +2387,7 @@ async function mergeWorkerInner(
     const cfg = opts.merge ?? mergeSettings();
     mergeCommit = git(st.cwd, ["rev-parse", "HEAD"]);
     related = runRelatedTests(st.cwd, oldHead, { ...cfg }, git, undefined, undefined, logDir, id);
+    if (related.timing) mergePhases.set(id, { tsc: related.timing.tscSec, tests: related.timing.testsSec });
     appendLedger(ledgerPath(logDir), "WORKER-MERGE-TESTS", {
       id,
       status: related.status,
@@ -2672,7 +2673,23 @@ async function rebuildOtherRepo(logDir: string, id: string, target: string, buil
  * daemon's pid/start time must change within the window (its own watcher), or this command restarts it itself —
  * tonight (2026-11-16) the watcher missed a build and the line still claimed a self-restart.
  */
-async function rebuildDist(
+/** Per-phase seconds of one merge, collected across the gate and the rebuild for the WORKER-MERGE-TIMING ledger line. */
+const mergePhases = new Map<string, { tsc?: number; tests?: number; build?: number; smoke?: number; restart?: number }>();
+
+async function rebuildDist(logDir: string, id: string, target: string, oldHead: string, opts: Parameters<typeof rebuildDistInner>[4]): Promise<string | null> {
+  try {
+    return await rebuildDistInner(logDir, id, target, oldHead, opts);
+  } finally {
+    const p = mergePhases.get(id);
+    mergePhases.delete(id);
+    if (p) {
+      const f = (n?: number) => (n === undefined ? "-" : String(n));
+      appendLedger(ledgerPath(logDir), "WORKER-MERGE-TIMING", { id, tsc: f(p.tsc), tests: f(p.tests), build: f(p.build), smoke: f(p.smoke), restart: f(p.restart) });
+    }
+  }
+}
+
+async function rebuildDistInner(
   logDir: string,
   id: string,
   target: string,
@@ -2711,6 +2728,9 @@ async function rebuildDist(
     res = { ok: false, ms: 0, tail: (e as Error).message };
   }
   appendLedger(ledgerPath(logDir), "WORKER-MERGE-BUILD", { id, ok: String(res.ok), ms: res.ms, tail: res.tail.replace(/\s+/g, " ").slice(-300) });
+  const phase = mergePhases.get(id) ?? {};
+  mergePhases.set(id, phase);
+  phase.build = Math.round(res.ms / 1000);
   if (res.ok) {
     // smoke start BEFORE the daemon restarts on the new build: a build that cannot start a worker (2026-11-19, toolFold)
     // is reverted and dist rebuilt from the old tree first, so the restart below only ever sees working code
@@ -2718,6 +2738,7 @@ async function rebuildDist(
     const smoke = opts.smoke ?? (opts.build === undefined ? async (cwd: string) => (await import("./smoke-start.js")).smokeStart({ cwd }) : null);
     if (smoke) {
       const sm = await smoke(target).catch((e: unknown): SmokeStartResult => ({ ok: false, ms: 0, error: e instanceof Error ? e.message : String(e) }));
+      phase.smoke = Math.round(sm.ms / 1000);
       // the bound covers the run only; a long queue for the machine-wide test slot is reported as wait, not time
       if (sm.ok) smokeNote = `${sm.note ? `${sm.note}\n` : ""}smoke start: ok (run ${(sm.ms / 1000).toFixed(1)} s${sm.waitedMs ? `, waited ${(sm.waitedMs / 1000).toFixed(1)} s for the test slot` : ""})\n`;
       else {
@@ -2736,6 +2757,7 @@ async function rebuildDist(
         revertMergeAfterSmokeFail(`smoke start failed: ${err}`, `merge reverted${tail.replace(/^; /, "")}`);
       }
     }
+    const restartT0 = Date.now();
     let line = "build: ok (dist rebuilt; the daemon restarts itself on the new build, the router swaps gaplessly within ~30 s)";
     try {
       const v = verifyRestart();
@@ -2757,6 +2779,7 @@ async function rebuildDist(
         return (opts.build ?? defaultBuild)(target).ok;
       };
       const g = opts.restartGate !== undefined ? await opts.restartGate(logDir, distDir) : await gatePrepared(logDir, distDir, prepared ?? { prevKept: false, runtimesUpBefore: [] }, revertAndRebuild);
+      phase.restart = Math.round((Date.now() - restartT0) / 1000);
       if (g === null || g.ok) {
         return g === null ? line : `${line}\n${g.line}`;
       }
