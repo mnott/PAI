@@ -91,7 +91,9 @@ import { escalateIfDue } from "./ask.js";
 import { checkLoops, type LoopDeps } from "./loop-watch.js";
 import { activeMsOf, frozenSince, ownMsOf, readFreeze } from "./freeze.js";
 import { sayToWorker } from "./operator.js";
-import { computePulses, isWaitLoop, PULSE_EVERY_MS, type FreezeInfo, type PanePulseInfo, type PulseDeps } from "./tree-pulse.js";
+import { appendLedger } from "./ledger.js";
+import { ledgerPath } from "./paths.js";
+import { computePulses, isWaitLoop, PULSE_EVERY_MS, type FreezeInfo, type PanePulseInfo, type Pulse, type PulseDeps } from "./tree-pulse.js";
 import { detectSleepGap, monoNow, wallNow } from "./sleep-clock.js";
 import { readSchedFile, type SchedSnapshot } from "../router/scheduler.js";
 import { yieldToLoop } from "./yield.js";
@@ -615,6 +617,8 @@ export function markDelivered(state: SupervisionState, events: SupervisionEvent[
 export interface PushTarget {
   claudeSession: string | null;
   iterm: string | null;
+  /** The session's AIBroker name: the fallback when no pane resolves (a freezer is known by name only). */
+  name?: string | null;
 }
 
 export type PushFn = (logDir: string, target: PushTarget, ev: SupervisionEvent) => Promise<boolean>;
@@ -629,7 +633,7 @@ export type PushFn = (logDir: string, target: PushTarget, ev: SupervisionEvent) 
 export const aibrokerPush: PushFn = async (logDir, target, ev) => {
   const raw =
     target.iterm ?? (target.claudeSession ? itermForClaudeSession(logDir, target.claudeSession) : null);
-  const iterm = raw ? bareItermUuid(raw) : null;
+  const iterm = (raw ? bareItermUuid(raw) : null) ?? (target.name || null); // AIBroker resolves a session name too
   if (!iterm) {
     logSkip(logDir, ev.session, ev, raw ? `target  is not an iTerm2 session UUID` : "no pane resolved for the owning session");
     return false;
@@ -906,47 +910,8 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
   }
 
   // tree progress pulse, its own 3-minute gate: an L1 target is said to (pai worker say), an L0 session gets an urgent "pulse" event
-  const pulseDeps = opts.pulse?.deps ?? null; // deps come from the daemon scheduler (realPulseDeps)
-  if (pulseDeps && now.getTime() - (state.pulseTickAt ?? 0) >= PULSE_EVERY_MS) {
-    state.pulseTickAt = now.getTime();
-    let freeze: FreezeInfo | null = null;
-    try {
-      freeze = opts.pulse && "freeze" in opts.pulse ? (opts.pulse.freeze ?? null) : readFreeze();
-    } catch {
-      freeze = null;
-    }
-    const say = opts.pulse?.say ?? sayToWorker;
-    const panes: PanePulseInfo[] = [];
-    try {
-      const { awaitedState, loadPaneRunStatuses, paneLastOutputMs, paneRunLogDir } = await import("./pane-run.js"); // lazy: pane-run pulls in the router (import cycle)
-      for (const pr of opts.pulse?.panes ?? loadPaneRunStatuses(opts.pulse?.paneLogDir ?? paneRunLogDir(), now.getTime())) {
-        const owner = pr.spawnerSession ?? pr.session;
-        if (pr.state !== "running" || !owner) continue;
-        const aw = isWaitLoop(pr.command) ? awaitedState(pr.command, statuses) : { ended: null };
-        panes.push({ id: pr.id, label: pr.label, command: pr.command, startedMs: pr.startedMs, lastOutputMs: paneLastOutputMs(pr), owner, awaitedEnded: aw.ended, awaited: "awaited" in aw ? aw.awaited : undefined });
-      }
-    } catch {
-      // an unreadable pane registry never stops the pulse
-    }
-    for (const p of computePulses(statuses, pulseDeps, state, now.getTime(), { ownerKey: ownershipKey, freeze, panes })) {
-      if (p.via === "l1") {
-        await say(logDir, p.target, p.text).catch(() => undefined);
-        continue;
-      }
-      const owner = byId.get(p.worker);
-      pending.push({
-        id: `${p.worker}#pulse@${now.getTime()}`,
-        ts: nowStamp(now),
-        kind: "pulse",
-        worker: p.worker,
-        label: owner?.label ?? "",
-        session: p.target,
-        rc: null,
-        stalledMin: null,
-        text: p.text,
-      });
-    }
-  }
+  const pulseMeta = new Map<string, Pulse>();
+  pending.push(...(await pulsePass(logDir, statuses, state, now, opts, pulseMeta, false)));
 
   // instruction expectations (`pai worker say --expect`): real-time deadline, verdict to the sender
   try {
@@ -995,16 +960,7 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
       appendDigest(logDir, ev.session, ev.text, now.getTime());
       continue;
     }
-    const target: PushTarget = {
-      claudeSession: ev.session || owner?.spawnerSession || null,
-      iterm: owner?.session?.id ?? null,
-    };
-    let ok = false;
-    try {
-      ok = await push(logDir, target, ev);
-    } catch {
-      ok = false;
-    }
+    const ok = await pushEvent(logDir, ev, owner, push, pulseMeta.get(ev.id));
     if (ok) {
       pushed.push(ev);
       appendPushReceipt(logDir, ev);
@@ -1020,6 +976,122 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
   await yieldToLoop();
   await flushDigests(logDir, statuses, now.getTime(), opts.digest);
   return { events: written, pushed };
+}
+
+/** Best-effort ledger line of the pulse path (PULSE-COMPUTED / PULSE-DELIVERED): a pulse is never invisible, a ledger failure never stops it. */
+function pulseLedger(logDir: string, event: string, kv: Record<string, string | number | null | undefined>, now: Date): void {
+  try {
+    appendLedger(ledgerPath(logDir), event, kv, now);
+  } catch {
+    // the ledger is the record, not the delivery
+  }
+}
+
+/** Push one event to its owner. A pulse (meta given) may name a session that is not its worker's (the freezer) and always leaves a PULSE-DELIVERED ledger line. */
+async function pushEvent(logDir: string, ev: SupervisionEvent, owner: WorkerStatus | undefined, push: PushFn, meta?: Pulse): Promise<boolean> {
+  const target: PushTarget = meta?.foreign
+    ? { claudeSession: null, iterm: null, name: meta.name ?? ev.session }
+    : { claudeSession: ev.session || owner?.spawnerSession || null, iterm: owner?.session?.id ?? null, name: meta?.name ?? owner?.session?.name ?? null };
+  let ok = false;
+  let error: string | undefined;
+  try {
+    ok = await push(logDir, target, ev);
+  } catch (e) {
+    ok = false;
+    error = e instanceof Error ? e.message : String(e);
+  }
+  if (ev.kind === "pulse") pulseLedger(logDir, "PULSE-DELIVERED", { key: meta?.key, to: ev.session, via: "session", worker: ev.worker, result: ok ? "ok" : "error", ...(ok ? {} : { error: error ?? "not delivered (see supervision/skipped.log)" }) }, new Date());
+  return ok;
+}
+
+/**
+ * The pulse pass (tree-pulse.ts) behind its own 3-minute gate: every pulse is a PULSE-COMPUTED ledger line; an L1 is
+ * said to at once (PULSE-DELIVERED), an L0 session's pulse comes back as an urgent event for the caller to write and push.
+ * `frozen` = a machine-wide freeze is on: stopped and held workers are healthy and no tree subject; pane runs and the
+ * freezer pulse still count (2026-12-21: the daemon skipped the whole tick while frozen, so no pulse ever fired live).
+ */
+async function pulsePass(logDir: string, statuses: WorkerStatus[], state: SupervisionState, now: Date, opts: TickOptions, meta: Map<string, Pulse>, frozen: boolean): Promise<SupervisionEvent[]> {
+  const pulseDeps = opts.pulse?.deps ?? null; // deps come from the daemon scheduler (realPulseDeps)
+  if (!pulseDeps || now.getTime() - (state.pulseTickAt ?? 0) < PULSE_EVERY_MS) return [];
+  state.pulseTickAt = now.getTime();
+  let freeze: FreezeInfo | null = null;
+  try {
+    freeze = opts.pulse && "freeze" in opts.pulse ? (opts.pulse.freeze ?? null) : readFreeze();
+  } catch {
+    freeze = null;
+  }
+  const say = opts.pulse?.say ?? sayToWorker;
+  const panes: PanePulseInfo[] = [];
+  try {
+    const { awaitedState, loadPaneRunStatuses, paneLastOutputMs, paneRunLogDir } = await import("./pane-run.js"); // lazy: pane-run pulls in the router (import cycle)
+    for (const pr of opts.pulse?.panes ?? loadPaneRunStatuses(opts.pulse?.paneLogDir ?? paneRunLogDir(), now.getTime())) {
+      const owner = pr.spawnerSession ?? pr.session;
+      if (pr.state !== "running" || !owner) continue;
+      const aw = isWaitLoop(pr.command) ? awaitedState(pr.command, statuses) : { ended: null };
+      panes.push({ id: pr.id, label: pr.label, command: pr.command, startedMs: pr.startedMs, lastOutputMs: paneLastOutputMs(pr), owner, ...(pr.session ? { ownerName: pr.session } : {}), awaitedEnded: aw.ended, awaited: "awaited" in aw ? aw.awaited : undefined });
+    }
+  } catch {
+    // an unreadable pane registry never stops the pulse
+  }
+  const skip = frozen ? (s: WorkerStatus) => frozenSince(s.id) !== undefined || (s.state === "queued" && s.capacity?.held !== undefined) : undefined;
+  const byId = new Map(statuses.map((s) => [s.id, s]));
+  const out: SupervisionEvent[] = [];
+  for (const p of computePulses(statuses, pulseDeps, state, now.getTime(), { ownerKey: ownershipKey, freeze, panes, ...(skip ? { skip } : {}) })) {
+    pulseLedger(logDir, "PULSE-COMPUTED", { key: p.key, via: p.via, to: p.target, worker: p.worker, ...(frozen ? { frozen: 1 } : {}) }, now);
+    if (p.via === "l1") {
+      let error: string | undefined;
+      await say(logDir, p.target, p.text).catch((e: unknown) => void (error = e instanceof Error ? e.message : String(e)));
+      pulseLedger(logDir, "PULSE-DELIVERED", { key: p.key, to: p.target, via: "l1", result: error === undefined ? "ok" : "error", error }, now);
+      continue;
+    }
+    const ev: SupervisionEvent = {
+      id: `${p.worker}#pulse@${now.getTime()}`,
+      ts: nowStamp(now),
+      kind: "pulse",
+      worker: p.worker,
+      label: byId.get(p.worker)?.label ?? "",
+      session: p.target,
+      rc: null,
+      stalledMin: null,
+      text: p.text,
+      priority: "urgent",
+    };
+    meta.set(ev.id, p);
+    out.push(ev);
+  }
+  return out;
+}
+
+/**
+ * The supervision pass of a machine-wide freeze: ONLY the pulse pass. Frozen workers are healthy, so no stall, lost or
+ * escalation verdict is made — but a freeze that holds queued workers while nothing benchmarks, and a session's silent
+ * background run, are exactly what the operator otherwise has to ask about.
+ */
+export async function runPulseTick(logDir: string, opts: TickOptions = {}): Promise<TickResult> {
+  const now = opts.now ?? new Date();
+  const statuses = opts.statuses ?? loadStatusesCached(logDir);
+  const statePath = supervisionStatePath(logDir);
+  const loaded = loadSupervisionState(statePath);
+  const state = loaded.fresh ? baselineState(statuses) : loaded.state;
+  const meta = new Map<string, Pulse>();
+  const before = state.pulseTickAt;
+  const pending = await pulsePass(logDir, statuses, state, now, opts, meta, true);
+  if (state.pulseTickAt === before) return { events: [], pushed: [] }; // gate closed: nothing ran, nothing to save
+  const push = opts.push ?? aibrokerPush;
+  const events: SupervisionEvent[] = [];
+  const pushed: SupervisionEvent[] = [];
+  for (const ev of pending) {
+    if (!claimEvent(logDir, ev)) continue;
+    appendEventFile(logDir, ev);
+    events.push(ev);
+    if (await pushEvent(logDir, ev, statuses.find((s) => s.id === ev.worker), push, meta.get(ev.id))) {
+      pushed.push(ev);
+      appendPushReceipt(logDir, ev);
+    }
+  }
+  markDelivered(state, events);
+  saveSupervisionState(statePath, pruneState(state, statuses));
+  return { events, pushed };
 }
 
 /** The origin of a worker's owning session — the same fields a push resolves from. */

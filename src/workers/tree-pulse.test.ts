@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nowStamp, type WorkerStatus } from "./status.js";
 import { computePulses, PULSE_ENDING, repeatCount, type PulseDeps, type PulseState } from "./tree-pulse.js";
-import { runSupervisionTick, supervisionEventsPath } from "./supervision.js";
+import { runPulseTick, runSupervisionTick, supervisionEventsPath, type PushTarget } from "./supervision.js";
+import { supervisionPass } from "../daemon/daemon/scheduler.js";
 
 const NOW = Date.parse("2026-12-21T12:00:00");
 const MIN = 60_000;
@@ -69,16 +70,30 @@ describe("tree pulse", () => {
     expect(computePulses([w("rep2", { label: "m bench" })], deps({ rep2: NOW - 30 * MIN }), {}, NOW)).toEqual([]);
   });
 
-  it("freezer pulse: nothing benchmarking, held > 10 min; repeats at most every 5 min", () => {
-    const held = w("q1", { state: "queued", spawnerSession: "S1", capacity: { held: "frozen", elapsedSec: 15 * 60 } as WorkerStatus["capacity"] });
+  it("freezer pulse: nothing benchmarking, held > 5 min; repeats at most every 5 min", () => {
+    const held = w("q1", { state: "queued", spawnerSession: "S1", capacity: { held: "frozen", elapsedSec: 6 * 60 } as WorkerStatus["capacity"] });
     const st: PulseState = {};
     const opts = { freeze: { since: NOW - 30 * MIN, by: "Freezer", reason: "bench prep" } };
+    // held 4 min: not yet
+    expect(computePulses([{ ...held, capacity: { held: "frozen", elapsedSec: 4 * 60 } } as WorkerStatus], deps({ q1: NOW }), {}, NOW, opts)).toEqual([]);
     const p = computePulses([held], deps({ q1: NOW }), st, NOW, opts).find((x) => x.target === "Freezer")!;
     expect(p.text).toContain("your freeze holds 1 workers (q1");
     expect(p.text).toContain("nothing is benchmarking. thaw / --now / stop.");
     expect(computePulses([held], deps({ q1: NOW }), st, NOW + MIN, opts).filter((x) => x.target === "Freezer")).toEqual([]);
     const rep = w("rep", { spawnerSession: "Freezer", label: "m bench" });
     expect(computePulses([held, rep], deps({ q1: NOW, rep: NOW }), {}, NOW, opts).filter((x) => x.target === "Freezer")).toEqual([]);
+    // the freeze names its session; a bench rep of that session (owner key = an id) counts as benchmarking too
+    const repByName = w("rep2", { spawnerSession: "uuid-1", session: { id: "T1", name: "Freezer" } as WorkerStatus["session"], label: "m bench" });
+    expect(computePulses([held, repByName], deps({ q1: NOW, rep2: NOW }), {}, NOW, opts).filter((x) => x.target === "Freezer")).toEqual([]);
+    // the pulse is for the freezer by name, never for the held worker's own session
+    expect(p).toMatchObject({ name: "Freezer", foreign: true, worker: "q1" });
+  });
+
+  it("skip: a machine-wide freeze takes stopped and held workers out of the trees", () => {
+    const sts = [w("a"), w("b", { state: "queued" })];
+    const d = deps({ a: NOW - 20 * MIN, b: NOW - 20 * MIN });
+    expect(computePulses(sts, d, {}, NOW).map((x) => x.key)).toEqual(["session:S0"]);
+    expect(computePulses(sts, d, {}, NOW, { skip: () => true })).toEqual([]);
   });
 });
 
@@ -105,6 +120,63 @@ describe("supervision tick pulse", () => {
     const r2 = await runSupervisionTick(dir, { ...base, now: new Date(NOW + MIN) } as never);
     expect(r2.events.filter((e) => e.kind === "pulse")).toHaveLength(0);
     expect(said).toEqual(["l1"]);
+  });
+
+  it("frozen: the pulse tick alone runs — freezer pulse to the freezer BY NAME, pane pulse, no tree verdicts; both ledgered", async () => {
+    const held = w("q1", { state: "queued", spawnerSession: "S1", session: { id: "ITERM-OF-S1", name: "Other" } as WorkerStatus["session"], capacity: { held: "frozen by session Jobs since 13:27", elapsedSec: 6 * 60 } as WorkerStatus["capacity"] });
+    const silent = w("a", { state: "queued", spawnerSession: "S2", capacity: { held: "frozen" } as WorkerStatus["capacity"] }); // held: no tree pulse while frozen
+    const pane = { id: "pane-9", label: "wait", command: "sleep 999", startedMs: NOW - 18 * MIN, state: "running", spawnerSession: "uuid-9", session: "Jobs" };
+    const targets: Array<PushTarget & { text: string }> = [];
+    const opts = {
+      statuses: [held, silent],
+      now: new Date(NOW),
+      push: async (_d: string, t: PushTarget, ev: { text: string }) => (targets.push({ ...t, text: ev.text }), t.name === "Jobs"),
+      pulse: { deps: deps({ q1: NOW, a: NOW - 30 * MIN }), freeze: { since: NOW - 30 * MIN, by: "Jobs", reason: "pulse test" }, panes: [pane] },
+    };
+    const r = await runPulseTick(dir, opts as never);
+    expect(r.events.map((e) => e.kind)).toEqual(["pulse", "pulse"]);
+    const fz = targets.find((t) => t.text.startsWith("your freeze holds 1 workers (q1"))!;
+    // not the held worker's pane: the freezer, by its AIBroker session name
+    expect(fz).toMatchObject({ claudeSession: null, iterm: null, name: "Jobs" });
+    expect(targets.find((t) => t.text.includes("Background run pane-9"))).toMatchObject({ claudeSession: "uuid-9", name: "Jobs" });
+    expect(targets.some((t) => t.text.includes("Tree S2"))).toBe(false);
+    const ledger = readFileSync(join(dir, "ledger.log"), "utf8");
+    expect(ledger).toMatch(/PULSE-COMPUTED key=freeze:Jobs via=session to=Jobs worker=q1 frozen=1/);
+    expect(ledger).toMatch(/PULSE-DELIVERED key=freeze:Jobs to=Jobs via=session worker=q1 result=ok/);
+    expect(ledger).toMatch(/PULSE-COMPUTED key=pane:pane-9 /);
+    expect(readFileSync(supervisionEventsPath(dir, "Jobs"), "utf8")).toContain("your freeze holds");
+    // the 3-minute gate holds across ticks; after it the 5-minute repeat rule
+    expect((await runPulseTick(dir, { ...opts, now: new Date(NOW + MIN) } as never)).events).toEqual([]);
+    expect((await runPulseTick(dir, { ...opts, now: new Date(NOW + 6 * MIN) } as never)).events).toHaveLength(2);
+  });
+
+  it("a push that fails is a PULSE-DELIVERED result=error line, never silence", async () => {
+    const held = w("q1", { state: "queued", capacity: { held: "frozen", elapsedSec: 6 * 60 } as WorkerStatus["capacity"] });
+    const r = await runPulseTick(dir, { statuses: [held], now: new Date(NOW), push: async () => { throw new Error("broker down"); }, pulse: { deps: deps({ q1: NOW }), freeze: { since: NOW - 30 * MIN, by: "Jobs" }, panes: [] } } as never);
+    expect(r.events).toHaveLength(1);
+    expect(r.pushed).toEqual([]);
+    expect(readFileSync(join(dir, "ledger.log"), "utf8")).toMatch(/PULSE-DELIVERED key=freeze:Jobs to=Jobs via=session worker=q1 result=error error=broker down/);
+  });
+
+  it("full tick: an L1 say and an L0 push both leave PULSE-COMPUTED and PULSE-DELIVERED lines", async () => {
+    const sts = [w("l1"), w("kid", { parent: "l1", spawnerSession: undefined })];
+    const pulse = { deps: deps({ l1: NOW - 20 * MIN, kid: NOW - 20 * MIN }), say: async () => undefined, freeze: null, panes: [] };
+    await runSupervisionTick(dir, { statuses: sts, push: async () => true, reroute: false, pulse, now: new Date(NOW) } as never);
+    const ledger = readFileSync(join(dir, "ledger.log"), "utf8");
+    expect(ledger).toMatch(/PULSE-COMPUTED key=l1:l1 via=l1 to=l1/);
+    expect(ledger).toMatch(/PULSE-DELIVERED key=l1:l1 to=l1 via=l1 result=ok/);
+    expect(ledger).toMatch(/PULSE-DELIVERED key=session:S0 to=S0 via=session worker=l1 result=ok/);
+  });
+
+  it("daemon scheduling: a machine-wide freeze runs the pulse tick (with pulse deps), not nothing; unfrozen runs the full tick", async () => {
+    const calls: string[] = [];
+    const run = {
+      full: (async (_d: string, o: { pulse?: { deps?: unknown } }) => (calls.push(`full:${!!o.pulse?.deps}`), { events: [], pushed: [] })) as never,
+      pulse: (async (_d: string, o: { pulse?: { deps?: unknown } }) => (calls.push(`pulse:${!!o.pulse?.deps}`), { events: [], pushed: [] })) as never,
+    };
+    await supervisionPass(dir, true, run);
+    await supervisionPass(dir, false, run);
+    expect(calls).toEqual(["pulse:true", "full:true"]);
   });
 
   it("pane run silent >= 5 min: pulse to the owner with label, command and ended wait target; repeat gate", () => {

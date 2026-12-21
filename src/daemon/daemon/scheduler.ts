@@ -15,7 +15,7 @@ import { isPaneRunId } from "../../workers/pane-run.js";
 import { isFrozen, readFreeze } from "../../workers/freeze.js";
 import { realReaperDeps, reapOrphansOnce, REAP_TICK_MS, type ReaperState } from "../../workers/reaper.js";
 import { alive, loadStatus, loadStatusCached, type WorkerStatus } from "../../workers/status.js";
-import { runSupervisionTick, stallMinutesFromEnv, thrashFailsFromEnv } from "../../workers/supervision.js";
+import { runPulseTick, runSupervisionTick, stallMinutesFromEnv, thrashFailsFromEnv, type TickResult } from "../../workers/supervision.js";
 import { originTarget, sweepRuns } from "../../workers/run-events.js";
 import { panePolicy } from "../../workers/pane-policy.js";
 import { finishDeferredMoves } from "../../workers/reroute.js";
@@ -762,6 +762,26 @@ export async function reapEndedPanesOnce(logDir: string, now = Date.now()): Prom
 }
 
 /**
+ * One supervision pass as the daemon schedules it. A machine-wide freeze stands the verdict passes down (frozen workers
+ * are healthy: no stall, lost or escalation) but NOT the pulse: until 2026-12-21 the whole tick returned while frozen,
+ * so the freezer pulse (a freeze holding queued workers while nothing benchmarks) and a silent background run were never
+ * reported during a freeze — the only time they matter.
+ */
+export function supervisionPass(
+  logDir: string,
+  frozen: boolean,
+  run: { full: typeof runSupervisionTick; pulse: typeof runPulseTick } = { full: runSupervisionTick, pulse: runPulseTick }
+): Promise<TickResult> {
+  const pulse = { deps: realPulseDeps(logDir) };
+  if (frozen) return run.pulse(logDir, { pulse });
+  return run.full(logDir, {
+    ...(process.env.PAI_WORKER_STALL_MINUTES ? { stallMs: stallMinutesFromEnv() * 60_000 } : {}),
+    thrashFails: thrashFailsFromEnv(),
+    pulse,
+  });
+}
+
+/**
  * Start the worker supervisor: one tick every 30 s over the workers ledger
  * (src/workers/supervision.ts) that pushes finished/failed/stalled events to
  * the owning session — the daemon-side replacement for orchestrator polling.
@@ -857,16 +877,12 @@ export function startWorkerSupervisor(): void {
 
   let ticking = false; // a slow tick must not overlap the next one
   const tick = () => {
-    if (isFrozen()) return; // frozen workers are healthy: no stall, lost or escalation verdicts
+    const frozen = isFrozen(); // frozen workers are healthy: no stall, lost or escalation verdicts — the pulse pass alone runs (supervisionPass)
     if (!ticking) {
       ticking = true;
       // detached plan/queue runs that died without a done marker: tell their session once
-      void timedTask("sweep-runs", () => sweepRuns(workersLogDir(readWorkersSection().workers), runMessenger(workersLogDir(readWorkersSection().workers)), alive)).catch(() => undefined);
-    timedTask("supervision", () => runSupervisionTick(workersLogDir(readWorkersSection().workers), {
-      ...(process.env.PAI_WORKER_STALL_MINUTES ? { stallMs: stallMinutesFromEnv() * 60_000 } : {}),
-      thrashFails: thrashFailsFromEnv(),
-      pulse: { deps: realPulseDeps(workersLogDir(readWorkersSection().workers)) },
-    }), 200)
+      if (!frozen) void timedTask("sweep-runs", () => sweepRuns(workersLogDir(readWorkersSection().workers), runMessenger(workersLogDir(readWorkersSection().workers)), alive)).catch(() => undefined);
+    timedTask(frozen ? "supervision-pulse" : "supervision", () => supervisionPass(workersLogDir(readWorkersSection().workers), frozen), 200)
       .then((r) => {
         for (const ev of r.events) {
           process.stderr.write(`[pai-daemon] Supervision: ${ev.text}\n`);
