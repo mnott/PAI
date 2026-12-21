@@ -444,3 +444,47 @@ describe("blocker-aware waits (exit 5)", () => {
     expect(f.out.join("\n")).toContain("h1 blocked (held): held by pai hold");
   });
 });
+
+describe("worker wait --max is a hard bound that idles between checks", () => {
+  const running = (): WorkerStatus =>
+    ({ id: "r1", pid: process.pid, label: "l", cwd: "/", term: "", provider: "local", model: "m", state: "running", started: "", updated: "", turns: 0, tools: 0, last: "", rc: null, secs: null }) as WorkerStatus;
+
+  it("returns at --max on a fake clock with at most max/interval+1 polls, even under an open global freeze", async () => {
+    const wd = mkdtempSync(join(dir, "hard-"));
+    saveStatus(wd, running());
+    const fz = join(wd, "freeze.json");
+    writeFileSync(fz, JSON.stringify({ since: Date.now() - 3_600_000, by: "t", pids: [] }));
+    const prev = process.env.PAI_FREEZE_FILE;
+    process.env.PAI_FREEZE_FILE = fz;
+    try {
+      let t = 0;
+      let sleeps = 0;
+      const { results, timedOut } = await waitWorkers(wd, ["r1"], {
+        timeoutMs: 100_000,
+        intervalMs: 3_000,
+        clock: () => t,
+        sleepFn: async (ms) => {
+          sleeps++;
+          t += ms;
+        },
+        orphaned: () => false,
+      });
+      expect(timedOut).toEqual(["r1"]);
+      expect(results[0]!.timedOut).toBe(true);
+      expect(t).toBe(100_000);
+      expect(sleeps).toBeLessThanOrEqual(100_000 / 3_000 + 1);
+    } finally {
+      if (prev === undefined) delete process.env.PAI_FREEZE_FILE;
+      else process.env.PAI_FREEZE_FILE = prev;
+    }
+  });
+
+  it("returns at once when the caller (parent) is gone", async () => {
+    const wd = mkdtempSync(join(dir, "orph-"));
+    saveStatus(wd, running());
+    let sleeps = 0;
+    const { timedOut } = await waitWorkers(wd, ["r1"], { timeoutMs: 590_000, clock: () => 0, sleepFn: async () => void sleeps++, orphaned: () => true });
+    expect(timedOut).toEqual(["r1"]);
+    expect(sleeps).toBe(1);
+  });
+});
