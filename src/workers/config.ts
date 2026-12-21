@@ -722,6 +722,8 @@ export interface WorkersConfig {
   noReportContinues: number;
   /** Runs strip browser tools unless --browser is passed (workers.noBrowserByDefault). */
   noBrowserByDefault: boolean;
+  /** Grep / `grep|rg` on a plain symbol name gets a code-graph block (definitions, callers) appended to the result (workers.codeGraphGrepAugment; default true). */
+  codeGraphGrepAugment: boolean;
   /** Hourly gc archives finished workers' worktrees older than this many hours (workers.gcOlderThanHours). */
   gcOlderThanHours: number;
   /** `pai worker gc` moves the log files of workers finished longer ago than this many days into logDir/archive/YYYY-MM (workers.archiveAfterDays). */
@@ -880,6 +882,7 @@ export function defaultWorkersConfig(): WorkersConfig {
     unparsedCallContinuations: num(w.unparsedCallContinuations, 1),
     noReportContinues: num(w.noReportContinues, 5),
     noBrowserByDefault: bool(w.noBrowserByDefault, false),
+    codeGraphGrepAugment: bool(w.codeGraphGrepAugment, true),
     gcOlderThanHours: num(w.gcOlderThanHours, 6),
     archiveAfterDays: num(w.archiveAfterDays, 14),
     worktreesMaxGb: num(w.worktreesMaxGb, 20),
@@ -1838,6 +1841,10 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     bad(".noBrowserByDefault", "must be true or false");
   }
   const noBrowserByDefault = w.noBrowserByDefault === true;
+  if (w.codeGraphGrepAugment !== undefined && typeof w.codeGraphGrepAugment !== "boolean") {
+    bad(".codeGraphGrepAugment", "must be true or false");
+  }
+  const codeGraphGrepAugment = w.codeGraphGrepAugment !== false;
   const positive = (key: string, v: unknown, dflt: number): number => {
     if (v === undefined) return dflt;
     if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) bad(`.${key}`, "must be a positive number");
@@ -1938,6 +1945,7 @@ export function parseWorkersConfig(raw: unknown, yamlProviders: Record<string, W
     unparsedCallContinuations: (w.unparsedCallContinuations as number | undefined) ?? d.unparsedCallContinuations,
     noReportContinues: (w.noReportContinues as number | undefined) ?? d.noReportContinues,
     noBrowserByDefault,
+    codeGraphGrepAugment,
     gcOlderThanHours,
     archiveAfterDays,
     worktreesMaxGb,
@@ -2196,6 +2204,7 @@ export function writeWorkersSection(
         noReportContinues: workers.noReportContinues,
         tiers: workers.tiers,
         noBrowserByDefault: workers.noBrowserByDefault,
+        codeGraphGrepAugment: workers.codeGraphGrepAugment,
         gcOlderThanHours: workers.gcOlderThanHours,
         archiveAfterDays: workers.archiveAfterDays,
         worktreesMaxGb: workers.worktreesMaxGb,
