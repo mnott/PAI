@@ -113,7 +113,8 @@ describe("worker-result-hint hook (from source)", () => {
     const dir = mkdtempSync(join(tmpdir(), "wrh-"));
     try {
       writeFileSync(join(dir, "workers.yaml"), yaml);
-      return execFileSync("npx", ["tsx", hook], {
+      return execFileSync(process.execPath, ["--import", "tsx", hook], {
+        cwd: process.cwd(),
         input,
         encoding: "utf8",
         env: { ...process.env, PAI_WORKER: "1", PAI_WORKER_PROVIDER: "signal-2", PAI_WORKERS_YAML: join(dir, "workers.yaml"), PAI_CONFIG_FILE: join(dir, "config.json") },
