@@ -446,3 +446,16 @@ export const DELEGATION_BLOCK = [
   "- During a freeze: a freeze holds new workers; use --now for priority work, or `pai thaw --session <name>`.",
   "- Never search recursively from / or ~: name the directory.",
 ].join("\n");
+
+export const SAY_EXPECT_NUDGE =
+  "PAI: this `pai worker say` tells a worker to start/stop/restart something. Progress is not compliance: add --expect \"<shell check, exit 0 = met>\" (or --expect-worker / --expect-no-worker \"<label regex>\") and --within <dur>, so PAI tells you when it is not carried out.";
+
+/** L0 only: a `pai worker say` whose text is a start/stop/restart imperative and that carries no --expect*. Returns the reminder, else null (allow, never deny). */
+export function sayExpectNudge(command: string, env: NodeJS.ProcessEnv): string | null {
+  if (env.PAI_WORKER === "1") return null;
+  const sc = dropHeredocBodies(command);
+  if (!/(?:^|[;&|(]|\$\()[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*pai[ \t]+worker[ \t]+say(?:\s|$)/m.test(blankQuotes(sc))) return null;
+  if (/--expect(?:-worker|-no-worker)?(?:=|\s|$)/.test(blankQuotes(sc))) return null;
+  const imperative = /\b(GO|STOP)\b/.test(sc) || /\b(restart|do not start|don'?t start|stop the run)\b/i.test(sc);
+  return imperative ? SAY_EXPECT_NUDGE : null;
+}

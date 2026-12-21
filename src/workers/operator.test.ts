@@ -138,3 +138,64 @@ describe("operator socket", () => {
     srv.close();
   });
 });
+
+describe("say --expect: expectations on instructions", () => {
+  it("parseWithin reads s/m/h and rejects junk", async () => {
+    const { parseWithin } = await import("./expect.js");
+    expect([parseWithin("90"), parseWithin("5m"), parseWithin("2h"), parseWithin("x")]).toEqual([90_000, 300_000, 7_200_000, null]);
+  });
+
+  it("met -> one confirmation to the sender, expectation dropped, EXPECT-MET in the ledger", async () => {
+    const { addExpectation, evaluateExpectations, readExpectations } = await import("./expect.js");
+    const dir = tmp();
+    addExpectation(dir, { target: "w1", text: "GO restart run 1", check: { kind: "worker", re: "run 1" }, within: "3m", sender: { kind: "worker", id: "l1" } }, 1000);
+    const sent: string[] = [];
+    const st = [liveStatus(dir, "w2", { label: "run 1 of g13c" })];
+    const r = await evaluateExpectations(dir, st, 2000, { deliver: async (_s, t) => void sent.push(t) });
+    expect(r).toHaveLength(1);
+    expect(sent[0]).toContain("Instruction carried out: GO restart run 1");
+    expect(readExpectations(dir)).toEqual([]);
+    expect(readFileSync(join(dir, "ledger.log"), "utf8")).toContain("EXPECT-MET");
+  });
+
+  it("unmet before the deadline waits; at the deadline the sender gets the facts", async () => {
+    const { addExpectation, evaluateExpectations, readExpectations } = await import("./expect.js");
+    const dir = tmp();
+    addExpectation(dir, { target: "w1", text: "x".repeat(200), check: { kind: "shell", cmd: "false" }, within: "2m", sender: { kind: "session", target: "uuid-1" } }, 0);
+    const sent: Array<[unknown, string]> = [];
+    const deps = { runShell: () => false, deliver: async (s: unknown, t: string) => void sent.push([s, t]) };
+    const st = [liveStatus(dir, "w1", { label: "reader", last: "cat job2.log" })];
+    expect(await evaluateExpectations(dir, st, 119_000, deps)).toEqual([]);
+    expect(readExpectations(dir)).toHaveLength(1);
+    await evaluateExpectations(dir, st, 120_000, deps);
+    expect(sent).toHaveLength(1);
+    expect(sent[0][0]).toEqual({ kind: "session", target: "uuid-1" });
+    const t = sent[0][1];
+    expect(t).toContain("Instruction not carried out: " + "x".repeat(120) + " →");
+    expect(t).not.toContain("x".repeat(121));
+    expect(t).toContain("expected false, not met after 2m");
+    expect(t).toContain("worker state: w1 running");
+    expect(readExpectations(dir)).toEqual([]);
+    expect(readFileSync(join(dir, "ledger.log"), "utf8")).toContain("EXPECT-UNMET");
+  });
+
+  it("an unreachable sender keeps the expectation for the next tick", async () => {
+    const { addExpectation, evaluateExpectations, readExpectations } = await import("./expect.js");
+    const dir = tmp();
+    addExpectation(dir, { target: "w1", text: "STOP", check: { kind: "no-worker", re: "zzz" }, within: "1m", sender: { kind: "worker", id: "l1" } }, 0);
+    await evaluateExpectations(dir, [], 10, { deliver: async () => { throw new Error("down"); } });
+    expect(readExpectations(dir)).toHaveLength(1);
+  });
+
+  it("the supervision tick evaluates them on the wall clock (deadline passes while frozen)", async () => {
+    const { addExpectation, readExpectations } = await import("./expect.js");
+    const { runSupervisionTick } = await import("./supervision.js");
+    const dir = tmp();
+    addExpectation(dir, { target: "w1", text: "restart", check: { kind: "shell", cmd: "false" }, within: "1m", sender: { kind: "worker", id: "l1" } }, 0);
+    const sent: string[] = [];
+    await runSupervisionTick(dir, { statuses: [], reroute: false, push: (async () => true) as never, expect: { runShell: () => false, now: 61_000, deliver: async (_s, t) => void sent.push(t) } });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("not met after 1m");
+    expect(readExpectations(dir)).toEqual([]);
+  });
+});
