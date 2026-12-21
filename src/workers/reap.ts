@@ -119,14 +119,19 @@ function procTable(): ProcTable {
   return t;
 }
 
-/** Pids whose `ps eww` line (argv + environment) has `needle` followed by whitespace, "/" (when `slash`) or end. Exact token, no prefix collisions. */
+/** Whether one `ps eww` line (argv + environment) holds `needle` as a whole token: preceded by line start, whitespace, "=", ":" or a quote (never glued to a longer name) and followed by whitespace, "/" (when `slash`) or end. No prefix collisions either side. */
+export function lineMentions(line: string, needle: string, slash: boolean): boolean {
+  const re = new RegExp("(?:^|[\\s=:\"'])" + escapeRe(needle) + (slash ? "(?:[\\s/\"']|$)" : "(?:[\\s\"']|$)"));
+  return line.includes(needle) && re.test(line);
+}
+
+/** Pids whose `ps eww` line mentions `needle` as a whole token (see lineMentions). */
 function pidsMentioning(needle: string, slash: boolean): number[] {
   const out: number[] = [];
-  const re = new RegExp(escapeRe(needle) + (slash ? "(?:[\\s/]|$)" : "(?:\\s|$)"));
   try {
     const text = execFileSync("ps", ["eww", "-ax"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 256 << 20 });
     for (const line of text.split("\n")) {
-      if (!line.includes(needle) || !re.test(line)) continue;
+      if (!lineMentions(line, needle, slash)) continue;
       const m = /^\s*(\d+)\b/.exec(line);
       if (m && Number(m[1]) !== process.pid) out.push(Number(m[1]));
     }

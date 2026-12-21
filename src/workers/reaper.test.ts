@@ -2,7 +2,7 @@ import { vi, afterEach, describe, expect, it } from "vitest";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { backgroundArgv, capBashCommand, withCpuLimit } from "./priority.js";
 import { killTree, killWorker, requireKillReason } from "./kill-tree.js";
-import { argvOrphanCounts, argvOrphansOf, findOrphans, reapWorkerProcesses } from "./reap.js";
+import { argvOrphanCounts, argvOrphansOf, findOrphans, lineMentions, reapWorkerProcesses } from "./reap.js";
 import { scratchDir } from "./scratch.js";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -218,7 +218,7 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses ends a re-parented driver and its n
   it("driver (ppid 1, own group, env-owned) and its sleep child die; another worker's driver in a different group lives", async () => {
     const id = `reapt-${process.pid}-drv`;
     const driver = (wid: string, tag: string) => {
-      const c = spawn("sh", ["-c", `i=0; while [ $i -lt 6 ]; do perl -e 'sleep 30' ${MARK}-${tag}; i=$((i+1)); done`], { detached: true, stdio: "ignore", env: { ...process.env, PAI_WORKER_ID: wid } });
+      const c = spawn("sh", ["-c", `(i=0; while [ $i -lt 6 ]; do perl -e 'sleep 30' ${MARK}-${tag}; i=$((i+1)); done) &`], { detached: true, stdio: "ignore", env: { ...process.env, PAI_WORKER_ID: wid } });
       c.unref();
     };
     driver(id, "mine");
@@ -431,5 +431,29 @@ describe("requireKillReason", () => {
     expect(() => requireKillReason(undefined)).toThrow(/--reason is required/);
     expect(() => requireKillReason("  ")).toThrow(/--reason is required/);
     expect(() => requireKillReason("obsolete")).not.toThrow();
+  });
+});
+
+describe("lineMentions: whole-token match in a `ps eww` line (no ps)", () => {
+  const env = (id: string) => `  42 ttys000 S 0:00 sh -c loop HOME=/h PAI_WORKER_ID=${id} PATH=/bin`;
+  it("matches the exact id, mid-line and at line end", () => {
+    expect(lineMentions(env("w-1"), "PAI_WORKER_ID=w-1", false)).toBe(true);
+    expect(lineMentions("x PAI_WORKER_ID=w-1", "PAI_WORKER_ID=w-1", false)).toBe(true);
+  });
+  it("ids that are prefixes of each other never collide", () => {
+    expect(lineMentions(env("w-1-other"), "PAI_WORKER_ID=w-1", false)).toBe(false);
+    expect(lineMentions(env("w-10"), "PAI_WORKER_ID=w-1", false)).toBe(false);
+    expect(lineMentions(env("w-1"), "PAI_WORKER_ID=w-1-other", false)).toBe(false);
+  });
+  it("a longer variable name ending in the needle does not match", () => {
+    expect(lineMentions("x OLD_PAI_WORKER_ID=w-1 y", "PAI_WORKER_ID=w-1", false)).toBe(false);
+  });
+  it("scratch path: exact dir or below matches, sibling dir with the same prefix and a longer parent path do not", () => {
+    const sd = "/t/pai-scratch/w-1";
+    expect(lineMentions("1 TMPDIR=/t/pai-scratch/w-1 x", sd, true)).toBe(true);
+    expect(lineMentions("1 cd /t/pai-scratch/w-1/claude-501 x", sd, true)).toBe(true);
+    expect(lineMentions("1 TMPDIR=/t/pai-scratch/w-1-other x", sd, true)).toBe(false);
+    expect(lineMentions("1 TMPDIR=/t/pai-scratch/w-10/a x", sd, true)).toBe(false);
+    expect(lineMentions("1 cd /mnt/t/pai-scratch/w-1 x", sd, true)).toBe(false);
   });
 });
