@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveOwnerSession, resetOwnerWarnings } from "./scope.js";
+import { resolveOwnerSession, resetOwnerWarnings, ownerSessionName, sessionGroup, readSessionRegistry } from "./scope.js";
 
 const JOBS = "6EFB737B-0000-0000-0000-000000000001";
 const PAI = "0657E642-0000-0000-0000-000000000002";
@@ -46,5 +46,20 @@ describe("resolveOwnerSession", () => {
 
   it("uses the tab when there is no spawner", () => {
     expect(resolveOwnerSession(`w0t0p0:${JOBS}`, null, deps)).toEqual({ id: JOBS, name: "Jobs Matthias" });
+  });
+});
+
+describe("ownerSessionName / sessionGroup: live registry by id", () => {
+  it("prefers the registry name over a stale stored name; falls back when the id is unknown", () => {
+    const dir = mkdtempSync(join(tmpdir(), "scope-reg-"));
+    const reg = join(dir, "names.json");
+    writeFileSync(reg, JSON.stringify({ S1: "New" }));
+    const old = { session: { id: "S1", name: "Old" }, term: "", cwd: "/x" };
+    expect(ownerSessionName(old, reg)).toBe("New");
+    expect(sessionGroup(old, reg)).toBe("New");
+    expect(sessionGroup(old, reg, readSessionRegistry(reg))).toBe("New");
+    const unknown = { session: { id: "S2", name: "Kept" }, term: "", cwd: "/x" };
+    expect(ownerSessionName(unknown, reg)).toBe("Kept");
+    rmSync(dir, { recursive: true, force: true });
   });
 });

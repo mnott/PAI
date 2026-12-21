@@ -119,6 +119,19 @@ export function sessionTag(worker: { session?: { name?: string } | null; topic?:
   return worker.topic ? [name, `[${topicChip(worker.topic)}]`].filter(Boolean).join(" ") : name;
 }
 
+/** The registry as id → name, read once; pass it to ownerSessionName/sessionGroup for a whole render. */
+export function readSessionRegistry(registryPath: string = AIBROKER_REGISTRY): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    if (!existsSync(registryPath)) return out;
+    const j = JSON.parse(readFileSync(registryPath, "utf8")) as Record<string, unknown>;
+    for (const [id, name] of Object.entries(j)) if (typeof name === "string" && name) out[id] = name;
+  } catch {
+    /* unreadable registry: stored names stand */
+  }
+  return out;
+}
+
 /**
  * Who owns a worker, for machine-wide listings (every session must be able to
  * attribute every live worker): the AIBroker session name when the worker or
@@ -128,14 +141,16 @@ export function sessionTag(worker: { session?: { name?: string } | null; topic?:
  */
 export function ownerSessionName(
   s: Pick<WorkerStatus, "session" | "term">,
-  registryPath: string = AIBROKER_REGISTRY
+  registryPath: string = AIBROKER_REGISTRY,
+  names?: Record<string, string>
 ): string {
-  if (s.session?.name) return s.session.name;
   const uuid = s.session?.id || itermUuid(s.term ?? "");
+  // live registry name by id first: the stored name may predate a rename
   if (uuid) {
-    const resolved = resolveSession(uuid, registryPath);
-    if (resolved?.name) return resolved.name;
+    const live = names ? names[uuid] : resolveSession(uuid, registryPath)?.name;
+    if (live) return live;
   }
+  if (s.session?.name) return s.session.name;
   const tab = tabKey(s.term ?? "");
   return tab ? `tab ${tab}` : "?";
 }
@@ -144,9 +159,13 @@ export function ownerSessionName(
  * The block a worker belongs to: the session that started it (AIBroker name),
  * else its project (cwd) name when a terminal is known, else "other" (a bare shell).
  */
-export function sessionGroup(s: Pick<WorkerStatus, "session" | "term" | "cwd">): string {
+export function sessionGroup(
+  s: Pick<WorkerStatus, "session" | "term" | "cwd">,
+  registryPath: string = AIBROKER_REGISTRY,
+  names?: Record<string, string>
+): string {
   if (!s.session?.name && !s.session?.id && !s.term) return "other";
-  const name = ownerSessionName(s);
+  const name = ownerSessionName(s, registryPath, names);
   return name.startsWith("tab ") || name === "?" ? basename(s.cwd || "") || "other" : name;
 }
 

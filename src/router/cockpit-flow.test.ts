@@ -39,6 +39,27 @@ function at(hhmm: string): number {
 }
 
 describe("buildFlowGraph", () => {
+  it("labels a session group from the live registry by id, not the stale stored name", () => {
+    const sts = [
+      mk("a", { started: "2026-11-29 10:00:00", session: { id: "S1", name: "Old" } }),
+      mk("b", { started: "2026-11-29 10:05:00", session: { id: "S1", name: "New" } }),
+    ];
+    const g = buildFlowGraph(sts, NOW, [], { sessionName: (id) => (id === "S1" ? "New" : undefined) });
+    const sess = [...g.nodes.values()].filter((n) => n.kind === "session");
+    expect(sess.map((n) => n.label)).toEqual(["New"]);
+    const stale = buildFlowGraph([sts[1], sts[0]], NOW, [], { sessionName: () => "New" });
+    expect([...stale.nodes.values()].filter((n) => n.kind === "session").map((n) => n.label)).toEqual(["New"]);
+  });
+
+  it("falls back to the newest status's stored name when the registry lacks the id", () => {
+    const sts = [
+      mk("b", { started: "2026-11-29 10:05:00", session: { id: "S1", name: "New" } }),
+      mk("a", { started: "2026-11-29 10:00:00", session: { id: "S1", name: "Old" } }),
+    ];
+    const g = buildFlowGraph(sts, NOW, [], { sessionName: () => undefined });
+    expect([...g.nodes.values()].filter((n) => n.kind === "session").map((n) => n.label)).toEqual(["New"]);
+  });
+
   it("empty input yields an empty graph", () => {
     const g = buildFlowGraph([], NOW);
     expect(g.nodes).toEqual([]);
