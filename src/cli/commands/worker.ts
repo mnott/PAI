@@ -56,7 +56,7 @@ import { announceId, fullTaskText, continuedNote, announceRerunId, rerunFromEnv,
 import { runWorkerGc } from "../../workers/gc-run.js";
 import { setKeep } from "../../workers/worktree.js";
 import { sayToWorker } from "../../workers/operator.js";
-import { addExpectation, type ExpectCheck, type ExpectSender } from "../../workers/expect.js";
+import { addExpectation, defaultAcceptChecks, parseWithin, type ExpectCheck, type ExpectSender } from "../../workers/expect.js";
 import { handoffFromInside } from "../../workers/handoff.js";
 import { gitChangedFiles, HELP_REFUSED_EXIT, readHelpLedger, renderHelpReport, requestHelp, spawnPaiWorker } from "../../workers/help.js";
 import { readMergeVerify } from "../../workers/workers-config.js";
@@ -507,6 +507,12 @@ const runCommand: CommandDef = {
     { name: "sandbox", type: "boolean", summary: "Force the OS write sandbox (Seatbelt) for THIS run even when workers.sandbox.enabled is off — test a sandboxed worker without flipping the global switch. PAI_WORKER_NO_SANDBOX=1 still opts out; orchestrate/plan classes are never sandboxed" },
     { name: "sandbox-network", type: "string", value: "open|restricted", summary: "Let this run's sandboxed Bash reach remote hosts (ssh, dns tools run outside the sandbox) or force restricted; default comes from workers.sandbox / the session's entry" },
     { name: "prune-file", type: "string", value: "PATH", repeatable: true, hidden: true, summary: "Internal (`pai tests prune --apply` only): one tracked file this worker's delete guard (PAI_WORKER_PRUNE_FILES) allows it to remove; every other tracked-file deletion stays blocked" },
+    { name: "accept", type: "string", value: "CMD", summary: "Acceptance check on this run: a shell command, exit 0 = ok; evaluated by the supervision tick within --accept-after, failure goes to the starter with an evidence line" },
+    { name: "accept-turns", type: "string", value: ">=N", summary: "Acceptance check: the run has made at least N turns (e.g. \">=1\")" },
+    { name: "accept-no-error", type: "string", value: "REGEX", summary: "Acceptance check: no error text of the run (status error, failed-to-start, tail of its log) matches REGEX; unmet the moment it does" },
+    { name: "accept-tool", type: "string", value: "REGEX", summary: "Acceptance check: the run's transcript has a tool call whose name matches REGEX" },
+    { name: "accept-after", type: "string", value: "DUR", summary: "Deadline of the acceptance checks (90s, 3m; default 3m)" },
+    { name: "no-accept", type: "boolean", summary: "Skip the implicit acceptance checks (turns >= 1, no provider/permission error within 3m) that every run with a known starter carries" },
     { name: "print-cmd", type: "boolean", summary: "Print the claude command as JSON and exit without starting anything" },
     { name: "report", type: "string", value: "FORMAT", summary: "Final report format: json or ag2 (default ag2)" },
     { name: "no-report-retry", type: "boolean", summary: "Do not ask once more when the final report is malformed" },
@@ -529,6 +535,8 @@ const runCommand: CommandDef = {
     guard("pai worker run --print-cmd -p 'test'   (shows the command without starting it)", async () => {
       if (flag(ctx, "detach")) return await runDetached(ctx);
       const plan = buildRunPlan(ctx);
+      const accept = acceptChecks(ctx, plan);
+      if (accept) await accept.prepare();
       if (flag(ctx, "batch")) process.env[BATCH_ENV] = "1";
       await applyTarget(ctx, plan);
       if (plan.kind === "run" && (await mergeOrchestrateRequests(plan.run, !flag(ctx, "no-merge")))) return 0;
@@ -552,6 +560,7 @@ const runCommand: CommandDef = {
         plan.run.onWorkerStart = (id) => {
           if (announcedId !== id) {
             announcedId = id;
+            if (accept) accept.register(id);
             announceId(id);
             announceRerunId(id); // a waiting reroute holds the old run until this line ran
           }
@@ -567,6 +576,77 @@ const runCommand: CommandDef = {
       return plan.kind === "chain" ? await runChain(plan.chain) : await runWorker(plan.run);
     }),
 };
+
+export interface AcceptSetup {
+  checks: { check: ExpectCheck; text: string; quiet: boolean }[];
+  within: string;
+  prepare: () => Promise<void>;
+  register: (id: string) => void;
+}
+
+/**
+ * Acceptance checks of a run (--accept*, else the implicit defaults): validated here, before anything starts;
+ * `register` adds one expectation per check once the worker id exists. null = none.
+ */
+export function acceptChecks(ctx: RunContext, plan: RunPlan): AcceptSetup | null {
+  if (plan.kind !== "run" || plan.run.printCmd) return null;
+  const o = ctx.opts;
+  const shell = str(o.accept);
+  const turns = str(o["accept-turns"]);
+  const noErr = str(o["accept-no-error"]);
+  const tool = str(o["accept-tool"]);
+  const after = str(o["accept-after"]);
+  const explicit = shell !== undefined || turns !== undefined || noErr !== undefined || tool !== undefined;
+  if (after !== undefined && parseWithin(after) === null) throw new CliError(`--accept-after "${after}" is not a duration (use 90s, 3m, 2h)`, "pai worker run --accept-after 3m ...");
+  const checks: AcceptSetup["checks"] = [];
+  const regex = (flagName: string, v: string): string => {
+    try {
+      new RegExp(v, "i");
+    } catch (e) {
+      throw new CliError(`--${flagName}: bad regex "${v}": ${(e as Error).message}`, `pai worker run --${flagName} 'pattern' ...`);
+    }
+    return v;
+  };
+  if (shell !== undefined) checks.push({ check: { kind: "shell", cmd: shell }, text: `run accepted: ${shell}`, quiet: false });
+  if (turns !== undefined) {
+    const m = /^\s*>=\s*(\d+)\s*$/.exec(turns);
+    if (!m) throw new CliError(`--accept-turns: expected ">=N", got "${turns}"`, "pai worker run --accept-turns '>=3' ...");
+    checks.push({ check: { kind: "turns", min: parseInt(m[1], 10) }, text: `run accepted: turns >= ${m[1]}`, quiet: false });
+  }
+  if (noErr !== undefined) checks.push({ check: { kind: "no-error", re: regex("accept-no-error", noErr) }, text: "run accepted: no error", quiet: false });
+  if (tool !== undefined) checks.push({ check: { kind: "tool", re: regex("accept-tool", tool) }, text: `run accepted: tool call ${tool}`, quiet: false });
+  if (!explicit) {
+    if (flag(ctx, "no-accept") || process.env[RERUN_OF_ENV] || process.env[RERUN_OF_FILE_ENV]) return null;
+    for (const d of defaultAcceptChecks()) checks.push({ ...d, quiet: true });
+  } else if (flag(ctx, "no-accept")) {
+    throw new CliError("--no-accept and --accept* do not go together", "pai worker run --no-accept ...");
+  }
+  const within = after ?? "3m";
+  let snd: ExpectSender | null = null;
+  return {
+    checks,
+    within,
+    prepare: async () => {
+      const dir = logDir();
+      const mine = currentWorkerId(process.env, dir);
+      if (mine) snd = { kind: "worker", id: mine };
+      else {
+        const { originFromEnv, originTarget } = await import("../../workers/run-events.js");
+        const target = originTarget(originFromEnv(process.env));
+        if (target) snd = { kind: "session", target };
+      }
+      if (!snd && explicit) throw new CliError("--accept*: cannot tell who to report to (no PAI_WORKER_ID and no session in the environment)", "pai worker run --no-accept ...");
+    },
+    register: (id) => {
+      if (!snd) return;
+      try {
+        for (const c of checks) addExpectation(logDir(), { target: id, text: c.text, check: c.check, within, sender: snd, quiet: c.quiet });
+      } catch {
+        /* acceptance is best effort once the run is going */
+      }
+    },
+  };
+}
 
 /**
  * `--class orchestrate` requests for one repo within workers.orchestrate.mergeWindowSec become ONE L1 job
