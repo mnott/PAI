@@ -582,6 +582,8 @@ describe("worker guard GNU sed X,+N range", () => {
       ["sed -i -e 's/a/b/' f", "sed -i '' -e 's/a/b/' f"],
       ["sed -i -E 's/(a)/\\1/' f", "sed -i '' -E 's/(a)/\\1/' f"],
       ["sed -i '5d' f", "sed -i '' '5d' f"],
+      ["sed -i '/foo/d' f", "sed -i '' '/foo/d' f"],
+      ["sed -i '/foo/s/a/b/' f", "sed -i '' '/foo/s/a/b/' f"],
       ["cd x && sed -i 's/a/b/' f && echo ok", "cd x && sed -i '' 's/a/b/' f && echo ok"],
       ["sed -i 's/a/b/' f; sed -i -e 's/c/d/' g | cat", "sed -i '' 's/a/b/' f; sed -i '' -e 's/c/d/' g | cat"],
     ];

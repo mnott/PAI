@@ -203,10 +203,8 @@ describe("GNU sed relative-range denial on macOS", () => {
     expect(gnu("sed 's/a,+b/c/' f")).toBeNull(); // a substitution containing ",+" is not an address
   });
   (darwin ? it : it.skip)("rewrites sed -i followed by a script, denies ambiguous, allows a real backup suffix", () => {
-    for (const c of ["sed -i '/re/d' f", "sed -i s f"]) {
-      expect(gnu(c)?.action, c).toBe("deny");
-    }
-    for (const c of ["sed -i '1953s/x/y/' f", "sed -i '$d' f", "sed -i '1,5d' f", "sed -i 's/a/b/' f", "sed -i '1953s/a/b/; 1969s/c/d/' f.swift"]) {
+    expect(gnu("sed -i s f")?.action).toBe("deny");
+    for (const c of ["sed -i '/re/d' f", "sed -i '/re/s/a/b/' f", "sed -i '1953s/x/y/' f", "sed -i '$d' f", "sed -i '1,5d' f", "sed -i 's/a/b/' f", "sed -i '1953s/a/b/; 1969s/c/d/' f.swift"]) {
       expect(gnu(c)?.action, c).toBe("allow");
       expect(gnu(c)?.updatedInput?.command, c).toContain("sed -i '' ");
     }
