@@ -9,6 +9,7 @@ import { ensureOwnPane } from "../self-pane.js";
 import { DEFAULT_MERGE_WINDOW_SEC, announceLeader, closeQueue, joinRepoQueue, mergeNotice, mergedBrief, waitLeaderId } from "../../workers/orchestrate-merge.js";
 import { isDeliverable, DELIVERABLES, type Deliverable } from "../../workers/deliverable.js";
 import { effectiveMode } from "../../workers/mode.js";
+import { workerBlocker } from "../../workers/blocker.js";
 import { lowPowerActive } from "../../daemon/low-power.js";
 import { isUhpOrigin } from "../../workers/pane-waiver.js";
 import { isCi } from "../../utils/ci.js";
@@ -1724,7 +1725,7 @@ const waitOnCommand: CommandDef = {
   name: "wait-on",
   summary: "Wait for a background job to finish",
   description:
-    "Waits at most --max seconds (default 110, limit 590; over ~110 s needs the Bash tool timeout raised, which the PAI hook does automatically) for a process id. Exit 0: it is gone and its rc was 0 — with --rc FILE (or an auto-discovered FILE.rc) the wait ends with the job's own exit code. Exit 3: still running, call again. Exit 2: it never existed. Exit 4: killed by the ceiling or stall rule (its whole process tree gets SIGTERM, SIGKILL after 5 s; likely a hang or infinite loop), or the pid ended with an unknown status (no rc file) — exit 4 is never read as \"the job failed\"; 1 means the job failed only when its rc says so. A `pai worker run` target still queued behind its provider cap is not stall-killed (the queue prints a heartbeat at least every 60 s), and the ceiling counts from when it left the queue. A tree waiting in the build-lock queue (`pai build lock|run` behind another job) is likewise not stall-killed.\n" +
+    "Waits at most --max seconds (default 110, limit 590; over ~110 s needs the Bash tool timeout raised, which the PAI hook does automatically) for a process id. Exit 0: it is gone and its rc was 0 — with --rc FILE (or an auto-discovered FILE.rc) the wait ends with the job's own exit code. Exit 3: still running, call again. Exit 5: the awaited `pai worker run` is blocked (frozen/held/lost/quiet) — act, do not wait again. Exit 2: it never existed. Exit 4: killed by the ceiling or stall rule (its whole process tree gets SIGTERM, SIGKILL after 5 s; likely a hang or infinite loop), or the pid ended with an unknown status (no rc file) — exit 4 is never read as \"the job failed\"; 1 means the job failed only when its rc says so. A `pai worker run` target still queued behind its provider cap is not stall-killed (the queue prints a heartbeat at least every 60 s), and the ceiling counts from when it left the queue. A tree waiting in the build-lock queue (`pai build lock|run` behind another job) is likewise not stall-killed.\n" +
     "Recipe: (CMD; echo $? > /tmp/job.rc) > /tmp/job.log 2>&1 & echo $! > /tmp/job.pid, then repeat `pai worker wait-on $(cat /tmp/job.pid) --log /tmp/job.log --rc /tmp/job.rc` until it exits 0.",
   args: [{ name: "PID", required: true, summary: "Process id of the job" }],
   options: [
@@ -1750,7 +1751,7 @@ const waitOnCommand: CommandDef = {
       }
       return await waitOn(
         { pid: Number(ctx.args.PID), log: str(ctx.opts.log), rcFile: str(ctx.opts.rc), maxSecs: num(ctx.opts.max), tail: num(ctx.opts.tail), maxMinutes: num(ctx.opts["max-minutes"]), stallMinutes: num(ctx.opts["stall-minutes"]) },
-        { ...waitOnDeps, mark, queue: statusQueue(logDir()) }
+        { ...waitOnDeps, mark, queue: statusQueue(logDir()), blocker: (id: string) => workerBlocker(logDir(), id) }
       );
     }),
 };
@@ -1759,7 +1760,7 @@ const waitCommand: CommandDef = {
   name: "wait",
   summary: "Wait for child workers; returns when any finishes or --max elapses",
   description:
-    "Prints one JSON status line per worker id and returns within --max seconds (default 100, limit 590; over ~110 s needs the Bash tool timeout raised, which the PAI hook does automatically) as soon as ANY of them finishes. Exit 0: all done. Exit 1: a finished worker failed. Exit 3: some still running, call again with the unfinished ids.\n" +
+    "Prints one JSON status line per worker id and returns within --max seconds (default 100, limit 590; over ~110 s needs the Bash tool timeout raised, which the PAI hook does automatically) as soon as ANY of them finishes. Exit 0: all done. Exit 1: a finished worker failed. Exit 3: some still running, call again with the unfinished ids. Exit 5: a still-pending worker is blocked (frozen, held, queued too long, lost, or quiet): the JSON line carries \"blocked\":{kind,reason} and stderr names it — do NOT wait again; thaw / `pai worker run --now` / restart / stop / fix.\n" +
     "Use this instead of sleeping and re-checking `pai worker ps`. --timeout keeps the old behaviour: wait for ALL, exit 1 on timeout (the same code as a failed worker; a timed-out worker's JSON has \"state\":\"running\", \"timedOut\":true and no \"ok\", and stderr says the worker is not affected).",
   args: [{ name: "IDS", required: true, variadic: true, summary: "One or more worker ids" }],
   options: [
@@ -1770,7 +1771,7 @@ const waitCommand: CommandDef = {
   seeAlso: ["pai worker ps", "pai worker wait-on", "pai worker wait-url", "pai worker wait-file"],
   run: (ctx) =>
     guard("pai worker ps", () =>
-      runWait(logDir(), ctx.args.IDS as string[], { max: num(ctx.opts.max), timeout: num(ctx.opts.timeout) }, out, (l) =>
+      runWait(logDir(), ctx.args.IDS as string[], { max: num(ctx.opts.max), timeout: num(ctx.opts.timeout), blocker: (d: string, id: string) => workerBlocker(d, id) }, out, (l) =>
         process.stderr.write(err(l) + "\n")
       )
     ),
