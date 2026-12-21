@@ -27,7 +27,7 @@ import {
 import { ledgerPath } from "./paths.js";
 import { buildsDir, releaseBuildsOf } from "../builds/queue.js";
 import { resumePreempted } from "./preempt.js";
-import { endProcesses, isProtectedCmd, selectReapable } from "./reap.js";
+import { groupMembers, reapTree, realCommands, withDescendants } from "./reap.js";
 import { processTree } from "./wait-on.js";
 import { deepfrozenIds } from "./deepfreeze.js";
 
@@ -64,29 +64,7 @@ const defaultDeps = (): KillTreeDeps => ({
   },
   slotPids: realSlotPids,
   treeOf: (pid) => processTree(pid),
-  reap: async (s, rootPid, tree) => {
-    const dir = s.worktreeDir ?? undefined;
-    // process groups of everything the worker ran: a tool shell's job-control group outlives the shell and holds its detached jobs
-    const groups = groupsOf(tree);
-    const ended = new Map<number, { pid: number; cmd: string; left?: boolean }>();
-    for (let round = 0; round < 4; round++) {
-      const found = selectReapable({ rootPid, dir, id: s.id });
-      const known = new Set(found.map((f) => f.pid));
-      // children that already reparented to init: the pre-signal tree still names them
-      const extra = tree.slice(1).filter((p) => !known.has(p) && p !== process.pid && pidAlive(p)).map((pid) => ({ pid, cmd: realCommands([pid]).get(pid) ?? "", reason: "descendant" }));
-      const have = new Set([...known, ...extra.map((e) => e.pid)]);
-      const inGroups = groupMembers(groups).filter((p) => !have.has(p) && p !== rootPid).map((pid) => ({ pid, cmd: realCommands([pid]).get(pid) ?? "", reason: "group" })).filter((p) => !isProtectedCmd(p.cmd));
-      const base = [...found, ...extra, ...inGroups].filter((p) => p.cmd);
-      // whatever the ended processes started meanwhile (the next rep of a driver script)
-      const kids = withDescendants(base.map((p) => p.pid)).filter((p) => !have.has(p) && p !== process.pid && p !== rootPid && !base.some((b) => b.pid === p)).map((pid) => ({ pid, cmd: realCommands([pid]).get(pid) ?? "", reason: "descendant" }));
-      const procs = [...base, ...kids].filter((p) => p.cmd && !ended.has(p.pid));
-      if (!procs.length) break;
-      await endProcesses(procs, () => undefined, 1000);
-      for (const p of procs) ended.set(p.pid, { pid: p.pid, cmd: p.cmd });
-    }
-    for (const p of ended.values()) if (pidAlive(p.pid)) p.left = true;
-    return [...ended.values()];
-  },
+  reap: (s, rootPid, tree) => reapTree({ rootPid, dir: s.worktreeDir ?? undefined, id: s.id }, tree, () => undefined, 1000),
   notifyOwner: async (session, text) => {
     const { sendToSession } = await import("../cli/lib/aibroker-client.js");
     await sendToSession(session, text, undefined, { noReply: true });
@@ -109,54 +87,6 @@ function realSlotPids(dir: string): number[] {
     return pids.filter((p) => /claude/.test(cmds.get(p) ?? ""));
   } catch {
     return [];
-  }
-}
-
-/** Process-group ids (> 1, never this process's own) of `pids`. */
-function groupsOf(pids: number[]): Set<number> {
-  const out = new Set<number>();
-  try {
-    const rows = execFileSync("ps", ["-axo", "pid=,ppid=,pgid="], { encoding: "utf8", maxBuffer: 16 << 20 }).split("\n").map((l) => l.trim().split(/\s+/).map(Number));
-    // never a group this process (or an ancestor: the operator's terminal) belongs to
-    const mine = new Set<number>();
-    const pg = new Map(rows.map(([p, , g]) => [p, g] as const));
-    const pp = new Map(rows.map(([p, q]) => [p, q] as const));
-    for (let p = process.pid, i = 0; p > 1 && i < 50; p = pp.get(p) ?? 0, i++) mine.add(pg.get(p) ?? 0);
-    for (const [p, , g] of rows) if (pids.includes(p) && g > 1 && !mine.has(g)) out.add(g);
-  } catch {
-    /* no groups */
-  }
-  return out;
-}
-
-/** Live pids in any of `groups`, this process excluded. */
-function groupMembers(groups: Set<number>): number[] {
-  if (!groups.size) return [];
-  try {
-    return execFileSync("ps", ["-axo", "pid=,pgid="], { encoding: "utf8", maxBuffer: 16 << 20 })
-      .split("\n")
-      .map((l) => l.trim().split(/\s+/).map(Number))
-      .filter(([p, g]) => groups.has(g) && p !== process.pid)
-      .map(([p]) => p);
-  } catch {
-    return [];
-  }
-}
-
-/** `pids` plus all their descendants (one ps call). */
-function withDescendants(pids: number[]): number[] {
-  try {
-    const rows = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" })
-      .split("\n")
-      .map((l) => l.trim().split(/\s+/).map(Number));
-    const all = new Set(pids);
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const [pid, ppid] of rows) if (pid && ppid !== undefined && all.has(ppid) && !all.has(pid)) (all.add(pid), (grew = true));
-    }
-    return [...all];
-  } catch {
-    return pids;
   }
 }
 
@@ -192,21 +122,6 @@ function realProcessTree(start: number): Map<number, [number, string]> {
     } catch {
       break;
     }
-  }
-  return out;
-}
-
-function realCommands(pids: number[]): Map<number, string> {
-  const out = new Map<number, string>();
-  if (!pids.length) return out;
-  try {
-    const outStr = execFileSync("ps", ["-o", "pid=,command=", "-p", pids.join(",")], { encoding: "utf8" });
-    for (const line of outStr.split("\n")) {
-      const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-      if (m) out.set(Number(m[1]), m[2]);
-    }
-  } catch {
-    /* ps failed: no command lines */
   }
   return out;
 }
