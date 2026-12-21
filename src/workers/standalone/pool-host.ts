@@ -11,11 +11,17 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { DEFAULT_POOL_PORT, readWorkersSection } from "../config.js";
+import { paiConfigFilePath } from "../../daemon/config.js";
 import { workersLogDir } from "../paths.js";
 import { poolHostAlive, poolHostPid, poolPidPath, poolSettings } from "../pool.js";
 import { createPoolHost } from "../pool-host.js";
-import { createBindHandler, waitForSuccessor, installExitLogging, logHostExit, openHostLog } from "../pool-host-run.js";
+import { createBindHandler, waitForSuccessor, installExitLogging, logHostExit, openHostLog, poolHostEnv, HOST_PRIVATE_CONFIG_ENV } from "../pool-host-run.js";
 import { LOOPBACK_HOST, loopbackUrl } from "../../utils/loopback.js";
+
+// the shared host always reads the operator's main config: a private config inherited from a
+// benchmark rep or worker run (PAI_CONFIG_FILE, PAI_WORKERS_YAML) is dropped before anything reads it
+const droppedEnv = HOST_PRIVATE_CONFIG_ENV.filter((k) => process.env[k]);
+for (const k of HOST_PRIVATE_CONFIG_ENV) delete process.env[k];
 
 const portFlag = process.argv.indexOf("--port");
 const fallbackPort = DEFAULT_POOL_PORT;
@@ -42,15 +48,18 @@ installExitLogging({
 });
 process.on("exit", (code) => logHostExit(logDir, process.pid, `exit code ${code}`));
 
+process.stderr.write(`pai worker pool host: config ${paiConfigFilePath()}${droppedEnv.length ? ` (ignored inherited ${droppedEnv.join(", ")})` : ""}\n`);
+
 const host = createPoolHost({
   port,
+  handover: process.argv.includes("--handover"),
   // a build replaces this file: once no slot is busy the host starts its successor on the same argv and exits
   bundlePath: process.argv[1],
   // the listener is already closed when reexec runs: start the successor and report whether it answers /healthz
   reexec: async () => {
     const argv = process.argv.slice(1).filter((a) => a !== "--handover");
     const fd = logDir ? openHostLog(logDir) : null;
-    const child = spawn(process.execPath, [...argv, "--handover"], { detached: true, stdio: fd === null ? "ignore" : ["ignore", fd, fd], cwd: process.cwd() });
+    const child = spawn(process.execPath, [...argv, "--handover"], { detached: true, stdio: fd === null ? "ignore" : ["ignore", fd, fd], cwd: process.cwd(), env: poolHostEnv() });
     let exited = false;
     child.once("exit", () => (exited = true));
     child.unref();

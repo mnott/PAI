@@ -156,3 +156,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/workers/tree-pulse.test.ts | a | tree pulse |
 | src/workers/blocker.test.ts | a | shared blocker facts |
 | src/hooks/ts/lib/graph-grep.test.ts | b | worker Grep on a symbol gets code-graph block; regex/timeout untouched (2026-12-21 benchmark: code_* 0 calls) |
+| src/workers/pool-sweep.test.ts | a | pool host left spare worktrees of dead/handed-over hosts behind with spares: 0 (2026-12-21) |
