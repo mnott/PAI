@@ -448,7 +448,10 @@ function sedWriteTargets(args: string[]): string[] {
   const bare = args.some((a) => a === "-i" || a === "--in-place");
   if (!bare) return operands;
   const first = operands[0];
-  return first !== undefined && CLEAR_SED_SCRIPT.test(first) ? operands : operands.slice(1);
+  const files = first !== undefined && CLEAR_SED_SCRIPT.test(first) ? operands : operands.slice(1);
+  // without -e/-f the first remaining word is the script (`sed -i '' '/x/d' f`), read not written
+  const hasScriptOpt = args.some((a) => /^(-[ef]|--expression|--file)$/.test(a) || /^-[ef]./.test(a));
+  return hasScriptOpt ? files : files.slice(1);
 }
 
 /** Paths a segment writes to (redirects plus the write-side of common tools). */
@@ -506,7 +509,7 @@ const SED_INPLACE_REASON =
 const SED_INPLACE_NOTE = "rewrote sed -i to sed -i '' for BSD sed";
 
 /** The word after a bare `-i` that is unmistakably a sed script or option: `-e`, `-E`, `-n`, `s/a/b/`, `y/a/b/`, `5d`, `1,3p`, `$d`. */
-const CLEAR_SED_SCRIPT = /^-[a-zA-Z]+$|^[sy]([/|#,]).+\1.*\1|^(\d+|\$)(,(\d+|\$))?[a-zA-Z]/;
+const CLEAR_SED_SCRIPT = /^-[a-zA-Z]+$|^[sy]([/|#,]).+\1.*\1|^(\d+|\$)(,(\d+|\$))?[a-zA-Z]|^\/[^/\s]+\/([dpP]$|s([/|#,]).+\6.*\6)/;
 
 /** True when `-i` is its own word (not `-i.bak`, not combined) and the next word exists. */
 const sedHasBareI = (args: string[]): boolean => args.includes("-i");
