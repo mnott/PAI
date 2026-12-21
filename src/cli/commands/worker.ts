@@ -80,6 +80,7 @@ import { isLoopbackProvider, runSizeEnv } from "../../workers/run-env.js";
 import { resolveTarget, type TargetResolver } from "../../workers/target.js";
 import { CliError, OPT, type CommandDef, type RunContext } from "../define.js";
 import { dim, err, ok } from "../lib/utils.js";
+import { startPhase } from "../../workers/start-phase.js";
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -535,10 +536,12 @@ const runCommand: CommandDef = {
   run: (ctx) =>
     guard("pai worker run --print-cmd -p 'test'   (shows the command without starting it)", async () => {
       if (flag(ctx, "detach")) return await runDetached(ctx);
+      startPhase(`cli-ready (node up ${Math.round(process.uptime() * 1000)}ms)`);
       const plan = buildRunPlan(ctx);
       const accept = acceptChecks(ctx, plan);
       if (accept) await accept.prepare();
       if (flag(ctx, "batch")) process.env[BATCH_ENV] = "1";
+      startPhase("apply-target");
       await applyTarget(ctx, plan);
       if (plan.kind === "run" && (await mergeOrchestrateRequests(plan.run, !flag(ctx, "no-merge")))) return 0;
       if (plan.kind === "run") rerunFromEnv(plan.run, logDir());
@@ -574,6 +577,7 @@ const runCommand: CommandDef = {
           prev?.(id);
         };
       }
+      startPhase("run-worker");
       return plan.kind === "chain" ? await runChain(plan.chain) : await runWorker(plan.run);
     }),
 };

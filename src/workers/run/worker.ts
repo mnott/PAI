@@ -70,6 +70,7 @@ import { carryGoals } from "../note-delivery.js";
 import { applyModeToConfig } from "../mode.js";
 import { gatekeeperSession, localOnlyStartCheck } from "../local-only.js";
 import { guardLocalDispatch } from "../dispatch-guard.js";
+import { startPhase } from "../start-phase.js";
 import { parseHarnessFlag, resolveHarnessProvider } from "../uhp.js";
 
 /** A spec file's text for the topic pick; unreadable = no brief, never a thrown start. */
@@ -95,10 +96,12 @@ function promptFromArgs(args: string[]): string | undefined {
  */
 export async function runWorker(opts: RunOptions): Promise<number> {
   const runT0 = Date.now();
+  startPhase("run-config");
   const { raw: _raw, workers: config } = readWorkersSection();
   // speed | balanced | budget | local (mode.ts) overrides the tiers; the session's explicit rows below still win
   applyModeToConfig(config);
   // the session's own routing rows replace the global ones for this run (routeRun and resolveTarget read config.classes)
+  startPhase("session-name");
   const sessionName = await detectSessionName();
   const sessionRoutes = sessionName ? getProfile(sessionName)?.routes : undefined;
   if (sessionRoutes) config.tiers = applyRouteOverrides(config.tiers, sessionRoutes);
@@ -120,6 +123,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // PAI_NO_WORKTREE_GC=1: the merge-gate/release smoke start. Its 30 s window measures only the start; a throttled
   // gc pass archiving 1000+ commits blew it and read as "worker did not start" (merge 2026-11-19 14:31). The daemon's
   // hourly worktree gc (daemon/worktree-gc.ts) owns the archiving; a skipped pass here is not lost.
+  startPhase("worktree-gc");
   if (process.env.PAI_NO_WORKTREE_GC !== "1") {
     try {
       const gc = gcWorktreesThrottled(logDir, 60, Date.now(), { olderThanHours: config.gcOlderThanHours, maxGb: config.worktreesMaxGb })?.filter((r) => r.archive);
@@ -139,8 +143,12 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // Sub-worker bookkeeping: an explicit parent (chain stage, planner child)
   // wins, else the worker this process runs inside (PAI_WORKER_ID). Both
   // caps from workers.tree apply to parents that are workers themselves.
+  startPhase("parent-topic");
   const parent = launchParent(opts.parent, process.env, logDir, opts._restartOf ?? opts._fallThroughOf);
-  if (parent) assertChildAllowed(logDir, parent, config.tree);
+  // one scan of the status files serves the tree caps and the respawn guard: a start under load paid it twice (3.8k files, ~2 s each at load 22)
+  startPhase("tree-guard");
+  const parentStatuses = parent ? loadStatuses(logDir) : [];
+  if (parent) assertChildAllowed(logDir, parent, config.tree, parentStatuses);
   const topic = resolveTopic(logDir, opts.topic, [opts._fallThroughOf, opts.resumeOf, opts._restartOf, ...(opts._priorIds ?? []).slice().reverse()], parent);
   // no --topic, nothing inherited: the small local model coins one word (topic.ts), fired once
   // the id exists (trackStart below). Fire-and-forget — never blocks this start; when apple-fm
@@ -151,7 +159,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // refuse while its continuation lives, otherwise pin the new run to the cloud.
   let forceCloud = false;
   if (parent && !opts._fallThroughOf && !opts._restartOf && !opts.printCmd) {
-    const rv = respawnVerdict(logDir, loadStatuses(logDir), parent, opts.label ?? "", specForTopic);
+    const rv = respawnVerdict(logDir, parentStatuses, parent, opts.label ?? "", specForTopic);
     if (rv.live) throw new Error(respawnRefusal(rv));
     if (rv.cloud) {
       forceCloud = true;
@@ -168,6 +176,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // An explicit --provider always bypasses capability resolution entirely;
   // otherwise --capability, or a class whose implied capability is not
   // "default" and names no provider of its own, resolves cross-provider.
+  startPhase("capability-route");
   const capability = opts.providerFlag
     ? null
     : capabilityForRun(config, { capabilityFlag: opts.capabilityFlag, className: opts.className });
@@ -269,6 +278,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
       if (!opts.quiet) process.stderr.write(`pai worker: ${r.description}\n`);
     }
   }
+  startPhase("route-run");
   if (!route && !providerFlag && !capability && opts.className !== "plan" && parseRunnerArgs(opts.claudeArgs).headless) {
     const routed = await routeRun(config, logDir, { ...opts, className: routeClassOf(opts), ...(forceCloud ? { cloud: true } : {}) });
     if (routed) {
@@ -304,6 +314,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // first priority provider that still has room. Probing must never block a
   // spawn: failures read as "unknown" inside the cache, never as "full".
   if (!providerFlag && !capabilityResolution && config.routing.policy !== "order") {
+    startPhase("budget-probe");
     try {
       await budgetCache.warm(config);
       recordBudgetCooldowns(config, logDir);
@@ -312,6 +323,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
     }
   }
 
+  startPhase("resolve-target");
   const target = capabilityResolution
     ? {
         providerName: capabilityResolution.providerName,
@@ -346,6 +358,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   // disabled one. The probe is resolveLocalProvider's (httpModelsCheck,
   // short timeout); the refusal names the running local provider and the
   // fix (--local). Remote providers are untouched.
+  startPhase("local-provider-check");
   await assertLocalProviderAlive(config, logDir, target.providerName, target.provider, opts);
   // battery guard (src/daemon/battery-guard.ts): while the guard has paused
   // new local-model work, a run resolved onto a local provider is refused
@@ -360,6 +373,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
   if (profileModel === "fast" && !opts.modelFlag) target.modelAlias = "fast";
   if (profileModel === "default" && !opts.modelFlag) target.modelAlias = "default";
 
+  startPhase("prompt-build");
   const noBrowser = opts.browser === undefined ? config.noBrowserByDefault : !opts.browser;
   let claudeArgs = noBrowser ? stripBrowserArgs(opts.claudeArgs) : opts.claudeArgs;
   // server-side tools (WebSearch) only run on Anthropic's API: a non-native route rejects the request with a 400
@@ -588,6 +602,7 @@ export async function runWorker(opts: RunOptions): Promise<number> {
       };
       // the session pool (workers.pool) gets first crack: an eligible task
       // runs as one more turn of a warm claude instead of a fresh spawn
+      startPhase("gate-start");
       await gateStart(execArgs);
       const pooledRc = await tryPoolRun(execArgs);
       if (pooledRc !== null) {
