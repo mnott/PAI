@@ -269,8 +269,9 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses never ends the worker's ancestors",
   it("a driver whose argv and env name the worker id survives; the worker's child and grandchild end", async () => {
     const id = `reapt-${process.pid}-anc`;
     // driver (argv names the id) -> worker sh -> grandchild; plus a sibling tee-like process of the driver, all in one group
-    const script = `sh -c "perl -e 'sleep 30' ${MARK}-gc; :" ${MARK}-wk ${id} & perl -e 'sleep 30' ${MARK}-sib & wait`;
-    const drv = spawn("sh", ["-c", script, `${MARK}-drv`, id], { detached: true, stdio: "ignore", env: { ...process.env, PAI_WORKER_ID: id } });
+    // tags come from $M so the driver's own argv never contains the worker/sibling tags (pidOf would match the driver)
+    const script = `sh -c "perl -e 'sleep 30' $M-gc; :" $M-wk ${id} & perl -e 'sleep 30' $M-sib & wait`;
+    const drv = spawn("sh", ["-c", script, `${MARK}-drv`, id], { detached: true, stdio: "ignore", env: { ...process.env, PAI_WORKER_ID: id, M: MARK } });
     drv.unref();
     for (let i = 0; i < 50 && !(isUp("gc") && isUp("sib")); i++) await new Promise((r) => setTimeout(r, 100));
     const worker = pidOf("wk");
