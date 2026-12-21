@@ -44,6 +44,26 @@ pai bench run --provider gyro-m
 pai bench run --provider gyro-m --sets easy,hard --reps 3 --real 2 --key gyro-m-night
 ```
 
+### pai bench preflight
+
+Check the start conditions of a batch: provider, model server, preamble, code tools
+
+```
+pai bench preflight [options]
+```
+
+Runs four checks in order and prints one line each (`ok  <check>` or `FAIL <check>: <reason>`), stopping with exit 1 at the first failure: (1) the provider resolves as a worker start resolves it (--workers-yaml sets PAI_WORKERS_YAML for the read, so a driver started without it is caught), (2) its url answers GET /v1/models within 5 s and lists the provider's model, (3) the project preamble .pai/worker.md loads in --tree, (4) the worker MCP set has pai-code, always loaded.
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--provider NAME` | string | — | Provider under test (required) |
+| `--workers-yaml FILE` | string | — | workers.yaml to resolve the provider from (sets PAI_WORKERS_YAML; default: the environment's) |
+| `--tree DIR` | string | — | Tree the workers run in (default: the current directory) |
+
+```sh
+pai bench preflight --provider gyro-m --workers-yaml ~/bench/workers.yaml --tree ~/bench/trees/t1
+```
+
 ### pai bench serve
 
 Start a bench model server detached under launchd (survives the pane that started it)
@@ -123,6 +143,7 @@ pai bench table --keys gyro-m,gyro-l:gyro-coder-l --ref sonnet:anthropic,opus:an
 | Command | Description |
 |---|---|
 | `pai bench run` | Run the sets for one provider under a watchdog |
+| `pai bench preflight` | Check the start conditions of a batch: provider, model server, preamble, code tools |
 | `pai bench serve` | Start a bench model server detached under launchd (survives the pane that started it) |
 | `pai bench stop` | Remove a bench server job (launchctl remove pai.bench.<name>) |
 | `pai bench ls` | List pai.bench.* server jobs with pid and port |

@@ -129,6 +129,7 @@ Generated reference for every `pai` command. Read any page in the terminal with 
 | `pai backup` | Back up the registry, config and Postgres database |
 | `pai bench` | Local-model quality check: run the eval sets and real tasks, print the comparison table |
 | `pai bench ls` | List pai.bench.* server jobs with pid and port |
+| `pai bench preflight` | Check the start conditions of a batch: provider, model server, preamble, code tools |
 | `pai bench run` | Run the sets for one provider under a watchdog |
 | `pai bench serve` | Start a bench model server detached under launchd (survives the pane that started it) |
 | `pai bench stop` | Remove a bench server job (launchctl remove pai.bench.<name>) |

@@ -79,6 +79,31 @@ export const benchCommand: CommandDef = {
       },
     },
     {
+      name: "preflight",
+      summary: "Check the start conditions of a batch: provider, model server, preamble, code tools",
+      description:
+        "Runs four checks in order and prints one line each (`ok  <check>` or `FAIL <check>: <reason>`), stopping with exit 1 at the first failure: (1) the provider resolves as a worker start resolves it (--workers-yaml sets PAI_WORKERS_YAML for the read, so a driver started without it is caught), (2) its url answers GET /v1/models within 5 s and lists the provider's model, (3) the project preamble .pai/worker.md loads in --tree, (4) the worker MCP set has pai-code, always loaded.",
+      options: [
+        { ...OPT.provider, summary: "Provider under test (required)" },
+        { name: "workers-yaml", type: "string", value: "FILE", summary: "workers.yaml to resolve the provider from (sets PAI_WORKERS_YAML; default: the environment's)" },
+        { name: "tree", type: "string", value: "DIR", summary: "Tree the workers run in (default: the current directory)" },
+      ],
+      examples: ["pai bench preflight --provider gyro-m --workers-yaml ~/bench/workers.yaml --tree ~/bench/trees/t1"],
+      run: async (ctx) => {
+        const provider = ctx.opts.provider;
+        if (typeof provider !== "string" || !provider) throw new CliError("--provider is required", "pai bench preflight --provider NAME");
+        const { runPreflight } = await import("../../bench/preflight.js");
+        return runPreflight(
+          {
+            provider,
+            workersYaml: typeof ctx.opts["workers-yaml"] === "string" ? ctx.opts["workers-yaml"] : undefined,
+            tree: typeof ctx.opts.tree === "string" ? ctx.opts.tree : undefined,
+          },
+          (l) => void process.stdout.write(l + "\n")
+        );
+      },
+    },
+    {
       name: "serve",
       passthrough: true,
       summary: "Start a bench model server detached under launchd (survives the pane that started it)",
