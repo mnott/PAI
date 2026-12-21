@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { DEFAULT_HELPER, HELPER_CALLS_FILE, resolveHelperSpecs, configuredHelperSpecs, helperSetupWarning, helperReport, helperComplete, helperConfig, helperStats, resetHelperState, truncateInput, helperRoutes, type HelperCall, type HelperDeps, type WireRequest } from "./helper.js";
 import { gpuReserved } from "./gpu-reserved.js";
 import { classifyRouteAssisted } from "./route-classifier.js";
-import { parseProofVerdict, proofIsEmpty, routeSecondOpinion, cachedTldr, classifyAlert, cleanGateSummary, cleanTldr, parseAlertVerdict, resetTldrState, trimTldrInput } from "./helper-uses.js";
+import { testFailureDigest, extractTestFailure, compressToolOutput, diffSummary, commitMessageDraft, classifyBashIntent, parseProofVerdict, proofIsEmpty, routeSecondOpinion, cachedTldr, classifyAlert, cleanGateSummary, cleanTldr, parseAlertVerdict, resetTldrState, trimTldrInput } from "./helper-uses.js";
 import { loadStatus, saveStatus, type WorkerStatus } from "./status.js";
 import { helperPickTopic, parseTopicWord, pickTopicAsync, resolveTopic, resetTopicPickState, TOPIC_WORDS } from "./topic.js";
 
@@ -162,13 +162,24 @@ describe("helperComplete", () => {
     expect(seen?.headers["x-pai-caller"]).toBe("topic-shift");
   });
 
-  it("ollama: and @legacy config entries are ignored, no 11434 anywhere", () => {
-    const c = helperConfig({ models: ["ollama:qwen3:8b", "@legacy", "apple-fm"], uses: { tldr: { models: ["ollama:x"] } } });
-    expect(resolveHelperSpecs("route", c, { providerRoles: () => ({}) }).specs).toEqual(["apple-fm"]);
-    expect(resolveHelperSpecs("tldr", c, { providerRoles: () => ({}) }).specs).toEqual([]);
-    expect(JSON.stringify(c)).not.toContain("11434");
-    expect(JSON.stringify(DEFAULT_HELPER)).not.toContain("11434");
-    expect(helperRoutes("tldr", c, { providerRoles: () => ({}), gpuReserved: () => false, busy: () => false, stopped: () => false }).map((r) => [r.spec, r.tier])).toEqual([["apple-fm", "ane"], ["cloud-fast", "cloud"]]);
+  it("ollama: entries are the last GPU-tier fallback; @legacy only when installed", async () => {
+    const c = helperConfig({ models: ["apple-fm", "ollama:qwen3:8b"] });
+    expect(c.ollamaUrl).toBe("http://127.0.0.1:11434");
+    const o = { providerRoles: () => ({}), gpuReserved: () => false, busy: () => false, stopped: () => false };
+    expect(resolveHelperSpecs("tldr", c, o).specs).toEqual(["apple-fm", "ollama:qwen3:8b"]);
+    const l = helperConfig({});
+    expect(resolveHelperSpecs("tldr", l, { ...o, ollamaInstalled: () => false }).specs).toEqual(["apple-fm"]);
+    expect(resolveHelperSpecs("tldr", l, { ...o, ollamaInstalled: (t) => t === "qwen3:8b" }).specs).toEqual(["apple-fm", "ollama:qwen3:8b"]);
+    expect(helperRoutes("tldr", c, o).map((r) => [r.spec, r.tier])).toEqual([["apple-fm", "ane"], ["ollama:qwen3:8b", "gpu"], ["cloud-fast", "cloud"]]);
+    let seen: WireRequest | undefined;
+    const d = deps(async (w) => {
+      if (w.kind === "messages") throw new Error("HTTP 500");
+      seen = w;
+      return JSON.stringify({ message: { content: "<think>x</think>hello" } });
+    }, { config: c, ...o });
+    expect(await helperComplete({ task: "t", input: "i", label: "tldr" }, d)).toBe("hello");
+    expect(seen?.url).toBe("http://127.0.0.1:11434/api/chat");
+    expect(JSON.parse(seen?.body ?? "{}").think).toBe(false);
   });
 
   it("helperRoutes lists the plan and why a step is skipped", () => {
@@ -414,7 +425,7 @@ describe("uses fall back to rules", () => {
   });
 
   it("config defaults", () => {
-    expect(helperConfig({}).models).toEqual(["apple-fm", "@helper"]);
+    expect(helperConfig({}).models).toEqual(["apple-fm", "@helper", "@legacy"]);
     expect(helperConfig({ uses: { tldr: false } }).uses.tldr).toBe(false);
   });
 });
@@ -624,8 +635,8 @@ describe("helper model resolution (small side-job model)", () => {
   const roles = (r: Record<string, "main" | "helper">): Partial<HelperDeps> => ({ providerRoles: () => r });
 
   it("default order: apple-fm, then role: helper providers; main models never", () => {
-    const r = resolveHelperSpecs("route", cfg(), roles({ "apple-fm": "main", small: "helper", big: "main" }));
-    expect(r.specs).toEqual(["apple-fm", "small"]); // ollama is never a helper backend
+    const r = resolveHelperSpecs("route", cfg(), { ...roles({ "apple-fm": "main", small: "helper", big: "main" }), ollamaInstalled: () => false });
+    expect(r.specs).toEqual(["apple-fm", "small"]);
   });
 
   it("apple-fm absent + role helper: the helper provider serves", async () => {
@@ -676,5 +687,70 @@ describe("helper report and setup warning", () => {
     const r = helperReport(helperConfig({ uses: { tldr: { models: ["q"] } } }), roles({ small: "helper", q: "helper" })).join("\n");
     expect(r).toMatch(/tldr\s+q/);
     expect(r).toMatch(/route\s+small/);
+  });
+});
+
+describe("P5 coding helpers", () => {
+  beforeEach(() => resetHelperState());
+  const off = (): HelperDeps => deps(async () => { throw new Error("down"); });
+
+  it("per-label stats: calls, p50, fallback rate", async () => {
+    const d = deps(async () => msg("ok"));
+    await helperComplete({ task: "t", input: "i", label: "tldr" }, d);
+    const st = helperStats(d);
+    expect(st.labels.tldr.perHour).toBe(1);
+    expect(st.labels.tldr.fallbackRate).toBe(0);
+    expect(st.labels.tldr.p50Ms).not.toBeNull();
+    const f = deps(async (w) => { if (w.tier === "ane") throw new Error("down"); return msg("ok"); });
+    await helperComplete({ task: "t", input: "i", label: "gate" }, f);
+    expect(helperStats(f).labels.gate.fallbackRate).toBe(1);
+    expect(helperReport(DEFAULT_HELPER, f).join("\n")).toContain("per use");
+  });
+
+  it("testFailureDigest extracts vitest and tsc facts without a model", async () => {
+    const out = "FAIL src/a.test.ts > x\nAssertionError: expected 'a' to be 'b'\n  Expected: \"b\"\n  Received: \"a\"\n ❯ src/a.test.ts:12:5";
+    const r = await testFailureDigest(out, off());
+    expect(r.location).toBe("src/a.test.ts:12");
+    expect(r.expected).toBe('"b"');
+    expect(r.received).toBe('"a"');
+    expect(r.summary).toContain("at src/a.test.ts:12");
+    expect(extractTestFailure("src/x.ts(3,4): error TS2322: no").firstError).toContain("TS2322");
+  });
+
+  it("compressToolOutput keeps error lines, falls back without a model", async () => {
+    const text = [...Array(400).fill("noise line here"), "ERROR: boom at x.ts:1", ...Array(400).fill("more noise"), "Tests: 1 failed"].join("\n");
+    const r = await compressToolOutput(text, "test", 2000, off());
+    expect(r.length).toBeLessThanOrEqual(2000);
+    expect(r).toContain("ERROR: boom");
+    expect(r).toContain("Tests: 1 failed");
+    expect(await compressToolOutput("short", "log", 100, off())).toBe("short");
+  });
+
+  it("diffSummary and commitMessageDraft fall back deterministically", async () => {
+    const diff = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@\n-x\n+y\n+z\n";
+    const s = await diffSummary(diff, off());
+    expect(s.split("\n").length).toBeLessThanOrEqual(8);
+    expect(s).toContain("+2/-1");
+    const c = await commitMessageDraft(diff, "worker/fix-parser-2026", off());
+    expect(c.subject).toMatch(/^fix: /);
+    expect(c.subject.length).toBeLessThanOrEqual(72);
+    resetHelperState();
+    const ok = await commitMessageDraft(diff, "", deps(async () => msg("feat: add y\n\nbody line")));
+    expect(ok.subject).toBe("feat: add y");
+    resetHelperState();
+    const bad = await commitMessageDraft(diff, "", deps(async () => msg("Added y")));
+    expect(bad.subject).toMatch(/^chore: /);
+  });
+
+  it("classifyBashIntent: rules first, helper only for the unknown", async () => {
+    let calls = 0;
+    const d = deps(async () => { calls++; return msg("deploy"); });
+    expect(await classifyBashIntent("git status", d)).toBe("git-read");
+    expect(await classifyBashIntent("npx vitest run x", d)).toBe("test");
+    expect(await classifyBashIntent("rm -rf dist", d)).toBe("delete");
+    expect(await classifyBashIntent("git push origin main", d)).toBe("git-write");
+    expect(calls).toBe(0);
+    expect(await classifyBashIntent("./ship.sh prod", d)).toBe("deploy");
+    expect(await classifyBashIntent("./ship.sh prod", off())).toBe("other");
   });
 });

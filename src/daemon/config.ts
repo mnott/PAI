@@ -320,7 +320,7 @@ export interface PaiDaemonConfig {
   vaultIndex: VaultIndexConfig;
 
   /** Small bounded tasks on a small local model (src/workers/helper.ts); never the cloud. */
-  helper?: { enabled?: boolean; models?: string[]; timeoutMs?: number; maxInputChars?: number; uses?: { toolErrors?: boolean; tldr?: boolean; gateSummary?: boolean } };
+  helper?: { enabled?: boolean; models?: string[]; timeoutMs?: number; maxInputChars?: number; ollamaUrl?: string; cloudFallback?: boolean; uses?: { toolErrors?: boolean; tldr?: boolean; gateSummary?: boolean } };
 
   /** Model router supervised by the daemon (src/router/supervisor.ts). */
   router: RouterConfig;
