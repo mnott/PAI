@@ -190,7 +190,8 @@ export async function dispatchTool(
     case "code_prewarm": {
       const { prewarmGraph } = await import("../../codegraph/prewarm.js");
       const root = String((p as { root?: string }).root ?? "");
-      if (root) prewarmGraph(storageBackend, root);
+      const warm = root ? prewarmGraph(storageBackend, root) : null;
+      if (warm && (p as { wait?: boolean }).wait === true) await warm;
       return { content: [{ type: "text", text: JSON.stringify({ started: !!root }) }] };
     }
 

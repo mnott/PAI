@@ -7,6 +7,7 @@
  * parsed or indexed here: the next code-graph query re-reads the listed files first.
  */
 
+import { execFileSync } from "node:child_process";
 import { dirname } from "node:path";
 import { graphRoot } from "../../../codegraph/api.js";
 import { markDirty } from "../../../codegraph/session.js";
@@ -18,7 +19,10 @@ async function main() {
   if (!file || !file.startsWith("/")) return;
   // the graph's index root: a linked worktree shares its main checkout's rows,
   // so the dirty list goes under the same key ensureFresh consumes (one list)
-  markDirty(graphRoot(dirname(file)), file);
+  // the path is relative to the checkout the file is in (a worktree/clone), not to the rows' repo
+  let tree: string | undefined;
+  try { tree = execFileSync("git", ["-C", dirname(file), "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined; } catch { /* not a repo */ }
+  markDirty(graphRoot(dirname(file)), file, tree);
 }
 
 main().then(() => process.exit(0), () => process.exit(0));

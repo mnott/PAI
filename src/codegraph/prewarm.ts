@@ -13,16 +13,18 @@ import type { StorageBackend } from "../storage/interface.js";
 const inflight = new Map<string, Promise<void>>();
 
 /** Start warming `root`; returns at once. One warm-up per root at a time. */
-export function prewarmGraph(backend: StorageBackend, root: string): void {
-  if (inflight.has(root)) return;
+export function prewarmGraph(backend: StorageBackend, root: string): Promise<void> {
+  const cur = inflight.get(root);
+  if (cur) return cur;
   const p = ensureFresh(backend, root).then(() => undefined, () => undefined).finally(() => inflight.delete(root));
   inflight.set(root, p);
+  return p;
 }
 
 /** Fire-and-forget request to the daemon (worker start): never throws, never waits long. */
-export async function requestPrewarm(root: string): Promise<void> {
+export async function requestPrewarm(root: string, wait = false): Promise<void> {
   try {
     const { PaiClient } = await import("../daemon/ipc-client.js");
-    await new PaiClient().call("code_prewarm", { root }, 3000);
+    await new PaiClient().call("code_prewarm", { root, wait }, wait ? 120_000 : 3000);
   } catch { /* the daemon is down: the first query pays instead */ }
 }

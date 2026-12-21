@@ -23,6 +23,17 @@ function rootOf(ctx: RunContext): string {
   return resolve((ctx.opts.root as string | undefined) ?? process.cwd());
 }
 
+/**
+ * A clone/worktree is an overlay on its base repo's rows. Its first query is the slow one, and
+ * the daemon (which serves the worker's graph hook) keeps the "overlay done" cache in memory:
+ * warm it there, and wait, so this CLI call and the hook's first call pay once, not twice.
+ */
+async function warmRoot(r: string): Promise<string> {
+  if (process.env.VITEST || cg.graphRoot(r) === r) return r;
+  await (await import("../../codegraph/prewarm.js")).requestPrewarm(r, true);
+  return r;
+}
+
 function words(ctx: RunContext, key: string): string {
   const v = ctx.args[key];
   const s = Array.isArray(v) ? v.join(" ") : (v ?? "");
@@ -95,7 +106,7 @@ export const codeCommand: CommandDef = {
       seeAlso: ["pai code search", "pai code impact"],
       run: async (ctx) => {
         const backend = await getStorageBackend();
-        const r = rootOf(ctx);
+        const r = await warmRoot(rootOf(ctx));
         const query = words(ctx, "QUERY");
         try {
           await cg.ensureFresh(backend, r);
@@ -119,7 +130,7 @@ export const codeCommand: CommandDef = {
       seeAlso: ["pai code explore"],
       run: async (ctx) => {
         const backend = await getStorageBackend();
-        const r = rootOf(ctx);
+        const r = await warmRoot(rootOf(ctx));
         const hits = await cg.searchSymbols(backend, r, words(ctx, "QUERY"), num(ctx.opts.limit));
         const query = words(ctx, "QUERY");
         const related = isNaturalLanguage(query) || hits.length === 0
@@ -148,7 +159,7 @@ export const codeCommand: CommandDef = {
       seeAlso: ["pai code callees", "pai code impact"],
       run: async (ctx) => {
         const backend = await getStorageBackend();
-        const r = rootOf(ctx);
+        const r = await warmRoot(rootOf(ctx));
         const hits = await cg.callers(backend, r, ctx.args.NAME as string, num(ctx.opts.limit));
         print(ctx, hits, hits.map(ref));
       },
@@ -163,7 +174,7 @@ export const codeCommand: CommandDef = {
       seeAlso: ["pai code callers"],
       run: async (ctx) => {
         const backend = await getStorageBackend();
-        const r = rootOf(ctx);
+        const r = await warmRoot(rootOf(ctx));
         const hits = await cg.callees(backend, r, ctx.args.NAME as string, num(ctx.opts.limit));
         print(ctx, hits, hits.map(ref));
       },
@@ -197,7 +208,7 @@ export const codeCommand: CommandDef = {
       seeAlso: ["pai code callers"],
       run: async (ctx) => {
         const backend = await getStorageBackend();
-        const r = rootOf(ctx);
+        const r = await warmRoot(rootOf(ctx));
         const res = await cg.impact(backend, r, ctx.args.NAME as string, num(ctx.opts.depth));
         print(ctx, res, [`${res.files.length} files, ${res.symbols.length} symbols`, ...res.files.map((f) => `  ${f}`), ...res.symbols.map((s) => `  ${sym(s)}`)]);
       },
@@ -234,7 +245,7 @@ export const codeCommand: CommandDef = {
           if (!p) throw new CliError(`No project with slug ${ctx.opts.project}`, "Run: pai project list");
           targets.push({ root: p.root_path, slug: p.slug });
         } else {
-          const r = rootOf(ctx);
+          const r = await warmRoot(rootOf(ctx));
           const p = await registry.getProjectByRootPath(r);
           targets.push({ root: r, slug: p?.slug ?? basename(r) });
         }

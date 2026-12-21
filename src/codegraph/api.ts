@@ -13,7 +13,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { StorageBackend } from "../storage/interface.js";
 import type { ActivityRecord, CodeGraphStore, SymbolRow, WithdrawnRef } from "./store.js";
 import { findSummary } from "./summaries.js";
-import { indexFiles, indexRoot, overlaySignature, reconcile } from "./indexer.js";
+import { indexFiles, indexRoot, overlayDelta, overlaySignatureOf, overlayState, reconcile, type OverlayState } from "./indexer.js";
 import { consumeDirty, readDirty, runningIndex } from "./session.js";
 import { extractFile } from "./extract/index.js";
 import { exactNameTokens, pathWords, questionTerms, rankCandidates } from "./rank.js";
@@ -214,6 +214,8 @@ const OVERLAY_TTL_MS = 10_000;
 const lastReconcile = new Map<string, number>();
 /** overlay signature (see overlaySignature) already reconciled, per root + tree */
 const overlayDone = new Map<string, string>();
+/** the state behind overlayDone: the next edit re-reads only the files that differ from it */
+const overlayLast = new Map<string, OverlayState>();
 
 /**
  * Lazy full index when the repo was never indexed; else a cheap reconcile. Null
@@ -252,7 +254,7 @@ async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<I
   }
   // files the Edit/Write hook marked dirty are re-read first (no parse happened in the hook)
   const dirty = consumeDirty(rootAbs);
-  let changed = dirty.length ? (await indexFiles(store, readFrom, dirty)).changed : 0;
+  let changed = dirty.length ? (await indexFiles(store, rootAbs, dirty, readFrom === rootAbs ? undefined : readFrom)).changed : 0;
   // hot path: a long-lived process (daemon) does the file-system change check at most
   // once per RECONCILE_TTL_MS per tree; edits in between arrive through the dirty list.
   const last = lastReconcile.get(key);
@@ -262,9 +264,21 @@ async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<I
   // a clone/worktree overlay is cached per (root, tree): the same base+tree commits and the
   // same changed-file set (with mtimes) mean the rows already carry it — no listing, no hashing
   let sig: string | null = null;
+  let state: OverlayState | null = null;
   if (readFrom !== rootAbs) {
-    sig = overlaySignature(readFrom, rootAbs);
+    state = overlayState(readFrom, rootAbs);
+    sig = state ? overlaySignatureOf(state) : null;
     if (sig !== null && overlayDone.get(key) === sig) {
+      lastReconcile.set(key, Date.now());
+      return changed ? finishStats(backend, store, rootAbs, { changed, deleted: 0 }, t0) : null;
+    }
+    // same HEADs, a few files moved since the cached state: re-read just those, no listing/hashing of the tree
+    const prev = overlayLast.get(key);
+    const delta = state && prev && overlayDone.has(key) ? overlayDelta(prev, state) : null;
+    if (state && sig !== null && delta) {
+      changed += (await indexFiles(store, rootAbs, delta, readFrom)).changed;
+      overlayDone.set(key, sig);
+      overlayLast.set(key, state);
       lastReconcile.set(key, Date.now());
       return changed ? finishStats(backend, store, rootAbs, { changed, deleted: 0 }, t0) : null;
     }
@@ -274,7 +288,7 @@ async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<I
   // mtime walk of its own checkout) land in the parent's rows — never a second index.
   const rec = await reconcile(store, rootAbs, readFrom === rootAbs ? undefined : readFrom);
   lastReconcile.set(key, Date.now()); // the TTL counts from the end: a slow reconcile must not expire its own window
-  if (sig !== null) overlayDone.set(key, sig);
+  if (sig !== null && state) { overlayDone.set(key, sig); overlayLast.set(key, state); }
   const counts = rec ? { changed: rec.changed + changed, deleted: rec.deleted } : changed ? { changed, deleted: 0 } : null;
   if (!counts) return null;
   return finishStats(backend, store, rootAbs, counts, t0);
