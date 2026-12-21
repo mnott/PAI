@@ -28,6 +28,7 @@ import { DEFAULT_ESCALATE } from "./escalation.js";
 import { activeMsOf, frozenSince, inLineMs, ownMsOf } from "./freeze.js";
 import { appendLedger } from "./ledger.js";
 import { withCallerPath } from "./caller-env.js";
+import { PHASE_FILE_ENV, describePhases, readPhases } from "./start-phase.js";
 import { ledgerPath } from "./paths.js";
 import type { RunOptions } from "./run/types.js";
 import { loadLiveStatusesCached, loadStatus, loadStatuses, nowStamp, saveStatus, type WorkerStatus } from "./status.js";
@@ -528,9 +529,11 @@ export async function startDetachedWorker(
   const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const idFile = join(runs, `start-${tag}.id`);
   const outPath = join(runs, `start-${tag}.out`);
+  const phasePath = join(runs, `start-${tag}.phases`);
+  const spawnedAt = Date.now();
   const pid = (o.start ?? spawnSession)(process.env.PAI_BIN || "pai", ["worker", ...args], {
     cwd: o.cwd || process.cwd(),
-    env: { ...withCallerPath(o.env ?? process.env), [ID_FILE_ENV]: idFile },
+    env: { ...withCallerPath(o.env ?? process.env), [ID_FILE_ENV]: idFile, [PHASE_FILE_ENV]: phasePath },
     outPath,
   });
   const alive = (): boolean => {
@@ -552,7 +555,7 @@ export async function startDetachedWorker(
     const out = (): string => (existsSync(outPath) ? readFileSync(outPath, "utf8").trim().split("\n").slice(-5).join("\n") : "");
     if (!alive()) throw new Error(out() || "worker failed to start");
     if (Date.now() > deadline) throw new Error(
-        `worker did not start within ${Math.round(boundMs / 1000)}s (bound ${Math.round(boundMs / 1000)} s at load ${Math.round(ld.load)}/${ld.cores}; process ${pid} still alive but never announced an id: stuck in spawn / node startup / pane launch, before the queue gate)${out() ? `: ${out()}` : ""}`
+        `worker did not start within ${Math.round(boundMs / 1000)}s (bound ${Math.round(boundMs / 1000)} s at load ${Math.round(ld.load)}/${ld.cores}; process ${pid} still alive but never announced an id: ${describePhases(readPhases(phasePath), Date.now() - spawnedAt)})${out() ? `: ${out()}` : ""}`
       );
     await new Promise((r) => setTimeout(r, 100));
   }
