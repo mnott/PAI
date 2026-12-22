@@ -157,7 +157,7 @@ describe("reaper spares the processes of a live worker's worktree", () => {
 
 describe.skipIf(!PS_OK)("reapWorkerProcesses ends the worker's whole process tree", () => {
   const MARK = `reapmark${process.pid}x${Date.now()}`;
-  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK));
+  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter((l) => l.includes(MARK));
   // perl alarm caps the spin without `timeout`, which moves its child into a group of its own
   const loop = (tag: string) => `perl -e 'alarm 20; exec @ARGV' sh -c 'while :; do :; done # ${MARK}-${tag}'`;
   const cleanup: number[] = [];
@@ -210,7 +210,7 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses ends the worker's whole process tre
 
 describe.skipIf(!PS_OK)("reapWorkerProcesses ends a re-parented driver and its next child", () => {
   const MARK = `reapdrv${process.pid}x${Date.now()}`;
-  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK));
+  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter((l) => l.includes(MARK));
   afterEach(() => {
     for (const l of psLines()) try { process.kill(Number(l.trim().split(/\s+/)[0]), "SIGKILL"); } catch { /* gone */ }
   });
@@ -230,7 +230,7 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses ends a re-parented driver and its n
     await Promise.all([driver(id, "mine"), driver(`${id}-other`, "foreign")]);
     // orphaned = not a descendant of this process nor of the dummy root, whatever the OS re-parented to (init, per-user launchd, ...)
     const chains = (): { tag: string; chain: number[] }[] => {
-      const rows = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n").map((l) => l.trim().split(/\s+/)).filter((c) => c.length >= 3 && !isNaN(Number(c[0])));
+      const rows = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").map((l) => l.trim().split(/\s+/)).filter((c) => c.length >= 3 && !isNaN(Number(c[0])));
       const ppid = new Map(rows.map((c) => [Number(c[0]), Number(c[1])]));
       return rows.filter((c) => c.slice(2).join(" ").includes(MARK) && c.includes("perl")).map((c) => {
         const chain = [Number(c[0])];
@@ -259,7 +259,7 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses ends a re-parented driver and its n
 
 describe.skipIf(!PS_OK)("reapWorkerProcesses never ends the worker's ancestors", () => {
   const MARK = `reapanc${process.pid}x${Date.now()}`;
-  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK));
+  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter((l) => l.includes(MARK));
   const pidOf = (tag: string): number => Number(psLines().find((l) => l.includes(`${MARK}-${tag}`))?.trim().split(/\s+/)[0]);
   const isUp = (tag: string): boolean => psLines().some((l) => l.includes(`${MARK}-${tag}`));
   afterEach(() => {
@@ -289,7 +289,7 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses kills only the worker's own process
   const spawned: number[] = [];
   const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const pidOf = (tag: string): number | undefined => {
-    const l = execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").find((x) => x.includes(tag) && !x.includes("sh -c"));
+    const l = execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").find((x) => x.includes(tag) && !x.includes("sh -c"));
     return l ? Number(l.trim().split(/\s+/)[0]) : undefined;
   };
   const waitPid = async (tag: string): Promise<number> => {
@@ -355,7 +355,7 @@ describe.skipIf(!PS_OK)("reapWorkerProcesses kills only the worker's own process
 
 describe.skipIf(!PS_OK)("worker priority and kill", () => {
   const MARK = `prio${process.pid}x${Date.now()}`;
-  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(MARK));
+  const psLines = (): string[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter((l) => l.includes(MARK));
   afterEach(() => {
     for (const l of psLines()) try { process.kill(Number(l.trim().split(/\s+/)[0]), "SIGKILL"); } catch { /* gone */ }
   });
