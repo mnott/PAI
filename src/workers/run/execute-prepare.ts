@@ -27,7 +27,7 @@ import { probeRouter } from "../../router/supervisor.js";
 import { appendLedger } from "../ledger.js";
 import { ensureNoMcpConfig, ledgerPath } from "../paths.js";
 import { sandboxShimPath, slimProfileArgs, WORKER_BRIEF } from "../slim-profile.js";
-import { loadStatus, newWorkerId, recordStartFailure } from "../status.js";
+import { loadStatus, newWorkerId } from "../status.js";
 import { itermUuid, resolveOwnerSession, resolveSpawnerSession } from "../scope.js";
 import { applySessionProviderEnv } from "../session-provider.js";
 import { detectSessionName } from "../session-name.js";
@@ -153,8 +153,6 @@ export function createRunWorktree(
     const why = (e as Error).message;
     if (worktreeRefusesStart(logDir, wid, why, allowedTools)) {
       process.stderr.write(`pai worker: not started, no worktree (${why})\n`);
-      // the reason into the status: without it the exit reads as "process ended without a final status"
-      recordStartFailure(logDir, wid, new Error(`no worktree: ${why}`));
       return "refused";
     }
     process.stderr.write(`pai worker: no worktree (${why}) — read-only, running in place\n`);
