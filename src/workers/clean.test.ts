@@ -483,3 +483,33 @@ describe("worktree gc stale markers and old trees", () => {
     expect(git(repo, "rev-parse", "--verify", "refs/heads/worker/w-unm")).toMatch(/^[0-9a-f]{40}$/);
   });
 });
+
+describe("a worktree add that is cut off", () => {
+  it("removes the half-made tree and branch and puts the reason into the status", async () => {
+    const { logDir, repo } = fixture();
+    // the checkout hangs in its hook, as a crawling checkout does on a loaded host
+    writeFileSync(join(repo, ".git", "hooks", "post-checkout"), "#!/bin/sh\nsleep 4\n", { mode: 0o755 });
+    git(repo, "config", "core.hooksPath", join(repo, ".git", "hooks"));
+    status(logDir, "w-slow", { state: "running", turns: 0, rc: null }, 0);
+    const { createRunWorktree } = await import("./run/execute-prepare.js");
+    vi.stubEnv("PAI_WORKTREE_ADD_TIMEOUT_MS", "1000");
+    try {
+      expect(createRunWorktree(logDir, "w-slow", repo, [])).toBe("refused");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const st = loadStatus(logDir, "w-slow")!;
+    expect(st.state).toBe("failed");
+    expect(st.last).toMatch(/failed to start: no worktree: git worktree add .*timed out after 1 s/);
+    expect(existsSync(join(logDir, "worktrees", "w-slow"))).toBe(false);
+    expect(git(repo, "branch", "--list", "worker/w-slow")).toBe("");
+    expect(git(repo, "worktree", "list")).not.toContain("w-slow");
+  });
+
+  it("allows 10 minutes unless PAI_WORKTREE_ADD_TIMEOUT_MS says otherwise", async () => {
+    const { worktreeAddTimeoutMs } = await import("./worktree.js");
+    expect(worktreeAddTimeoutMs({})).toBe(600_000);
+    expect(worktreeAddTimeoutMs({ PAI_WORKTREE_ADD_TIMEOUT_MS: "5000" })).toBe(5000);
+    expect(worktreeAddTimeoutMs({ PAI_WORKTREE_ADD_TIMEOUT_MS: "junk" })).toBe(600_000);
+  });
+});

@@ -155,11 +155,13 @@ function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv, timeout = 
       ...(env ? { env } : {}),
     }).trim();
   } catch (e) {
-    const err = e as { stderr?: Buffer | string; message?: string; status?: number };
+    const err = e as { stderr?: Buffer | string; message?: string; status?: number; code?: string };
+    // checkout progress lines are dropped: they pushed the real error past the status line's cut
+    const stderr = String(err.stderr ?? "").split(/[\r\n]+/).filter((l) => !/\d+% +\(\d+\/\d+\)/.test(l)).join("\n").trim();
     const why =
-      (typeof err.stderr === "string" ? err.stderr : err.stderr?.toString("utf8")) ||
-      err.message ||
-      String(e);
+      err.code === "ETIMEDOUT"
+        ? `timed out after ${Math.round(timeout / 1000)} s${stderr ? `: ${stderr}` : ""}`
+        : stderr || err.message || String(e);
     throw Object.assign(new Error(`git ${args.join(" ")} in ${cwd}: ${why.trim()}`), { status: err.status });
   }
 }
@@ -453,6 +455,23 @@ export function assertNotRealRepoInTests(cwd: string): void {
   throw new Error(`refusing to create a worker branch/worktree in ${top} under vitest: use a temp repo`);
 }
 
+/** How long `git worktree add` may take; PAI_WORKTREE_ADD_TIMEOUT_MS overrides the 10 minutes. */
+export function worktreeAddTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.PAI_WORKTREE_ADD_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 600_000;
+}
+
+/** Take back what a failed `worktree add` left: the dir, its registration (locked while initializing) and the branch it created. */
+function removeHalfMadeWorktree(cwd: string, dir: string, newBranch: string | null): void {
+  const quiet = (f: () => unknown): void => {
+    try { f(); } catch { /* nothing of it was made */ }
+  };
+  quiet(() => git(cwd, ["worktree", "remove", "-f", "-f", dir], worktreeAddTimeoutMs()));
+  quiet(() => rmSync(dir, { recursive: true, force: true }));
+  quiet(() => git(cwd, ["worktree", "remove", "-f", "-f", dir]));
+  if (newBranch) quiet(() => git(cwd, ["branch", "-D", newBranch]));
+}
+
 /**
  * Create the worktree and branch for `id` from `cwd`'s HEAD — or, when the
  * checkout has uncommitted changes, from a snapshot commit of that dirty
@@ -489,9 +508,16 @@ export function addWorktree(logDir: string, id: string, cwd: string, baseRef?: s
   }
   // -B: a reusable leftover branch is reset to base; a fresh name is simply created
   recordGitIdentity(logDir, id, cwd);
-  git(cwd, ["worktree", "add", "-B", branch, dir, base]);
-  ensureScratchDir(dir);
-  provisionDeps(logDir, id, cwd, dir);
+  const hadBranch = branchExists(cwd, branch);
+  try {
+    // a full checkout: the 30 s default of runGit cut it off on a loaded host (2026-12-22: 4783 files, 4% done)
+    git(cwd, ["worktree", "add", "-B", branch, dir, base], worktreeAddTimeoutMs());
+    ensureScratchDir(dir);
+    provisionDeps(logDir, id, cwd, dir);
+  } catch (e) {
+    removeHalfMadeWorktree(cwd, dir, hadBranch ? null : branch);
+    throw e;
+  }
   let startBranch = "";
   try { startBranch = git(cwd, ["symbolic-ref", "-q", "--short", "HEAD"]); } catch { /* detached */ }
   return { dir, branch, base, snapshot: dirty, ...(startBranch ? { startBranch } : {}), ...(snapshotSkipped ? { snapshotSkipped } : {}), ...(omitted.length ? { snapshotOmitted: omitted, snapshotSource: cwd } : {}) };
