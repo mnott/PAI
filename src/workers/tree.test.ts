@@ -159,7 +159,7 @@ describe("parent end and deadline never stop children", () => {
   it.skipIf(!PS_OK)("kill ends a grandchild that ignores TERM and lives in its own session, and reports no leftover", async () => {
     const dir = mkdtempSync(join(tmpdir(), "tree-kill-gc-"));
     const mark = `gcmark${process.pid}x${Date.now()}`;
-    const live = (): number[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(mark) && !l.includes("ps -axo")).map((l) => Number(l.trim().split(/\s+/)[0]));
+    const live = (): number[] => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 }).split("\n").filter((l) => l.includes(mark) && !l.includes("ps -axo")).map((l) => Number(l.trim().split(/\s+/)[0]));
     try {
       // root -> tool shell -> setsid'd driver that traps TERM and keeps starting new work
       const script = `sh -c 'perl -MPOSIX -e "POSIX::setsid(); exec @ARGV" sh -c "trap \\"\\" TERM; while :; do sleep 0.2; done # ${mark}" & wait' & wait`;
