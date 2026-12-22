@@ -158,11 +158,13 @@ function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv, timeout = 
     const err = e as { stderr?: Buffer | string; message?: string; status?: number; code?: string };
     // checkout progress lines are dropped: they pushed the real error past the status line's cut
     const stderr = String(err.stderr ?? "").split(/[\r\n]+/).filter((l) => !/\d+% +\(\d+\/\d+\)/.test(l)).join("\n").trim();
-    const why =
+    const why = stderr || err.message || String(e);
+    // a timeout names itself first: behind two long paths the status line's cut would drop it
+    const message =
       err.code === "ETIMEDOUT"
-        ? `timed out after ${Math.round(timeout / 1000)} s${stderr ? `: ${stderr}` : ""}`
-        : stderr || err.message || String(e);
-    throw Object.assign(new Error(`git ${args.join(" ")} in ${cwd}: ${why.trim()}`), { status: err.status });
+        ? `git ${args.slice(0, 2).join(" ")} timed out after ${Math.round(timeout / 1000)} s (git ${args.join(" ")} in ${cwd})${stderr ? `: ${stderr}` : ""}`
+        : `git ${args.join(" ")} in ${cwd}: ${why.trim()}`;
+    throw Object.assign(new Error(message), { status: err.status });
   }
 }
 

@@ -500,7 +500,7 @@ describe("a worktree add that is cut off", () => {
     }
     const st = loadStatus(logDir, "w-slow")!;
     expect(st.state).toBe("failed");
-    expect(st.last).toMatch(/failed to start: no worktree: git worktree add .*timed out after 1 s/);
+    expect(st.last).toMatch(/failed to start: no worktree: git worktree add timed out after 1 s/);
     expect(existsSync(join(logDir, "worktrees", "w-slow"))).toBe(false);
     expect(git(repo, "branch", "--list", "worker/w-slow")).toBe("");
     expect(git(repo, "worktree", "list")).not.toContain("w-slow");
