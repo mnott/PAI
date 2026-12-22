@@ -16,6 +16,7 @@ import { createWriteStream, existsSync, realpathSync } from "node:fs";
 import { cpus } from "node:os";
 import { freezeReason, mustWaitForBench } from "../hooks/ts/lib/bench-hold.js";
 import { recordDuration } from "./durations.js";
+import { buildsBackground } from "./config.js";
 import { basename, dirname, resolve } from "node:path";
 import {
   buildLogPath,
@@ -77,7 +78,7 @@ export interface RunBuildOptions {
   /** Install signal handlers (CLI yes; tests drive abort themselves). */
   handleSignals?: boolean;
   deps?: Partial<QueueDeps>;
-  /** Wrapper that lowers the child's CPU priority; default: taskpolicy -b / nice -n 10. */
+  /** Wrapper that lowers the child's CPU priority; default: taskpolicy -b / nice -n 10, none when builds.background is false. */
   lowPriority?: (cmd: string[]) => string[];
   /** Core count for PAI_BUILD_JOBS (default: perf cores on macOS, else os.cpus().length). */
   cores?: number;
@@ -97,12 +98,17 @@ export function lowPriorityWrap(cmd: string[], platform = process.platform): str
   return ["nice", "-n", "10", ...cmd];
 }
 
+/** `wrap`, unless `builds.background` is false at the moment a command is wrapped. */
+export function unlessForeground(wrap: (cmd: string[]) => string[], read?: () => Record<string, unknown>): (cmd: string[]) => string[] {
+  return (cmd) => (buildsBackground(read) ? wrap(cmd) : cmd);
+}
+
 /** Low-priority wrapper that actually starts. taskpolicy -b fails with rc=70
  *  ("setpriority(): Operation not permitted") under sandboxes that deny
  *  setpriority, and then the queue spawns nothing but an error line; probe it
  *  once per process and fall back to `nice` when it cannot run. */
 let wrapProbe: Promise<(cmd: string[]) => string[]> | null = null;
-export function resolveWrap(): Promise<(cmd: string[]) => string[]> {
+export function resolveWrap(read?: () => Record<string, unknown>): Promise<(cmd: string[]) => string[]> {
   if (!wrapProbe) {
     const probe = (async (): Promise<(cmd: string[]) => string[]> => {
       if (process.platform !== "darwin" || !existsSync("/usr/sbin/taskpolicy")) return lowPriorityWrap;
@@ -122,7 +128,7 @@ export function resolveWrap(): Promise<(cmd: string[]) => string[]> {
       throw e;
     });
   }
-  return wrapProbe;
+  return wrapProbe.then((wrap) => unlessForeground(wrap, read));
 }
 
 /** Physical cores: hw.perflevel0 + hw.perflevel1 on macOS, else os.cpus().length. */

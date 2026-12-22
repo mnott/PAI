@@ -80,3 +80,12 @@ export function stallReleaseMinutes(env: NodeJS.ProcessEnv = process.env, read: 
 export function maxWaitMinutes(env: NodeJS.ProcessEnv = process.env, read: () => Record<string, unknown> = readMainConfigRaw): number {
   return positive("PAI_BUILD_MAX_WAIT_MINUTES", "maxWaitMinutes", DEFAULT_MAX_WAIT_MINUTES, env, read);
 }
+
+/** Do builds run at background priority (`builds.background`, default true)? Read on every call, never cached. */
+export function buildsBackground(read: () => Record<string, unknown> = readMainConfigRaw): boolean {
+  try {
+    return (read().builds as Record<string, unknown> | undefined)?.background !== false;
+  } catch {
+    return true;
+  }
+}

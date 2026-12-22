@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runBuild } from "./gate.js";
+import { resolveWrap, runBuild } from "./gate.js";
 import { assertInWorktree, buildHostProfile, callerToolchainResolver, hostBuildAllowWrites, hostBuildEnv, hostBuildProfileText, hostBuildUntrustedDirs, hostBuildWanted, resolveHostBuild, routeHostBuild, safeCacheDir, type HostBuildRequest } from "./host-build.js";
 import { gateImpl } from "../cli/commands/build.js";
 import { CliError, type RunContext } from "../cli/define.js";
@@ -398,6 +398,21 @@ describe("host-side build routing (worker sandbox hands builds to the daemon)", 
         }
       )
     ).rejects.toThrow(/daemon unreachable/);
+  });
+});
+
+describe("builds.background", () => {
+  it("false leaves the command unwrapped, true wraps it; a flip is honoured by the next call", async () => {
+    let builds: Record<string, unknown> = { background: false };
+    const read = () => ({ builds });
+    const cmd = ["make", "all"];
+    expect((await resolveWrap(read))(cmd)).toEqual(cmd);
+    builds = {};
+    const wrap = await resolveWrap(read);
+    expect(["/usr/sbin/taskpolicy", "nice"]).toContain(wrap(cmd)[0]);
+    expect(wrap(cmd).slice(-2)).toEqual(cmd);
+    builds = { background: false };
+    expect(wrap(cmd)).toEqual(cmd);
   });
 });
 

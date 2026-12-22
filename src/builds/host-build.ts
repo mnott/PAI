@@ -32,7 +32,7 @@ import { readWorkersSection } from "../workers/config.js";
 import { appendLedger } from "../workers/ledger.js";
 import { isLive, loadStatus, type WorkerStatus } from "../workers/status.js";
 import { buildsDir } from "./queue.js";
-import { lowPriorityWrap, runBuild } from "./gate.js";
+import { lowPriorityWrap, runBuild, unlessForeground } from "./gate.js";
 
 /** Env the worker sandbox sets for its filtering proxy, plus the key a host-side job must never see. */
 const SCRUBBED_ENV = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "ANTHROPIC_API_KEY"];
@@ -385,7 +385,7 @@ export async function runBuildHostSide(
           /* best effort */
         }
       },
-      lowPriority: (cmd) => ["/usr/bin/sandbox-exec", "-f", profileFile, ...lowPriorityWrap(cmd)],
+      lowPriority: (cmd) => ["/usr/bin/sandbox-exec", "-f", profileFile, ...unlessForeground(lowPriorityWrap)(cmd)],
     });
   } finally {
     try {
