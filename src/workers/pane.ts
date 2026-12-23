@@ -55,6 +55,7 @@ import { appendLedger } from "./ledger.js";
 import { paiHomePath } from "../config/pai-home.js";
 import { listRecords } from "./pane-exec.js";
 import { itermUuid, scopeKey } from "./scope.js";
+import { WORKERS_WINDOW_NAME, isJobCaller, jobHost, jobSessionName, workersWindowSession } from "./pane-job.js";
 import { psTable, psTableAsync, psTableOrNull } from "./ps-table.js";
 import { escapePaneTitle, paneTitle } from "./pane-title.js";
 import { PANE_EXEC_ENV, PANE_EXEC_PID_ENV, quoteArg } from "./pane-exec.js";
@@ -1149,6 +1150,8 @@ export interface HostDeps {
   commandsOf(pids: number[]): Map<number, string>;
   /** Every open iTerm session. Empty when iTerm is not running; rejects when the listing fails. */
   listSessions(): Promise<ItermSession[]>;
+  /** AIBroker's session-name registry, for a background job's tab (default: ~/.aibroker/session-names.json). */
+  registryPath?: string;
   /** Pause between listing attempts (tests inject a no-op). */
   sleep?(ms: number): Promise<void>;
   /** Pids of `claude attach <id>` client processes for a Claude session (short or full id). */
@@ -1449,6 +1452,13 @@ async function resolveHostSessionInner(
   const envUid = itermUuid(envTerm);
   const found = (s: { id: string }, via: string): HostSession => ({ uid: s.id, term: s.id === envUid ? envTerm : s.id, via });
   const notes: string[] = listFail ? [listFail] : [];
+
+  // a background job is decided here and nowhere below: the later steps know nothing about its tab (#48)
+  if (isJobCaller(env)) {
+    const hit = jobHost(env, sessions, deps.registryPath);
+    if (hit) return found(hit, hit.via);
+    return { uid: "", term: "", via: "none", reason: [...notes, `job "${jobSessionName(env)}": no tab of that name and TERM_SESSION_ID is not live`].join("; ") };
+  }
 
   const ancestors = ancestorPids(deps, start);
   const jobPids = sessions.flatMap((s) => (s.jobPid ? [s.jobPid] : []));
@@ -2199,6 +2209,8 @@ export interface PaneSeam {
   daemon?: () => boolean;
   /** iTerm session of PAI's default worker window for a daemon-hosted caller (default: the operator's frontmost iTerm session). */
   defaultHost?: () => Promise<string>;
+  /** iTerm session of the "PAI workers" window, for a background job with no tab of its own. */
+  workersWindow?: () => Promise<string>;
   /** Is the process listing (ps) denied to this process (Seatbelt sandbox)? Default: probe `ps` for EPERM. */
   listingDenied?: () => boolean | Promise<boolean>;
 }
@@ -2251,6 +2263,16 @@ export async function openVerifiedPane(
   }
   // A caller with a Claude session id and no iTerm host is daemon-hosted whatever the process chain shows
   // (the chain check misses it when ps is partial or the pty host is not an ancestor).
+  // a background job with no tab of its own gets its own window, never the frontmost tab of another session (#48)
+  if (!hostUid && isJobCaller(env)) {
+    try {
+      hostUid = itermUuid(await (seam.workersWindow ?? (() => workersWindowSession(osascript)))());
+    } catch (e) {
+      throw new NoTerminalError(`no tab for this background job and no "${WORKERS_WINDOW_NAME}" window: ${describeItermError((e as Error).message ?? String(e))}`);
+    }
+    term = hostUid;
+    process.stderr.write(`[pai worker] pane: background job without a tab of its own; opening in the "${WORKERS_WINDOW_NAME}" window (iTerm session ${hostUid})\n`);
+  }
   const daemon = !envUid && !hostUid ? (seam.daemon ?? (() => underBackgroundDaemon()))() || !!env.CLAUDE_CODE_SESSION_ID : false;
   if (daemon) {
     // a daemon-hosted caller has no iTerm host of its own: its pane opens in the default worker window (the
