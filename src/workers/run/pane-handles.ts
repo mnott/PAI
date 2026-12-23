@@ -13,7 +13,6 @@ import { saveStatus, type WorkerStatus } from "../status.js";
 import { PaneOpenRefusedError, closePaneForWorker, frontmostItermSession, headlessAllowed, resolveHostSession } from "../pane.js";
 import { recordSystemWaiver, type SystemJob } from "../pane-waiver.js";
 import { launchPane, noTerminalReasons } from "../pane-launch.js";
-import { isJobCaller } from "../pane-job.js";
 import { isOsascriptTimeout, markPaneOpenWaiting, retryPaneOpen } from "../pane-open-lock.js";
 import { type OwnedPane } from "../pane-exec.js";
 import { type StatusLineSpec } from "../pane-bar.js";
@@ -96,11 +95,8 @@ export async function requireVisiblePane(
       const err = (e instanceof Error ? e.message : String(e)).slice(0, 300);
       process.stderr.write(`[pai worker] ${wid}: restart pane failed (${err}); trying the frontmost iTerm window\n`);
       pane = null;
-      // a background job never borrows another session's tab: with no term the launcher takes its own window (#48)
-      const job = isJobCaller(env);
       try {
-        if (job) pane = await openPane({ logDir, config, id: wid, kind: "worker", term: "", env, continuation: restart });
-        const front = job ? "" : await frontmostItermSession();
+        const front = await frontmostItermSession();
         if (front && front !== term) pane = await openPane({ logDir, config, id: wid, kind: "worker", term: front, env, continuation: restart });
       } catch (e2) {
         noTerminalReasons.set(wid, `${err}; frontmost window: ${(e2 instanceof Error ? e2.message : String(e2)).slice(0, 200)}`);
@@ -108,7 +104,7 @@ export async function requireVisiblePane(
       if (!pane && !noTerminalReasons.has(wid)) noTerminalReasons.set(wid, err);
       // a continuation without any terminal of its own (a daemon-side reroute): the audit would stop an
       // unpaned run, so anchor to any live iTerm session — the restart keeps the task, not the terminal.
-      if (!pane && !job) {
+      if (!pane) {
         try {
           const { listItermTabs } = await import("../pane-audit.js");
           const tabs = await listItermTabs();
