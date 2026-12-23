@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { resolveHostSession, resumeParentIdOf, type HostDeps } from "./pane.js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { brokerSessionList, openPaneForWorker, openVerifiedPane, realPaneOps, resolveHostSession, resumeParentIdOf, type HostDeps } from "./pane.js";
 import { callerIdentity } from "./caller-identity.js";
 
 // Forked/resumed session: claude (200) runs under a pty host (150) spawned by a shared claude daemon (100),
@@ -504,5 +507,79 @@ describe("hidden pane window is brought back", () => {
     });
     expect(verifies).toBe(1);
     expect(out).toMatch(/MINIMISED OFF SCREEN/);
+  });
+});
+
+describe("pane host of a background job (#48)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pai-job-"));
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ name: "PAI" }));
+  const env = { CLAUDE_JOB_DIR: dir, TERM_SESSION_ID: "w0t0p0:PARENT", CLAUDE_CODE_SESSION_ID: F } as NodeJS.ProcessEnv;
+  const denied = async (): Promise<never> => {
+    throw new Error("Not authorized to send Apple events to iTerm. (-1743)");
+  };
+  // AppleEvents are denied to the job: only AIBroker can list
+  const d = (sessions: { id: string; name?: string }[]): HostDeps =>
+    forkDeps({}, { listSessions: denied, brokerSessions: async () => sessions, registryPath: join(dir, "none.json") });
+  const front = { id: "FRONT", name: "PDFNote" };
+
+  it("takes the live tab named after the job", async () => {
+    const r = await resolveHostSession(env, d([front, { id: "PARENT", name: "zsh" }, { id: "PAITAB", name: "\u2733 PAI (claude)" }]), 300);
+    expect(r).toMatchObject({ uid: "PAITAB", via: "job name" });
+  });
+
+  it("takes the live TERM_SESSION_ID session when no tab has the name", async () => {
+    const r = await resolveHostSession(env, d([front, { id: "PARENT", name: "zsh" }]), 300);
+    expect(r.uid).toBe("PARENT");
+  });
+
+  it("lists only iTerm sessions from AIBroker, by their PAI name", async () => {
+    const list = await brokerSessionList(async () => ({
+      sessions: [
+        { sessionId: "A", name: "x (claude)", paiName: "PAI", kind: "claude" },
+        { sessionId: "j", name: "PAI", paiName: "PAI", kind: "claude-job" },
+      ],
+    }));
+    expect(list).toEqual([{ id: "A", name: "PAI", active: false }]);
+  });
+
+  const open = async (term: string, broker: () => Promise<{ id: string; active?: boolean }[]>) => {
+    const sent: Record<string, unknown>[] = [];
+    const message = await openVerifiedPane(dir, { pane: { fontSize: 0 } } as never, "w48", term, env, realPaneOps, {
+      brokerSessions: broker,
+      daemon: () => true,
+      defaultHost: async () => "FRONT",
+      command: "true",
+      split: (l, c, w, t, e, cmd, force, seam) =>
+        openPaneForWorker(l, c, w, t, e, cmd, force, {
+          ...seam,
+          osascript: denied as never,
+          broker: async (method, params) => (sent.push({ method, ...params }), { sessionId: "NEW" }),
+        }),
+    });
+    return { message, sent };
+  };
+
+  it("opens the pane through AIBroker in the job's tab", async () => {
+    const host = await resolveHostSession(env, d([front, { id: "PAITAB", name: "PAI" }]), 300);
+    const r = await open(host.term, async () => []);
+    expect(r.message).toContain("via AIBroker");
+    expect(r.sent).toMatchObject([{ method: "pane_open", hostSession: "PAITAB", split: "vertical" }]);
+  });
+
+  it("with no tab of its own, opens a new tab instead of splitting the frontmost one", async () => {
+    expect((await resolveHostSession(env, d([front]), 300)).uid).toBe("");
+    const r = await open("", async () => [{ id: "FRONT", active: true }]);
+    expect(r.sent).toMatchObject([{ method: "pane_open", split: "tab" }]);
+  });
+
+  it("starts anyway when AIBroker lists nothing", async () => {
+    const r = await open("", async () => Promise.reject(new Error("no socket")));
+    expect(r.sent).toMatchObject([{ method: "pane_open", hostSession: "FRONT" }]);
+  });
+
+  it("leaves a pane caller unchanged", async () => {
+    const plain = { ...d([]), listSessions: async () => [{ id: "MINE", tty: "" }, { id: "PAITAB", tty: "", name: "PAI" }], psOf: () => null };
+    const r = await resolveHostSession({ ITERM_SESSION_ID: "w0t0p0:MINE" }, plain, 300);
+    expect(r.uid).toBe("MINE");
   });
 });
