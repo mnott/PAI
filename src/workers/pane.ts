@@ -55,6 +55,7 @@ import { appendLedger } from "./ledger.js";
 import { paiHomePath } from "../config/pai-home.js";
 import { listRecords } from "./pane-exec.js";
 import { itermUuid, scopeKey } from "./scope.js";
+import { isJobCaller, jobHost, jobSessionName } from "./pane-job.js";
 import { psTable, psTableAsync, psTableOrNull } from "./ps-table.js";
 import { escapePaneTitle, paneTitle } from "./pane-title.js";
 import { PANE_EXEC_ENV, PANE_EXEC_PID_ENV, quoteArg } from "./pane-exec.js";
@@ -433,11 +434,20 @@ export async function frontmostItermSession(): Promise<string> {
   }
 }
 
-/** Live iTerm session ids as AIBroker sees them (it holds the Automation permission when this process does not). */
+/** Live iTerm sessions as AIBroker sees them (it holds the Automation permission when this process does not). */
+export async function brokerSessionList(
+  call: (method: string, params: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>> = async (m, a, t) =>
+    (await import("../cli/lib/aibroker-client.js")).callAiBroker(m, a, t)
+): Promise<{ id: string; name: string; active: boolean }[]> {
+  const r = (await call("sessions", {}, 3_000)) as { sessions?: { sessionId?: string; name?: string; paiName?: string | null; kind?: string; active?: boolean }[] };
+  // other kinds (claude-job, claude-daemon) are conversations, not iTerm sessions: nothing can be split there
+  return (r.sessions ?? [])
+    .filter((x) => x.sessionId && (!x.kind || x.kind === "claude" || x.kind === "shell"))
+    .map((x) => ({ id: x.sessionId!, name: x.paiName || x.name || "", active: !!x.active }));
+}
+
 async function brokerItermSessions(): Promise<string[]> {
-  const { callAiBroker } = await import("../cli/lib/aibroker-client.js");
-  const r = (await callAiBroker("sessions", {}, 3_000)) as { sessions?: { sessionId?: string }[] };
-  return (r.sessions ?? []).map((x) => x.sessionId ?? "").filter(Boolean);
+  return (await brokerSessionList()).map((x) => x.id);
 }
 
 /**
@@ -1149,6 +1159,10 @@ export interface HostDeps {
   commandsOf(pids: number[]): Map<number, string>;
   /** Every open iTerm session. Empty when iTerm is not running; rejects when the listing fails. */
   listSessions(): Promise<ItermSession[]>;
+  /** AIBroker's session-name registry, for a background job's tab (default: ~/.aibroker/session-names.json). */
+  registryPath?: string;
+  /** AIBroker's session list: a background job cannot script iTerm itself. */
+  brokerSessions?(): Promise<{ id: string; name?: string }[]>;
   /** Pause between listing attempts (tests inject a no-op). */
   sleep?(ms: number): Promise<void>;
   /** Pids of `claude attach <id>` client processes for a Claude session (short or full id). */
@@ -1255,6 +1269,7 @@ export const realHostDeps: HostDeps = {
     if (process.platform !== "darwin") return [];
     return listItermSessions(); // rejects on failure: resolveHostSession reports why
   },
+  brokerSessions: () => brokerSessionList(),
   attachClients(cid) {
     const short = cid.slice(0, 8);
     const re = new RegExp(`\\battach\\s+(${short}|${cid})\\b`, "i");
@@ -1427,6 +1442,14 @@ async function resolveHostSessionInner(
   deps: HostDeps,
   start: number
 ): Promise<HostSession> {
+  // a background job is decided here and nowhere below: the later steps know nothing about its tab (#48)
+  if (isJobCaller(env)) {
+    let list: { id: string; name?: string }[] = (await deps.brokerSessions?.().catch(() => [])) ?? [];
+    if (!list.length) list = await deps.listSessions().catch(() => []);
+    const hit = jobHost(env, list, deps.registryPath);
+    if (hit) return { uid: hit.id, term: hit.id, via: hit.via };
+    return { uid: "", term: "", via: "none", reason: `job "${jobSessionName(env)}": no tab of that name and TERM_SESSION_ID is not live` };
+  }
   let sessions: ItermSession[] = [];
   let listFail = "";
   // a failed listing is not "no live session": parallel starts make osascript time out in turns
@@ -1745,8 +1768,8 @@ export async function openPaneForWorker(
   command?: string,
   /** Open even when a process for the worker runs (a wrapper whose terminal is gone shows nothing). */
   force = false,
-  /** Test seam: osascript, AIBroker call and daemon-hosted flag. */
-  seam: { osascript?: typeof osascript; broker?: (method: string, params: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>>; daemon?: boolean } = {}
+  /** Test seam (osascript, AIBroker call, daemon-hosted flag); newTab: `term` is another session's, so open a tab of its own in that window. */
+  seam: { osascript?: typeof osascript; broker?: (method: string, params: Record<string, unknown>, timeoutMs: number) => Promise<Record<string, unknown>>; daemon?: boolean; newTab?: boolean } = {}
 ): Promise<PaneOpenResult> {
   if (!force && workerPaneOpen(wid)) return { message: `pane for ${wid} already open`, session: null };
   const backend = paneBackend(env, process.platform, term);
@@ -1767,7 +1790,7 @@ export async function openPaneForWorker(
   const cands = [...reg].reverse().map((e) => e.session).join(",");
   const title = workerPaneTitle(logDir, wid);
   const osa = seam.osascript ?? osascript;
-  const daemonHosted = seam.daemon ?? (!itermUuid(env.ITERM_SESSION_ID ?? "") && (underBackgroundDaemon() || !!env.CLAUDE_CODE_SESSION_ID));
+  const daemonHosted = seam.newTab || isJobCaller(env) || (seam.daemon ?? (!itermUuid(env.ITERM_SESSION_ID ?? "") && (underBackgroundDaemon() || !!env.CLAUDE_CODE_SESSION_ID)));
   let choice: SplitChoice | null = null;
   let osaCause = "";
   let p: { stdout: string; stderr: string } = { stdout: "", stderr: "" };
@@ -1792,7 +1815,7 @@ export async function openPaneForWorker(
     try {
       const r = (await call(
         "pane_open",
-        { hostSession: uid, label: title || wid, command: cmd, split: "vertical", profile: profile || undefined, targetSession: choice?.id || undefined, dir: choice?.dir ?? "v" },
+        { hostSession: uid, label: title || wid, command: cmd, split: seam.newTab ? "tab" : "vertical", profile: profile || undefined, targetSession: choice?.id || undefined, dir: choice?.dir ?? "v" },
         20_000
       )) as { sessionId?: string; tty?: string };
       if (!r?.sessionId) throw new Error("AIBroker pane_open returned no sessionId");
@@ -2199,6 +2222,8 @@ export interface PaneSeam {
   daemon?: () => boolean;
   /** iTerm session of PAI's default worker window for a daemon-hosted caller (default: the operator's frontmost iTerm session). */
   defaultHost?: () => Promise<string>;
+  /** AIBroker's session list, for a background job with no tab of its own. */
+  brokerSessions?: () => Promise<{ id: string; active?: boolean }[]>;
   /** Is the process listing (ps) denied to this process (Seatbelt sandbox)? Default: probe `ps` for EPERM. */
   listingDenied?: () => boolean | Promise<boolean>;
 }
@@ -2251,6 +2276,18 @@ export async function openVerifiedPane(
   }
   // A caller with a Claude session id and no iTerm host is daemon-hosted whatever the process chain shows
   // (the chain check misses it when ps is partial or the pty host is not an ancestor).
+  // a background job with no tab of its own gets a new one, never a split of another session's tab (#48). With
+  // AIBroker unreachable hostUid stays empty and the daemon-hosted fallback below applies: a start is not refused.
+  let newTab = false;
+  if (!hostUid && isJobCaller(env)) {
+    const list = await (seam.brokerSessions ?? brokerSessionList)().catch(() => []);
+    const base = list.find((s) => s.active) ?? list[0];
+    if (base) {
+      hostUid = term = base.id;
+      newTab = true;
+      process.stderr.write("[pai worker] pane: background job without a tab of its own; opening a new tab for it\n");
+    }
+  }
   const daemon = !envUid && !hostUid ? (seam.daemon ?? (() => underBackgroundDaemon()))() || !!env.CLAUDE_CODE_SESSION_ID : false;
   if (daemon) {
     // a daemon-hosted caller has no iTerm host of its own: its pane opens in the default worker window (the
@@ -2284,8 +2321,10 @@ export async function openVerifiedPane(
   let hostShown: boolean;
   let r: Awaited<ReturnType<typeof openPaneForWorker>>;
   try {
-    hostShown = await (seam.hostSelected ?? hostTabSelected)(hostUid);
-    r = await split(logDir, config, wid, term, env, seam.command);
+    hostShown = isJobCaller(env) || (await (seam.hostSelected ?? hostTabSelected)(hostUid));
+    r = newTab
+      ? await split(logDir, config, wid, term, env, seam.command, false, { newTab })
+      : await split(logDir, config, wid, term, env, seam.command);
   } catch (e) {
     if (!trustedEnv) throw e;
     if (e instanceof PaneOpenRefusedError) throw e;
