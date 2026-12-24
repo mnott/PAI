@@ -8,6 +8,8 @@ import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { createServer, connect, Socket, Server } from "node:net";
 import { setPriority } from "node:os";
 import { createStorageBackend, createRegistryBackend } from "../../storage/factory.js";
+import { setAsyncSqliteBusy } from "../../codegraph/store-sqlite.js";
+import { delegateEmbeddingSync } from "../../codegraph/semantic.js";
 import { configureEmbeddingModel } from "../../memory/embeddings.js";
 import { loadNotificationConfig } from "../../notifications/config.js";
 import { writeDaemonPidfile, removeDaemonPidfile } from "../daemon-pid.js";
@@ -165,6 +167,8 @@ export async function serve(config: PaiDaemonConfig): Promise<void> {
   try { setPriority(process.pid, 10); } catch { /* non-fatal */ }
 
   configureEmbeddingModel(config.embeddingModel);
+  // the children write the same SQLite file: wait for their locks without holding this loop
+  setAsyncSqliteBusy(true);
 
   // Connect the registry backend in the background — non-blocking, since it
   // may take a few retries under Postgres (waitForPostgres: true never
@@ -209,6 +213,7 @@ export async function serve(config: PaiDaemonConfig): Promise<void> {
   const restart = (): void => void process.kill(process.pid, "SIGTERM");
   const scheduler = superviseChild("scheduler", { onState: applyChildState, onExit: clearRunningPasses, onRestartRequest: restart });
   const queue = superviseChild("queue", { onState: applyChildState, onExit: () => {}, onRestartRequest: restart });
+  delegateEmbeddingSync((root) => void scheduler.call("embed_symbols", { root }));
   setBridge({ scheduler, queue, queueStats: { pending: 0, processing: 0, completed: 0, failed: 0, total: 0 }, memoryDashboard: null });
 
   let stopping = false;

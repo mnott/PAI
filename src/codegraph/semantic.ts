@@ -310,11 +310,16 @@ export async function relatedByMeaning(
 
 const syncing = new Map<string, Promise<unknown>>();
 
+/** The daemon parent hands the sync to its scheduler child: loading the model and embedding hold the event loop. */
+let delegate: ((root: string) => void) | null = null;
+export function delegateEmbeddingSync(to: ((root: string) => void) | null): void { delegate = to; }
+
 /**
  * Called after the indexer wrote changes (indexRepo / reconcile): re-embed what changed in the
  * background, one sync per root at a time. A no-op without an embedder; never throws.
  */
 export function scheduleEmbeddingSync(store: CodeGraphStore, root: string): void {
+  if (delegate) return delegate(root);
   if (syncing.has(root)) return;
   const p = getEmbedder()
     .then((e) => (e ? syncSymbolEmbeddings(store, root, e) : null))

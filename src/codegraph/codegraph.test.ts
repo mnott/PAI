@@ -10,7 +10,8 @@ import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
 import { overlayDelta, overlaySignature, overlayState } from "./indexer.js";
 import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf, symbolsAt } from "./api.js";
 import { GraphCache, withGraphRequest } from "./cache.js";
-import { syncSymbolEmbeddings, semanticSearch, rankGrepSymbols, setEmbedder, type Embedder } from "./semantic.js";
+import { syncSymbolEmbeddings, semanticSearch, rankGrepSymbols, setEmbedder, delegateEmbeddingSync, type Embedder } from "./semantic.js";
+import { setAsyncSqliteBusy } from "./store-sqlite.js";
 import { toolCodeSearch, toolCodeImpact, toolCodeCallees, toolCodeGrepResult, toolCodeResult } from "../mcp/tools/code.js";
 import { putResultSet, getResultSet, dropOwner, groupByFile, renderResult, clearResultSets, IDLE_MS } from "./result-sets.js";
 import { execFileSync } from "node:child_process";
@@ -1000,4 +1001,85 @@ describe("graph cache (SQLite)", () => {
     expect(cache.stats().repos).toEqual([await graphRoot(other)]);
     expect(cache.stats().bytes).toBeLessThanOrEqual(Math.ceil(probe.stats().bytes * 1.5));
   });
+});
+
+describe("graph storage under a second writer", () => {
+  it("SQLite: a write waits for another connection's lock without holding the event loop", async () => {
+    const delegated: string[] = [];
+    delegateEmbeddingSync((r) => void delegated.push(r));
+    const root = tmp();
+    writeFileSync(join(root, "a.ts"), "export function alpha(){}\n");
+    const db = join(tmp(), "db.sqlite");
+    const backend = new SQLiteBackend(openFederation(db));
+    await indexRepo(backend, root);
+    const other = openFederation(db);
+    setAsyncSqliteBusy(true);
+    let worst = 0;
+    let last = performance.now();
+    const tick = setInterval(() => { const t = performance.now(); worst = Math.max(worst, t - last); last = t; }, 5);
+    try {
+      other.exec("BEGIN IMMEDIATE");
+      setTimeout(() => other.exec("COMMIT"), 400);
+      const t0 = Date.now();
+      await backend.codeGraph().touchFileMtime(await graphRoot(root), "a.ts", 1, 1);
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(350);
+      expect(worst).toBeLessThan(150);
+      expect((await backend.codeGraph().listFiles(await graphRoot(root)))[0].mtime).toBe(1);
+    } finally {
+      clearInterval(tick);
+      setAsyncSqliteBusy(false);
+      delegateEmbeddingSync(null);
+    }
+    expect(delegated).toEqual([await graphRoot(root)]);
+  }, 30000);
+
+  const conn = loadConfig().postgres?.connectionString;
+
+  it.skipIf(!conn)("Postgres: the daemon's cache drops a repo another pool re-indexed", async () => {
+    const { createScratchDatabase } = await import("../storage/test-db.js");
+    const { PostgresCodeGraphStore } = await import("./store-postgres.js");
+    const { createPgPool } = await import("../storage/pg-pool.js");
+    const db = await createScratchDatabase("cgcache");
+    const second = createPgPool({ connectionString: db.url, max: 1 });
+    try {
+      const root = tmp();
+      writeFileSync(join(root, "a.ts"), "export function alpha(){}\n");
+      const on = (pool: typeof db.pool) => {
+        const store = new PostgresCodeGraphStore(pool);
+        return { store, backend: { codeGraph: () => store } as unknown as import("../storage/interface.js").StorageBackend };
+      };
+      const parent = on(db.pool);
+      const child = on(second);
+      await indexRepo(child.backend, root);
+      const cache = new GraphCache(parent.store, 1 << 20).store();
+      const key = await graphRoot(root);
+      const names = () => withGraphRequest(async () => (await cache.allSymbols(key)).map((s) => s.name));
+      expect(await names()).toEqual(["alpha"]);
+      writeFileSync(join(root, "a.ts"), "export function beta(){}\n");
+      await indexRepo(child.backend, root, { force: true });
+      expect(await names()).toEqual(["beta"]);
+    } finally {
+      await second.end();
+      await db.cleanup();
+    }
+  }, 60000);
+
+  it.skipIf(!conn)("Postgres: storage and registry of one process share one capped pool", async () => {
+    const { createScratchDatabase } = await import("../storage/test-db.js");
+    const { createStorageBackend, createRegistryBackend, closeStorage } = await import("../storage/factory.js");
+    const db = await createScratchDatabase("cgpool");
+    const config = { ...loadConfig(), storageBackend: "postgres" as const, postgres: { connectionString: db.url, maxConnections: 2 } };
+    try {
+      const storage = await createStorageBackend(config);
+      const registry = await createRegistryBackend(config);
+      const pool = (storage as unknown as { getPool: () => { totalCount: number } }).getPool();
+      await Promise.all(Array.from({ length: 20 }, () => storage.getStats()));
+      await registry.countProjects();
+      expect((registry as unknown as { pool: unknown }).pool).toBe(pool);
+      expect(pool.totalCount).toBeLessThanOrEqual(2);
+    } finally {
+      await closeStorage();
+      await db.cleanup();
+    }
+  }, 60000);
 });
