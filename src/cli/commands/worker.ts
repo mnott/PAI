@@ -1557,7 +1557,7 @@ async function reindexAfterMerge(dir: string): Promise<void> {
       import("../../storage/factory.js"), import("../../codegraph/api.js"), import("../../codegraph/session.js"),
     ]);
     // the merge lands in the main checkout: index there, not a worktree path
-    await incrementalIndexIfIndexed(await getStorageBackend(), graphRoot(dir));
+    await incrementalIndexIfIndexed(await getStorageBackend(), await graphRoot(dir));
   } catch { /* best effort */ }
 }
 

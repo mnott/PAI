@@ -54,8 +54,11 @@ const NATIVE_EXTERNALS = ["onnxruntime-node", "@huggingface/transformers"];
 // the statusline pipes through, never a human terminal, so it must stay
 // clean. Set only if unset, so a caller that deliberately wants the notices
 // (debugging) can still get them.
+// Bundled CJS deps (TypeScript) read __filename/__dirname, which ESM lacks; `define` only rewrites free
+// uses, so a module that declares its own keeps it.
+const CJS_PATHS = { __filename: "__paiFilename", __dirname: "__paiDirname" };
 const REQUIRE_SHIM = {
-  js: "import { createRequire as __paiCreateRequire } from 'node:module';\nconst require = __paiCreateRequire(import.meta.url);\nif (!process.env.PAI_QUIET_NOTICES) process.env.PAI_QUIET_NOTICES = '1';",
+  js: "import { createRequire as __paiCreateRequire } from 'node:module';\nimport { fileURLToPath as __paiFileURLToPath } from 'node:url';\nimport { dirname as __paiDirnameOf } from 'node:path';\nconst require = __paiCreateRequire(import.meta.url);\nconst __paiFilename = __paiFileURLToPath(import.meta.url);\nconst __paiDirname = __paiDirnameOf(__paiFilename);\nif (!process.env.PAI_QUIET_NOTICES) process.env.PAI_QUIET_NOTICES = '1';",
 };
 
 // Collect all .ts entry points (skip lib/ — those are bundled into each hook)
@@ -105,6 +108,7 @@ for (const entry of entryPoints) {
     outfile: staged,
     sourcemap: true,
     banner: REQUIRE_SHIM,
+    define: CJS_PATHS,
     external: NATIVE_EXTERNALS,
   });
 
@@ -153,6 +157,7 @@ for (const [entry, name] of STANDALONE_ENTRIES) {
     outfile: staged,
     sourcemap: true,
     banner: REQUIRE_SHIM,
+    define: CJS_PATHS,
     // the pool host pulls the storage factory (via run.ts → project-config),
     // whose embeddings backend needs the native onnx binding — native .node
     // files can never be bundled; resolve it at runtime like the rest of

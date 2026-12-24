@@ -28,10 +28,10 @@ export const dirtyPath = (root: string): string => join(stateDir(), `dirty-${rep
 export const lockPath = (): string => join(stateDir(), "index.lock");
 
 /** git repo with at least one source file of a supported language */
-export function isCodeRepo(root: string): boolean {
+export async function isCodeRepo(root: string): Promise<boolean> {
   if (!existsSync(join(root, ".git"))) return false;
   try {
-    return listFiles(root).some((f) => SOURCE_EXT.has(extname(f)));
+    return (await listFiles(root)).some((f) => SOURCE_EXT.has(extname(f)));
   } catch {
     return false;
   }
@@ -143,7 +143,7 @@ export async function startBackgroundIndex(root: string, deps: BgDeps = liveBgDe
 /** The one session-start line for a repo, starting the background index when it has none. Null: not a code repo or nothing to say. */
 export async function sessionGraphLine(backend: StorageBackend, root: string, deps: BgDeps = liveBgDeps, now = Date.now()): Promise<string | null> {
   const rootAbs = resolve(root);
-  if (!isCodeRepo(rootAbs)) return null;
+  if (!(await isCodeRepo(rootAbs))) return null;
   const s = await backend.codeGraph().stats(rootAbs);
   if (s.files > 0) {
     const age = s.lastIndexedAt != null ? formatAge(now - s.lastIndexedAt) : "earlier";

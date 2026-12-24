@@ -149,7 +149,7 @@ describe("log-only tick", () => {
 describe("no automatic freeze path", () => {
   it("greps the src tree for freezeAll( / thawAll( calls and fails if a new automatic caller appears", () => {
     const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
-    const out = execFileSync("grep", ["-rn", "-E", "freezeAll\\(|thawAll\\(", "src", "--include=*.ts"], { encoding: "utf8", cwd: process.cwd() });
+    const out = execFileSync("/usr/bin/grep", ["-rn", "-E", "freezeAll\\(|thawAll\\(", "src", "--include=*.ts"], { encoding: "utf8", cwd: process.cwd() });
     const allowed = [
       /^src\/cli\/commands\/freeze\.ts/, // `pai freeze` / `pai thaw` CLI
       /^src\/daemon-mcp\/index\.ts/, // MCP workers_freeze / workers_thaw tools

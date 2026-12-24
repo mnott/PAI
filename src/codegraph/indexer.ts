@@ -17,17 +17,17 @@
  * listing, so generated files stay out while source stays in.
  */
 
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import type { CodeGraphStore } from "./store.js";
 import { extractFile } from "./extract/index.js";
 import { looksBinary } from "./sanitize.js";
 import { resolveAffected } from "./resolve.js";
-import { gitHead } from "./edges.js";
-import { debugUnit, sliceYielder } from "./yield.js";
+import { git, gitHead } from "./git-root.js";
+import { sliceYielder } from "./yield.js";
 
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "vendor", ".git"]);
 const MAX_FILE_BYTES = 1_000_000;
@@ -50,42 +50,34 @@ export function assertIndexableRoot(root: string, home: string = homedir()): voi
 }
 
 /** repo-relative files to index. Git listing when available, walk otherwise. */
-export function listFiles(root: string): string[] {
+export async function listFiles(root: string): Promise<string[]> {
   assertIndexableRoot(root);
   let gitPaths: string[] | null = null;
   if (existsSync(join(root, ".git"))) {
-    try {
-      const out = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
-        cwd: root,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        maxBuffer: 64 * 1024 * 1024,
-      });
-      gitPaths = out.split("\0").filter(Boolean);
-    } catch {
-      gitPaths = null; // not a usable git repo — fall back to the walk
-    }
+    // not a usable git repo (null) — fall back to the walk
+    const out = await git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { timeout: 60_000, raw: true });
+    if (out !== null) gitPaths = out.split("\0").filter(Boolean);
   }
 
   const result: string[] = [];
   if (gitPaths) {
-    for (const p of gitPaths) {
-      if (skipped(p)) continue;
-      const abs = join(root, p);
-      let st;
-      try { st = statSync(abs); } catch { continue; } // listed but gone
-      if (!st.isFile() || st.size > MAX_FILE_BYTES) continue;
-      result.push(p);
+    const wanted = gitPaths.filter((p) => !skipped(p));
+    const kept: boolean[] = [];
+    for (let i = 0; i < wanted.length; i += STAT_BATCH) {
+      await Promise.all(wanted.slice(i, i + STAT_BATCH).map(async (p, j) => {
+        const st = await statOrNull(join(root, p)); // null: listed but gone
+        kept[i + j] = !!st && st.isFile() && st.size <= MAX_FILE_BYTES;
+      }));
     }
-    return result.sort();
+    return wanted.filter((_, i) => kept[i]).sort();
   }
 
-  let rootDev: number | null = null;
-  try { rootDev = statSync(root).dev; } catch { return result; }
+  const rootDev = (await statOrNull(root))?.dev;
+  if (rootDev === undefined) return result;
   const library = join(homedir(), "Library");
-  const walk = (dir: string) => {
+  const walk = async (dir: string): Promise<void> => {
     let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       if (result.length >= MAX_WALK_FILES) return;
       if (e.name.startsWith(".") && e.isDirectory()) continue; // .git and friends
@@ -94,21 +86,23 @@ export function listFiles(root: string): string[] {
         const sub = join(dir, e.name);
         if (sub === library) continue;
         // a different device is a mount (file providers can hang stat): never cross
-        try { if (statSync(sub).dev !== rootDev) continue; } catch { continue; }
-        walk(sub);
+        if ((await statOrNull(sub))?.dev !== rootDev) continue;
+        await walk(sub);
       } else if (e.isFile()) {
         const rel = relative(root, join(dir, e.name)).split(sep).join("/");
         if (skipped(rel)) continue;
-        let st;
-        try { st = statSync(join(dir, e.name)); } catch { continue; }
-        if (st.size > MAX_FILE_BYTES) continue;
+        const st = await statOrNull(join(dir, e.name));
+        if (!st || st.size > MAX_FILE_BYTES) continue;
         result.push(rel);
       }
     }
   };
-  walk(root);
+  await walk(root);
   return result.sort();
 }
+
+const STAT_BATCH = 64;
+const statOrNull = (path: string) => stat(path).catch(() => null);
 
 /** skip the junk dirs; every other file gets a row (unknown languages: file row only) */
 function skipped(relPath: string): boolean {
@@ -145,7 +139,7 @@ function extractSource(buf: Buffer, input: Parameters<typeof extractFile>[0]): R
 export async function indexRoot(store: CodeGraphStore, root: string, opts: { force?: boolean } = {}, readFrom?: string): Promise<IndexCounts & { files: number }> {
   const rootAbs = resolve(root);
   const tree = readFrom ? resolve(readFrom) : rootAbs;
-  const disk = debugUnit("listFiles", 0, () => listFiles(tree));
+  const disk = await listFiles(tree);
   const stored = await store.listFiles(rootAbs);
   const storedByPath = new Map(stored.map((f) => [f.path, f]));
 
@@ -159,7 +153,7 @@ export async function indexRoot(store: CodeGraphStore, root: string, opts: { for
   const touches: Array<{ path: string; mtime: number; size: number }> = [];
   // a build stages everything and swaps it into the live tables in one transaction:
   // a throw (or a dead process) before the swap leaves the live graph untouched
-  const commit = gitHead(tree);
+  const commit = await gitHead(tree);
   const buildId = await store.beginBuild(rootAbs, commit);
   try {
 
@@ -179,13 +173,13 @@ export async function indexRoot(store: CodeGraphStore, root: string, opts: { for
   for (const path of disk) {
     await yieldLoop();
     const abs = join(tree, path);
-    let st;
-    try { st = statSync(abs); } catch { continue; } // listed but gone
+    const st = await statOrNull(abs);
+    if (!st) continue; // listed but gone
     if (st.size > MAX_FILE_BYTES) continue;
     const prev = storedByPath.get(path);
     if (!opts.force && prev && prev.mtime === Math.round(st.mtimeMs)) continue; // mtime unchanged → skip the read entirely
 
-    const content = readFileSync(abs);
+    const content = await readFile(abs);
     const hash = hashOf(content);
     if (!opts.force && prev && prev.contentHash === hash) {
       // content identical, mtime only: refresh the stored mtime so next time is cheap.
@@ -231,11 +225,10 @@ export async function indexRoot(store: CodeGraphStore, root: string, opts: { for
  */
 const rangeMemo = new Map<string, string>();
 
-function overlayCandidates(tree: string, base: string): Set<string> | null {
-  const git = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, timeout: 10_000 });
+async function overlayCandidates(tree: string, base: string): Promise<Set<string> | null> {
   try {
-    const baseHead = gitHead(base);
-    const treeHead = gitHead(tree);
+    const baseHead = await gitHead(base);
+    const treeHead = await gitHead(tree);
     if (!baseHead || !treeHead) return null;
     const out = new Set<string>();
     // diff in the base repo: it holds both commits even when the tree is a clone at an
@@ -244,12 +237,16 @@ function overlayCandidates(tree: string, base: string): Set<string> | null {
     const rk = `${base}\0${treeHead}\0${baseHead}`;
     let range = rangeMemo.get(rk);
     if (range === undefined) {
-      range = baseHead === treeHead ? "" : git(base, ["diff", "--name-only", "-z", treeHead, baseHead]);
+      const diff = baseHead === treeHead ? "" : await git(base, ["diff", "--name-only", "-z", treeHead, baseHead], { timeout: 10_000, raw: true });
+      if (diff === null) return null;
+      range = diff;
       if (rangeMemo.size > 200) rangeMemo.clear();
       rangeMemo.set(rk, range);
     }
     for (const p of range.split("\0")) if (p) out.add(p);
-    for (const e of git(tree, ["status", "--porcelain", "-z", "--untracked-files=all"]).split("\0")) if (e.length > 3) out.add(e.slice(3));
+    const status = await git(tree, ["status", "--porcelain", "-z", "--untracked-files=all"], { timeout: 10_000, raw: true });
+    if (status === null) return null;
+    for (const e of status.split("\0")) if (e.length > 3) out.add(e.slice(3));
     return out;
   } catch { return null; }
 }
@@ -261,24 +258,23 @@ function overlayCandidates(tree: string, base: string): Set<string> | null {
 export interface OverlayState { heads: string; files: Map<string, string> }
 
 /** The overlay's parts: both HEADs and, per changed file, its mtime:size ("gone" = deleted). */
-export function overlayState(tree: string, base: string): OverlayState | null {
-  const cand = overlayCandidates(resolve(tree), resolve(base));
+export async function overlayState(tree: string, base: string): Promise<OverlayState | null> {
+  const cand = await overlayCandidates(resolve(tree), resolve(base));
   if (!cand) return null;
   const files = new Map<string, string>();
   for (const p of [...cand].sort()) {
-    let m = "gone";
-    try { const st = statSync(join(tree, p)); m = `${Math.round(st.mtimeMs)}:${st.size}`; } catch { /* deleted */ }
-    files.set(p, m);
+    const st = await statOrNull(join(tree, p));
+    files.set(p, st ? `${Math.round(st.mtimeMs)}:${st.size}` : "gone");
   }
-  return { heads: `${gitHead(base)}\n${gitHead(tree)}`, files };
+  return { heads: `${await gitHead(base)}\n${await gitHead(tree)}`, files };
 }
 
 export function overlaySignatureOf(s: OverlayState): string {
   return [s.heads, ...[...s.files].map(([p, m]) => `${p}@${m}`)].join("\n");
 }
 
-export function overlaySignature(tree: string, base: string): string | null {
-  const s = overlayState(tree, base);
+export async function overlaySignature(tree: string, base: string): Promise<string | null> {
+  const s = await overlayState(tree, base);
   return s ? overlaySignatureOf(s) : null;
 }
 
@@ -305,7 +301,7 @@ export function overlayDelta(prev: OverlayState, next: OverlayState): string[] |
 export async function reconcile(store: CodeGraphStore, root: string, readFrom?: string): Promise<IndexCounts | null> {
   const rootAbs = resolve(root);
   const tree = readFrom ? resolve(readFrom) : rootAbs;
-  const disk = listFiles(tree);
+  const disk = await listFiles(tree);
   const stored = await store.listFiles(rootAbs);
   const storedByPath = new Map(stored.map((f) => [f.path, f]));
   const diskSet = new Set(disk);
@@ -319,7 +315,7 @@ export async function reconcile(store: CodeGraphStore, root: string, readFrom?: 
 
   const changedPaths: string[] = [];
   const brokenRefIds: number[] = [];
-  const commit = gitHead(tree);
+  const commit = await gitHead(tree);
   if (deleted.length > 0) brokenRefIds.push(...(await store.deleteFiles(rootAbs, deleted, commit)).brokenRefIds);
 
   let changed = 0;
@@ -327,20 +323,20 @@ export async function reconcile(store: CodeGraphStore, root: string, readFrom?: 
   // A second checkout shares the main checkout's rows at their base: only files that
   // differ from it (working-tree status + commits ahead of the main HEAD) are overlaid;
   // never a full re-hash of the tree per query.
-  const overlay = tree === rootAbs ? null : overlayCandidates(tree, rootAbs);
+  const overlay = tree === rootAbs ? null : await overlayCandidates(tree, rootAbs);
   for (const path of disk) {
     await yieldLoop();
     const prev = storedByPath.get(path);
     if (!prev) { touched = true; continue; } // new file → full index needed
     if (overlay && !overlay.has(path)) continue;
     const abs = join(tree, path);
-    let st;
-    try { st = statSync(abs); } catch { continue; }
+    const st = await statOrNull(abs);
+    if (!st) continue;
     // mtime first — the cheap gate. Across two checkouts (a worker worktree over
     // the parent's rows) an equal mtime says nothing: a committed file keeps its
     // author's timestamp, so content must be hashed before it is skipped.
     if (prev.mtime === Math.round(st.mtimeMs) && tree === rootAbs) continue;
-    const hash = hashOf(readFileSync(abs));
+    const hash = hashOf(await readFile(abs));
     if (hash === prev.contentHash) {
       // mtime-only change: refresh the stored mtime, keep symbols/refs. Not for a second
       // checkout: its mtimes are not the rows' (one write per file per query, and the
@@ -351,7 +347,7 @@ export async function reconcile(store: CodeGraphStore, root: string, readFrom?: 
     touched = true;
     changed++;
     changedPaths.push(path);
-    const content = readFileSync(abs);
+    const content = await readFile(abs);
     const text = content.toString("utf8");
     const extracted = await extractSource(content, { path, content: text, mtime: Math.round(st.mtimeMs), size: st.size });
     if (!extracted) {
@@ -377,7 +373,7 @@ export async function reconcile(store: CodeGraphStore, root: string, readFrom?: 
 export async function indexFiles(store: CodeGraphStore, root: string, paths: string[], readFrom?: string): Promise<IndexCounts> {
   const rootAbs = resolve(root);
   const tree = readFrom ? resolve(readFrom) : rootAbs;
-  const commit = gitHead(tree);
+  const commit = await gitHead(tree);
   const stored = new Map((await store.listFiles(rootAbs)).map((f) => [f.path, f]));
   const brokenRefIds: number[] = [];
   const changedPaths: string[] = [];
@@ -388,8 +384,7 @@ export async function indexFiles(store: CodeGraphStore, root: string, paths: str
     await yieldLoop();
     if (skipped(path)) continue;
     const abs = join(tree, path);
-    let st;
-    try { st = statSync(abs); } catch { st = null; }
+    const st = await statOrNull(abs);
     if (!st || !st.isFile()) {
       if (stored.has(path) && tree === rootAbs) vanished.push(path); // a second checkout never deletes the base's rows
       continue;
@@ -398,7 +393,7 @@ export async function indexFiles(store: CodeGraphStore, root: string, paths: str
     const prev = stored.get(path);
     // same two-checkout rule as reconcile: across trees an equal mtime proves nothing
     if (prev && prev.mtime === Math.round(st.mtimeMs) && tree === rootAbs) continue;
-    const content = readFileSync(abs);
+    const content = await readFile(abs);
     const hash = hashOf(content);
     if (prev && prev.contentHash === hash) { await store.touchFileMtime(rootAbs, path, Math.round(st.mtimeMs), st.size); continue; }
     const extracted = await extractSource(content, { path, content: content.toString("utf8"), mtime: Math.round(st.mtimeMs), size: st.size });

@@ -29,7 +29,7 @@ function rootOf(ctx: RunContext): string {
  * warm it there, and wait, so this CLI call and the hook's first call pay once, not twice.
  */
 async function warmRoot(r: string): Promise<string> {
-  if (process.env.VITEST || cg.graphRoot(r) === r) return r;
+  if (process.env.VITEST || (await cg.graphRoot(r)) === r) return r;
   await (await import("../../codegraph/prewarm.js")).requestPrewarm(r, true);
   return r;
 }
@@ -134,7 +134,7 @@ export const codeCommand: CommandDef = {
         const hits = await cg.searchSymbols(backend, r, words(ctx, "QUERY"), num(ctx.opts.limit));
         const query = words(ctx, "QUERY");
         const related = isNaturalLanguage(query) || hits.length === 0
-          ? await semanticSearch(backend.codeGraph(), cg.graphRoot(r), query, num(ctx.opts.limit) ?? 10).catch(() => [])
+          ? await semanticSearch(backend.codeGraph(), await cg.graphRoot(r), query, num(ctx.opts.limit) ?? 10).catch(() => [])
           : [];
         const seen = new Set(hits.map((h) => `${h.file}:${h.startLine}:${h.name}`));
         const extra = related.filter((x) => !seen.has(`${x.symbol.file}:${x.symbol.startLine}:${x.symbol.name}`));

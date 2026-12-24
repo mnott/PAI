@@ -8,6 +8,9 @@ import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { createServer, connect, Socket, Server } from "node:net";
 import { setPriority } from "node:os";
 import { createStorageBackend, createRegistryBackend } from "../../storage/factory.js";
+import { setAsyncSqliteBusy } from "../../codegraph/store-sqlite.js";
+import { delegateEmbeddingSync } from "../../codegraph/semantic.js";
+import { delegateFullIndex, indexRepo } from "../../codegraph/api.js";
 import { configureEmbeddingModel } from "../../memory/embeddings.js";
 import { loadNotificationConfig } from "../../notifications/config.js";
 import { writeDaemonPidfile, removeDaemonPidfile } from "../daemon-pid.js";
@@ -31,7 +34,7 @@ import { startLoopLag } from "../event-loop-lag.js";
 import { startLoopWatchdog } from "../loop-watchdog.js";
 import { readWorkersSection } from "../../workers/config.js";
 import { ledgerPath, workersLogDir } from "../../workers/paths.js";
-import { superviseChild, ROLE_ENV, PARENT_PID_ENV, type ChildRole } from "./children.js";
+import { superviseChild, indexInChild, ROLE_ENV, PARENT_PID_ENV, INDEX_ROOT_ENV, type ChildRole } from "./children.js";
 import { serveChild, setBridge, applyChildState, clearRunningPasses, bridge, CHILD_STOP_TIMEOUT_MS } from "./roles.js";
 
 // ---------------------------------------------------------------------------
@@ -133,7 +136,16 @@ async function startIpcServer(socketPath: string): Promise<Server> {
 
 export async function serve(config: PaiDaemonConfig): Promise<void> {
   // A role child runs this same entry; the env is dropped so nothing it spawns inherits the role.
-  const role = process.env[ROLE_ENV] as ChildRole | undefined;
+  const role = process.env[ROLE_ENV] as ChildRole | "index" | undefined;
+  if (role === "index") {
+    delete process.env[ROLE_ENV];
+    process.on("disconnect", () => process.exit(1)); // the parent is gone: no orphans
+    try { setPriority(process.pid, 10); } catch { /* non-fatal */ }
+    const backend = await createStorageBackend(config);
+    await indexRepo(backend, process.env[INDEX_ROOT_ENV]!);
+    await backend.close();
+    process.exit(0);
+  }
   if (role) {
     delete process.env[ROLE_ENV];
     await serveChild(role, config);
@@ -165,6 +177,8 @@ export async function serve(config: PaiDaemonConfig): Promise<void> {
   try { setPriority(process.pid, 10); } catch { /* non-fatal */ }
 
   configureEmbeddingModel(config.embeddingModel);
+  // the children write the same SQLite file: wait for their locks without holding this loop
+  setAsyncSqliteBusy(true);
 
   // Connect the registry backend in the background — non-blocking, since it
   // may take a few retries under Postgres (waitForPostgres: true never
@@ -209,6 +223,8 @@ export async function serve(config: PaiDaemonConfig): Promise<void> {
   const restart = (): void => void process.kill(process.pid, "SIGTERM");
   const scheduler = superviseChild("scheduler", { onState: applyChildState, onExit: clearRunningPasses, onRestartRequest: restart });
   const queue = superviseChild("queue", { onState: applyChildState, onExit: () => {}, onRestartRequest: restart });
+  delegateFullIndex(indexInChild);
+  delegateEmbeddingSync((root) => void scheduler.call("embed_symbols", { root }));
   setBridge({ scheduler, queue, queueStats: { pending: 0, processing: 0, completed: 0, failed: 0, total: 0 }, memoryDashboard: null });
 
   let stopping = false;

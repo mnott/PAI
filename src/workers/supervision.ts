@@ -57,7 +57,7 @@ import * as fsAll from "node:fs";
 import { writeFileAtomic } from "../config/atomic-file.js";
 import { dirname, join } from "node:path";
 import type { PaneRunStatus } from "./pane-run.js";
-import { isChatPane, isHarnessRun, loadStatusesCached, nowStamp, ownsPidCached, type WorkerStatus } from "./status.js";
+import { isChatPane, isHarnessRun, loadStatusesCached, nowStamp, ownsPidCached, primeStatusCache, type WorkerStatus } from "./status.js";
 import { getProviderOrNative, isLocalProvider, readWorkersSection } from "./config.js";
 import { itermForClaudeSession, itermUuid } from "./scope.js";
 import { classifyAlert } from "./helper-uses.js";
@@ -764,6 +764,7 @@ export async function runSupervisionTick(logDir: string, opts: TickOptions = {})
   const now = opts.now ?? new Date();
   // a wall-vs-monotonic gap is system sleep: record it (ledger line once) before any clock judges a worker
   detectSleepGap(wallNow(), (opts.mono ?? monoNow)(), logDir);
+  if (!opts.statuses) await primeStatusCache(logDir); // a cold cache is filled in slices
   const statuses = opts.statuses ?? loadStatusesCached(logDir);
   // a queued origin whose fall-through finished clean is ended as continued before anything judges it: out of the provider queue, never rerouted again (reroute.ts). A failed fall-through ends nothing — after its recent window one more reroute may run, as before.
   endContinuedOrigins(statuses, logDir, now.getTime());
@@ -1160,6 +1161,7 @@ async function pulsePass(logDir: string, statuses: WorkerStatus[], state: Superv
  */
 export async function runPulseTick(logDir: string, opts: TickOptions = {}): Promise<TickResult> {
   const now = opts.now ?? new Date();
+  if (!opts.statuses) await primeStatusCache(logDir); // a cold cache is filled in slices
   const statuses = opts.statuses ?? loadStatusesCached(logDir);
   const statePath = supervisionStatePath(logDir);
   const loaded = loadSupervisionState(statePath);

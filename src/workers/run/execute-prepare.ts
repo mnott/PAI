@@ -169,7 +169,7 @@ async function warmCodeGraph(dir: string): Promise<void> {
     const [{ getStorageBackend }, { graphRoot }, { isIndexed, startBackgroundIndex }] = await Promise.all([
       import("../../storage/factory.js"), import("../../codegraph/api.js"), import("../../codegraph/session.js"),
     ]);
-    const root = graphRoot(dir);
+    const root = await graphRoot(dir);
     await Promise.race([
       getStorageBackend().then(async (b) => { if (!(await isIndexed(b, root))) await startBackgroundIndex(root); }),
       new Promise<void>((r) => setTimeout(r, 3000)),
@@ -184,7 +184,7 @@ async function workerRepoIndexed(dir: string): Promise<boolean> {
       import("../../storage/factory.js"), import("../../codegraph/api.js"), import("../../codegraph/session.js"),
     ]);
     return await Promise.race([
-      getStorageBackend().then((b) => isIndexed(b, graphRoot(dir))),
+      getStorageBackend().then(async (b) => isIndexed(b, await graphRoot(dir))),
       new Promise<boolean>((r) => setTimeout(() => r(false), 3000)),
     ]);
   } catch {

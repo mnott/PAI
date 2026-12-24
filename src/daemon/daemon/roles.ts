@@ -12,6 +12,7 @@
 
 import { setPriority } from "node:os";
 import { createStorageBackend, createRegistryBackend } from "../../storage/factory.js";
+import { scheduleEmbeddingSync } from "../../codegraph/semantic.js";
 import { configureEmbeddingModel } from "../../memory/embeddings.js";
 import { loadNotificationConfig } from "../../notifications/config.js";
 import type { PaiDaemonConfig } from "../config.js";
@@ -210,8 +211,10 @@ function startSchedulerRole(config: PaiDaemonConfig): (method: string, params: R
     }
   });
 
-  return (method) => {
-    if (method === "index_now") runIndex({ triggered: true }).catch(logFail("index_now"));
+  return (method, params) => {
+    if (method === "embed_symbols") {
+      if (state.storageBackend) scheduleEmbeddingSync(state.storageBackend.codeGraph(), String(params.root));
+    } else if (method === "index_now") runIndex({ triggered: true }).catch(logFail("index_now"));
     else if (method === "embed_now") runEmbed({ triggered: true }).catch(logFail("embed_now"));
     else if (method === "vault_index_now") runVaultIndex().catch(logFail("vault_index_now"));
     else if (method === "notification_config") state.setNotificationConfig(loadNotificationConfig());

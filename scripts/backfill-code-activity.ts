@@ -9,7 +9,7 @@ import { loadStatus } from "../src/workers/status.js";
 import { workersLogDir } from "../src/workers/paths.js";
 import { readWorkersSection } from "../src/workers/config.js";
 
-const root = graphRoot(process.argv[2]);
+const root = await graphRoot(process.argv[2]);
 const logDir = workersLogDir(readWorkersSection().workers);
 const store = (await getStorageBackend()).codeGraph();
 const n = await backfillFromMergeCommits(store, root, root, (id) => loadStatus(logDir, id)?.updated);

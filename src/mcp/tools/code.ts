@@ -64,7 +64,7 @@ export async function toolCodeSearch(backend: StorageBackend, params: CodeSearch
     const hits = await searchSymbols(backend, root, params.query, params.limit);
     // natural language, or no exact hit: append what the embeddings find (silent when no vectors/backend)
     if (isNaturalLanguage(params.query) || hits.length === 0) {
-      const related = await semanticSearch(backend.codeGraph(), graphRoot(root), params.query, params.limit ?? 10).catch(() => []);
+      const related = await semanticSearch(backend.codeGraph(), await graphRoot(root), params.query, params.limit ?? 10).catch(() => []);
       if (related.length) {
         const seen = new Set(hits.map((h) => `${h.file}:${h.startLine}:${h.name}`));
         const extra = related.filter((r) => !seen.has(`${r.symbol.file}:${r.symbol.startLine}:${r.symbol.name}`))
@@ -155,7 +155,7 @@ export async function toolCodeGrepResult(backend: StorageBackend, params: CodeGr
     if (params.pattern) {
       try {
         const store = backend.codeGraph();
-        const rows = graphRoot(root);
+        const rows = await graphRoot(root);
         const ranked = await rankGrepSymbols(store, rows, symbols.map((x, i) => ({
           ...x, exported: hits[i].symbol.exported, callers: x.callers.length, id: hits[i].symbol.id, ref: x,
         })), params.pattern, { context: params.context });

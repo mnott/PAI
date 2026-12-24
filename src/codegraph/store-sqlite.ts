@@ -90,6 +90,48 @@ const REF_SELECT = `
   LEFT JOIN code_symbols ts ON ts.id = cr.to_symbol_id
   LEFT JOIN code_files tf ON tf.id = ts.file_id`;
 
+/**
+ * better-sqlite3 waits for another process's write lock synchronously (5 s by
+ * default), which freezes the event loop. A process that serves IPC turns this
+ * on: the store then fails at once and waits asynchronously.
+ */
+let asyncBusy = false;
+export function setAsyncSqliteBusy(on: boolean): void { asyncBusy = on; }
+// 0, not a short timeout: SQLite's busy sleeps overshoot badly (10 ms configured, ~490 ms measured)
+const BUSY_SLICE_MS = 0;
+const BUSY_RETRY_MS = 25;
+const BUSY_GIVE_UP_MS = 30_000;
+
+type Method = (...args: unknown[]) => Promise<unknown>;
+
+/** Retry every async method on SQLITE_BUSY: each one is a single statement or a transaction that rolled back. */
+function retryWhenBusy(store: object, db: Database): void {
+  const self = store as Record<string, Method>;
+  const proto = Object.getPrototypeOf(store) as Record<string, Method>;
+  for (const name of Object.getOwnPropertyNames(proto)) {
+    const fn = proto[name];
+    if (name === "constructor" || fn.constructor.name !== "AsyncFunction") continue;
+    self[name] = async (...args: unknown[]) => {
+      if (!asyncBusy) return fn.apply(store, args);
+      const deadline = Date.now() + BUSY_GIVE_UP_MS;
+      for (;;) {
+        const before = db.pragma("busy_timeout", { simple: true }) as number;
+        db.pragma(`busy_timeout = ${BUSY_SLICE_MS}`);
+        try {
+          // the statements run before the first await, so the pragma is restored for everyone else
+          const run = fn.apply(store, args);
+          db.pragma(`busy_timeout = ${before}`);
+          return await run;
+        } catch (e) {
+          db.pragma(`busy_timeout = ${before}`);
+          if (!String((e as { code?: unknown }).code).startsWith("SQLITE_BUSY") || Date.now() > deadline) throw e;
+        }
+        await new Promise((r) => setTimeout(r, BUSY_RETRY_MS));
+      }
+    };
+  }
+}
+
 export class SqliteCodeGraphStore implements CodeGraphStore {
   private db: Database;
   /** one-time-per-instance schema guard (the store may be created on a DB opened before this feature existed) */
@@ -97,11 +139,23 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
 
   constructor(db: Database) {
     this.db = db;
+    // before stampWrites: a busy version bump must not run the write a second time
+    retryWhenBusy(this, db);
     stampWrites(this, {
       bump: async (roots) => {
         this.ensure();
         const up = this.db.prepare("INSERT INTO code_repo_version (repo_root, version) VALUES (?, 1) ON CONFLICT (repo_root) DO UPDATE SET version = version + 1");
-        for (const r of roots) up.run(r);
+        for (const r of roots) {
+          const deadline = Date.now() + BUSY_GIVE_UP_MS;
+          for (;;) {
+            const before = db.pragma("busy_timeout", { simple: true }) as number;
+            if (asyncBusy) db.pragma(`busy_timeout = ${BUSY_SLICE_MS}`);
+            try { up.run(r); break; } catch (e) {
+              if (!asyncBusy || !String((e as { code?: unknown }).code).startsWith("SQLITE_BUSY") || Date.now() > deadline) throw e;
+            } finally { db.pragma(`busy_timeout = ${before}`); }
+            await new Promise((done) => setTimeout(done, BUSY_RETRY_MS));
+          }
+        }
       },
       reposOfRefs: async (ids) => {
         this.ensure();
@@ -570,10 +624,10 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
       .prepare(
         `SELECT s.*, cf.path AS file FROM code_symbols s
          JOIN code_files cf ON cf.id = s.file_id
-         WHERE s.repo_root = ? AND (s.name = ? OR s.qualified_name = ?)
+         WHERE ((s.repo_root = ? AND s.name = ?) OR (s.repo_root = ? AND s.qualified_name = ?))
          ORDER BY s.exported DESC, s.start_line LIMIT ?`
       )
-      .all(repoRoot, name, name, limit) as Array<SymDbRow & { file: string }>;
+      .all(repoRoot, name, repoRoot, name, limit) as Array<SymDbRow & { file: string }>;
     return rows.map(mapSymbol);
   }
 

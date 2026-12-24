@@ -22,7 +22,7 @@ async function main() {
   // the path is relative to the checkout the file is in (a worktree/clone), not to the rows' repo
   let tree: string | undefined;
   try { tree = execFileSync("git", ["-C", dirname(file), "rev-parse", "--show-toplevel"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined; } catch { /* not a repo */ }
-  markDirty(graphRoot(dirname(file)), file, tree);
+  markDirty(await graphRoot(dirname(file)), file, tree);
 }
 
 main().then(() => process.exit(0), () => process.exit(0));
