@@ -24,6 +24,7 @@ import { routerRestartDirect } from "../../router/service-control.js";
 import { cliEntry } from "../pass-priority.js";
 import { detectTopicShift } from "../../topics/detector.js";
 import { registryBackend, storageBackend, daemonConfig } from "./state.js";
+import { cachedBackend, withGraphRequest } from "../../codegraph/cache.js";
 // Static on purpose: a lazy import() of a dist chunk first hit after a rebuild
 // throws "Cannot find module" (prune-dist.mjs deletes superseded chunks).
 import { toolZettelExplore, toolZettelHealth, toolZettelSurprise, toolZettelSuggest, toolZettelConverse, toolZettelThemes, toolZettelGodNotes, toolZettelCommunities, toolKgAdd, toolKgQuery, toolKgInvalidate, toolKgContradictions, toolMemoryTunnels, toolCodeExplore, toolCodeSearch, toolCodeCallers, toolCodeSymbolsAt, toolCodeGrepResult, toolCodeResult, toolCodeCallees, toolCodeImpact, toolGraphRelated, toolCodeSummary, toolCodeActivity } from "../../mcp/tools.js";
@@ -32,6 +33,9 @@ import { handleGraphNeighborhood } from "../../graph/neighborhood.js";
 import { handleGraphNoteContext } from "../../graph/note-context.js";
 import { handleGraphTrace } from "../../graph/trace.js";
 import { handleGraphLatentIdeas, handleIdeaMaterialize } from "../../graph/latent-ideas.js";
+
+/** The storage backend the code_* methods read through: hot graph rows stay in memory. */
+const graphBackend = () => cachedBackend(storageBackend, daemonConfig.codeGraphCacheMb ?? 256);
 
 /**
  * Dispatch an IPC tool call to the appropriate tool function.
@@ -173,24 +177,24 @@ export async function dispatchTool(
     }
 
     case "code_explore":
-      return toolCodeExplore(storageBackend, p as Parameters<typeof toolCodeExplore>[1]);
+      return withGraphRequest(() => toolCodeExplore(graphBackend(), p as Parameters<typeof toolCodeExplore>[1]));
 
     case "code_search":
-      return toolCodeSearch(storageBackend, p as Parameters<typeof toolCodeSearch>[1]);
+      return withGraphRequest(() => toolCodeSearch(graphBackend(), p as Parameters<typeof toolCodeSearch>[1]));
 
     case "code_callers":
-      return toolCodeCallers(storageBackend, p as Parameters<typeof toolCodeCallers>[1]);
+      return withGraphRequest(() => toolCodeCallers(graphBackend(), p as Parameters<typeof toolCodeCallers>[1]));
 
     case "code_symbols_at":
-      return toolCodeSymbolsAt(storageBackend, p as Parameters<typeof toolCodeSymbolsAt>[1]);
+      return withGraphRequest(() => toolCodeSymbolsAt(graphBackend(), p as Parameters<typeof toolCodeSymbolsAt>[1]));
 
     case "code_grep_result":
-      return toolCodeGrepResult(storageBackend, p as Parameters<typeof toolCodeGrepResult>[1]);
+      return withGraphRequest(() => toolCodeGrepResult(graphBackend(), p as Parameters<typeof toolCodeGrepResult>[1]));
 
     case "code_prewarm": {
       const { prewarmGraph } = await import("../../codegraph/prewarm.js");
       const root = String((p as { root?: string }).root ?? "");
-      const warm = root ? prewarmGraph(storageBackend, root) : null;
+      const warm = root ? prewarmGraph(graphBackend(), root) : null;
       if (warm && (p as { wait?: boolean }).wait === true) await warm;
       return { content: [{ type: "text", text: JSON.stringify({ started: !!root }) }] };
     }
@@ -199,18 +203,18 @@ export async function dispatchTool(
       return toolCodeResult(storageBackend, p as Parameters<typeof toolCodeResult>[1]);
 
     case "code_callees":
-      return toolCodeCallees(storageBackend, p as Parameters<typeof toolCodeCallees>[1]);
+      return withGraphRequest(() => toolCodeCallees(graphBackend(), p as Parameters<typeof toolCodeCallees>[1]));
 
     case "code_impact":
-      return toolCodeImpact(storageBackend, p as Parameters<typeof toolCodeImpact>[1]);
+      return withGraphRequest(() => toolCodeImpact(graphBackend(), p as Parameters<typeof toolCodeImpact>[1]));
 
     case "code_activity":
-      return toolCodeActivity(storageBackend, p as Parameters<typeof toolCodeActivity>[1]);
+      return withGraphRequest(() => toolCodeActivity(graphBackend(), p as Parameters<typeof toolCodeActivity>[1]));
 
     case "code_summary":
-      return toolCodeSummary(storageBackend, p as Parameters<typeof toolCodeSummary>[1]);
+      return withGraphRequest(() => toolCodeSummary(graphBackend(), p as Parameters<typeof toolCodeSummary>[1]));
     case "graph_related":
-      return toolGraphRelated(storageBackend, p as Parameters<typeof toolGraphRelated>[1]);
+      return withGraphRequest(() => toolGraphRelated(graphBackend(), p as Parameters<typeof toolGraphRelated>[1]));
 
     case "memory_feedback": {
       // MR2: feedback weight loop — relevance_score/feedback_weight go through

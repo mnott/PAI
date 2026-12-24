@@ -9,6 +9,7 @@
 
 import type { Pool, PoolClient } from "pg";
 import { ensureCodeGraphSchemaPostgres } from "./schema-postgres.js";
+import { stampWrites } from "./cache.js";
 import { symbolFtsText, splitIdentifierWords } from "./fts.js";
 import { sanitize } from "./sanitize.js";
 import { randomUUID } from "node:crypto";
@@ -106,6 +107,26 @@ export class PostgresCodeGraphStore implements CodeGraphStore {
 
   constructor(pool: Pool) {
     this.pool = pool;
+    stampWrites(this, {
+      bump: async (roots) => {
+        await this.ensure();
+        for (const r of roots) await this.pool.query("INSERT INTO code_repo_version AS v (repo_root, version) VALUES ($1, 1) ON CONFLICT (repo_root) DO UPDATE SET version = v.version + 1", [sanitize(r)]);
+      },
+      reposOfRefs: async (ids) => {
+        await this.ensure();
+        return (await this.pool.query<{ repo_root: string }>("SELECT DISTINCT repo_root FROM code_refs WHERE id = ANY($1::bigint[])", [ids])).rows.map((r) => r.repo_root);
+      },
+      reposOfBuild: async (id) => {
+        await this.ensure();
+        return (await this.pool.query<{ repo_root: string }>("SELECT DISTINCT repo_root FROM code_build_stage WHERE build_id = $1", [id])).rows.map((r) => r.repo_root);
+      },
+    });
+  }
+
+  async repoStamp(repoRoot: string): Promise<string> {
+    await this.ensure();
+    const r = await this.pool.query<{ version: string }>("SELECT version FROM code_repo_version WHERE repo_root = $1", [sanitize(repoRoot)]);
+    return String(r.rows[0]?.version ?? 0);
   }
 
   private ensure(): Promise<void> {
