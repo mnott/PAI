@@ -34,6 +34,20 @@ export interface ChildHandle {
   pid(): number | undefined;
 }
 
+export const INDEX_ROOT_ENV = "PAI_DAEMON_INDEX_ROOT";
+
+/** A one-shot child of the daemon entry that indexes `tree` and exits. */
+export function indexInChild(tree: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const proc = fork(process.argv[1], process.argv.slice(2), {
+      env: { ...process.env, [ROLE_ENV]: "index", [INDEX_ROOT_ENV]: tree },
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+    });
+    proc.once("error", reject);
+    proc.once("exit", (code, signal) => (code === 0 ? resolve() : reject(new Error(`indexing ${tree} failed (${signal ?? `exit ${code}`})`))));
+  });
+}
+
 export function superviseChild(
   role: ChildRole,
   opts: {

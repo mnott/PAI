@@ -8,8 +8,8 @@ import { openFederation } from "../storage/sqlite/federation-db.js";
 import { SQLiteBackend } from "../storage/sqlite.js";
 import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
 import { overlayDelta, overlaySignature, overlayState } from "./indexer.js";
-import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf, symbolsAt } from "./api.js";
-import { GraphCache, withGraphRequest } from "./cache.js";
+import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf, symbolsAt, delegateFullIndex } from "./api.js";
+import { GraphCache, withGraphRequest, cachedBackend } from "./cache.js";
 import { syncSymbolEmbeddings, semanticSearch, rankGrepSymbols, setEmbedder, delegateEmbeddingSync, type Embedder } from "./semantic.js";
 import { setAsyncSqliteBusy } from "./store-sqlite.js";
 import { toolCodeSearch, toolCodeImpact, toolCodeCallees, toolCodeGrepResult, toolCodeResult } from "../mcp/tools/code.js";
@@ -1082,4 +1082,22 @@ describe("graph storage under a second writer", () => {
       await db.cleanup();
     }
   }, 60000);
+});
+
+describe("first index delegated to another process", () => {
+  it("answers the first query with rows the delegate wrote, past the cache's stale read", async () => {
+    const root = tmp();
+    writeFileSync(join(root, "a.ts"), "export function alpha(){}\n");
+    const db = join(tmp(), "db.sqlite");
+    const parent = cachedBackend(new SQLiteBackend(openFederation(db)), 1);
+    const trees: string[] = [];
+    delegateFullIndex(async (tree) => { trees.push(tree); await indexRepo(new SQLiteBackend(openFederation(db)), tree); });
+    try {
+      const hits = await withGraphRequest(() => searchSymbols(parent, root, "alpha"));
+      expect(hits.map((h) => h.name)).toEqual(["alpha"]);
+      expect(trees).toEqual([resolve(root)]);
+    } finally {
+      delegateFullIndex(null);
+    }
+  });
 });

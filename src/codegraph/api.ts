@@ -20,6 +20,7 @@ import { exactNameTokens, pathWords, questionTerms, rankCandidates } from "./ran
 import type { RelateProject } from "./relate.js";
 import { relatedElsewhere } from "./graph.js";
 import { sanitize } from "./sanitize.js";
+import { forgetStamps } from "./cache.js";
 import { cloneBaseOf, git, graphRoot, mainCheckoutOf } from "./git-root.js";
 
 export { cloneBaseOf, graphRoot, mainCheckoutOf, resolveRoot } from "./git-root.js";
@@ -134,6 +135,10 @@ export async function ensureFresh(backend: StorageBackend, root?: string): Promi
 
 const freshChain = new Map<string, Promise<void>>();
 
+/** The daemon parent indexes a new repo in a child process: parsing a whole tree stalls its event loop. */
+let fullIndexDelegate: ((tree: string) => Promise<void>) | null = null;
+export function delegateFullIndex(to: ((tree: string) => Promise<void>) | null): void { fullIndexDelegate = to; }
+
 async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<IndexStats | null> {
   const store = backend.codeGraph();
   // rows live under the index root (a linked worktree moves to its parent repo);
@@ -147,7 +152,11 @@ async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<I
   if (!(await store.hasFiles(rootAbs))) {
     // a clone refers to its origin's index and never builds one of its own
     if (readFrom !== rootAbs && (await cloneBaseOf(start)) === rootAbs) return null;
-    return indexRepo(backend, start); // the caller's tree: a worktree indexes its own files into the parent's rows
+    // the caller's tree: a worktree indexes its own files into the parent's rows
+    if (!fullIndexDelegate) return indexRepo(backend, start);
+    await fullIndexDelegate(start);
+    forgetStamps(); // another process wrote: what this request read before is stale
+    return finishStats(backend, store, rootAbs, { changed: 0, deleted: 0 }, t0);
   }
   // files the Edit/Write hook marked dirty are re-read first (no parse happened in the hook)
   const dirty = consumeDirty(rootAbs);

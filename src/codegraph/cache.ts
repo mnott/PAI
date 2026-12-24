@@ -69,6 +69,11 @@ export function withGraphRequest<T>(run: () => Promise<T>): Promise<T> {
   return request.run(new Map(), run);
 }
 
+/** Drop the versions read so far in this request: the next read asks the store again. */
+export function forgetStamps(): void {
+  request.getStore()?.clear();
+}
+
 /** Rough heap bytes of a query result. */
 function sizeOf(v: unknown): number {
   if (typeof v === "string") return 24 + v.length * 2;
