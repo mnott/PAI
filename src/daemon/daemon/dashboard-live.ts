@@ -10,7 +10,6 @@ import { liveSource, startDashboardState, type DashboardState, type PassSnapshot
 import { defaults, type PaiDaemonConfig } from "../config.js";
 import {
   daemonConfig,
-  daemonPid,
   embedInProgress,
   indexInProgress,
   lastEmbedTime,
@@ -72,7 +71,7 @@ export async function startMemoryStatus(config: PaiDaemonConfig): Promise<void> 
         storage: storageBackend,
         backend: () => getConfiguredBackend(config),
         ollamaBaseUrl: config.embedding?.ollama?.baseUrl ?? defaults().embedding.ollama.baseUrl,
-        daemon: () => ({ pid: daemonPid, startTime, version: packageVersion() }),
+        daemon: () => ({ pid: process.pid, startTime, version: packageVersion() }),
         passes: livePasses,
       }),
     );
