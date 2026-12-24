@@ -139,6 +139,8 @@ export async function serve(config: PaiDaemonConfig): Promise<void> {
   const role = process.env[ROLE_ENV] as ChildRole | "index" | undefined;
   if (role === "index") {
     delete process.env[ROLE_ENV];
+    process.on("disconnect", () => process.exit(1)); // the parent is gone: no orphans
+    try { setPriority(process.pid, 10); } catch { /* non-fatal */ }
     const backend = await createStorageBackend(config);
     await indexRepo(backend, process.env[INDEX_ROOT_ENV]!);
     await backend.close();
