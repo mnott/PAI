@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { shouldSummarize, summarizedOffset, noteRenameTitle, capPrompt, extractFromJsonl, probeTopicShift, resetTopicProbeState, isDaemonLlmTranscript, incrementalSummary, chunkText } from "./session-summary-worker.js";
 import { planSummarySpawn, DAEMON_LLM_ENV_MARKER } from "../workers/daemon-llm.js";
 import { observePrompt } from "./topic-drift.js";
-import { enqueueDedupedPerSession, resetQueueForTests } from "./work-queue.js";
+import { enqueueDedupedPerSession, resetQueueForTests, SESSION_DEBOUNCE_MS } from "./work-queue.js";
 
 const line = (type: string, text: string) =>
   JSON.stringify({ type, message: { content: text }, timestamp: "2026-01-01T00:00:00Z" }) + "\n";
@@ -125,6 +125,27 @@ describe("queue dedupe", () => {
     expect(b.deduped).toBe(true);
     expect(b.item.id).toBe(a.item.id);
     expect(c.deduped).toBe(false);
+  });
+
+  it("repeat Stops: nothing on an unchanged transcript, one delayed follow-up per window, final runs at once", () => {
+    const f = join(mkdtempSync(join(tmpdir(), "ss-q-")), "t.jsonl");
+    writeFileSync(f, "a\n");
+    const t0 = 1_000_000_000_000;
+    const mk = (now: number, extra: Record<string, unknown> = {}) =>
+      enqueueDedupedPerSession({ type: "session-summary", payload: { sessionId: "s1", transcriptPath: f, ...extra } }, now);
+    const first = mk(t0);
+    first.item.status = "completed";
+    expect(mk(t0 + 1_000)).toMatchObject({ deduped: true, item: { id: first.item.id } });
+    appendFileSync(f, "b\n");
+    const next = mk(t0 + 2_000);
+    expect(next.deduped).toBe(false);
+    expect(next.item.nextRetryAt).toBe(new Date(t0 + SESSION_DEBOUNCE_MS).toISOString());
+    const final = mk(t0 + 3_000, { final: true });
+    expect(final.item.id).toBe(next.item.id);
+    expect(final.item.payload.final).toBe(true);
+    expect(final.item.nextRetryAt).toBeUndefined();
+    final.item.status = "completed";
+    expect(mk(t0 + 4_000, { final: true }).deduped).toBe(true);
   });
 });
 

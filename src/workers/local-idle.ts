@@ -20,7 +20,7 @@ import { eventLine, type Messenger } from "./run-events.js";
 import { routeNotice } from "./notice-triage.js";
 import { isLocalCandidate, tierProviderNames } from "./local-candidate.js";
 import { readLocalStatus, type LocalStatus } from "./local-status.js";
-import { holdsSlot, isChatPane, isLive, isLiveAsync, pausedFree, loadStatusesCached, ownsPidCached, ownsPidCachedAsync, type WorkerStatus } from "./status.js";
+import { holdsSlot, isChatPane, isLive, isLiveAsync, pausedFree, loadStatusesCached, ownsPidCached, ownsPidCachedAsync, primeStatusCache, type WorkerStatus } from "./status.js";
 import { packageRoot } from "../module-paths.js";
 
 export interface LocalIdleConfig {
@@ -281,6 +281,7 @@ export async function takeSample(logDir: string, workers: WorkersConfig, now = D
     /* no build dir yet */
   }
   // one cached read feeds both the live filter and the queue walk: queueRows without statuses re-reads every status file (7.5k files, ~3 s of daemon loop block)
+  await primeStatusCache(logDir); // the cold parse yields; the read below then only stats
   const all = loadStatusesCached(logDir);
   const statuses: WorkerStatus[] = [];
   for (const s of all) {

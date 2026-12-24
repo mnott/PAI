@@ -88,6 +88,12 @@ UPDATE code_refs SET confidence = CASE WHEN to_symbol_id IS NOT NULL THEN 1.0 EL
   first_seen = (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT, last_seen = (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
   WHERE first_seen = 0;
 
+-- Per-repo write counter: what a long-lived reader checks its cache against (cache.ts).
+CREATE TABLE IF NOT EXISTS code_repo_version (
+  repo_root TEXT PRIMARY KEY,
+  version   BIGINT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS code_refs_withdrawn (
   id               SERIAL PRIMARY KEY,
   repo_root        TEXT NOT NULL,

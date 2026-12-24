@@ -11,6 +11,7 @@ import type { Database } from "better-sqlite3";
 import { CODEGRAPH_SQLITE_SQL, CODE_SUMMARIES_SQLITE_SQL, CODE_EMBEDDINGS_SQLITE_SQL } from "./schema-sqlite.js";
 import { symbolFtsText } from "./fts.js";
 import { debugUnit } from "./yield.js";
+import { stampWrites } from "./cache.js";
 import { WITHDRAWN_RETENTION_MS } from "./store.js";
 import { randomUUID } from "node:crypto";
 import { EdgeCarry, type OldEdge } from "./edges.js";
@@ -96,6 +97,27 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
 
   constructor(db: Database) {
     this.db = db;
+    stampWrites(this, {
+      bump: async (roots) => {
+        this.ensure();
+        const up = this.db.prepare("INSERT INTO code_repo_version (repo_root, version) VALUES (?, 1) ON CONFLICT (repo_root) DO UPDATE SET version = version + 1");
+        for (const r of roots) up.run(r);
+      },
+      reposOfRefs: async (ids) => {
+        this.ensure();
+        return (this.db.prepare("SELECT DISTINCT repo_root FROM code_refs WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids)) as Array<{ repo_root: string }>).map((r) => r.repo_root);
+      },
+      reposOfBuild: async (id) => {
+        this.ensure();
+        return (this.db.prepare("SELECT DISTINCT repo_root FROM code_build_stage WHERE build_id = ?").all(id) as Array<{ repo_root: string }>).map((r) => r.repo_root);
+      },
+    });
+  }
+
+  async repoStamp(repoRoot: string): Promise<string> {
+    this.ensure();
+    const r = this.db.prepare("SELECT version FROM code_repo_version WHERE repo_root = ?").get(repoRoot) as { version: number } | undefined;
+    return String(r?.version ?? 0);
   }
 
   /**

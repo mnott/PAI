@@ -689,6 +689,48 @@ export function invalidateStatusCache(logDir: string, id: string): void {
   sharedStatuses.delete(logDir);
 }
 
+/** One file of the bulk cached read: stat, and parse only when it changed; null when unreadable or damaged. */
+function cachedStatusAt(path: string, now: number): WorkerStatus | null {
+  // the recheck window is a trust bound, not a duty: a cached terminal entry stays fresh until its file changes (the stat below catches that), and loadLiveStatusesCached skips its stat entirely for sweeps that only want live entries.
+  try {
+    let hit = statusCache.get(path);
+    // a terminal file the cache holds needs no stat to be believed again within its trust window; past it, one stat decides
+    if (hit?.status && isTerminal(hit.status.state) && now - hit.checked < TERMINAL_RECHECK_MS) return hit.status;
+    const id = statusFileIdentity(path);
+    if (!hit || !statusEntryFresh(hit, id)) {
+      let status: WorkerStatus | null = null;
+      try {
+        status = JSON.parse(readFileSync(path, "utf8")) as WorkerStatus;
+      } catch {
+        // a half-written or damaged status file is not worth a crash
+      }
+      hit = { ...id, status, checked: now };
+      statusCache.set(path, hit);
+    }
+    hit.checked = now;
+    return hit.status;
+  } catch {
+    statusCache.delete(path);
+    return null;
+  }
+}
+
+/** Files read per synchronous slice of primeStatusCache (a cold parse costs ~0.25 ms each). */
+const PRIME_SLICE = 100;
+
+/**
+ * Fill the status cache in slices that yield to the event loop. A daemon task calls this before its
+ * synchronous loadStatusesCached reads, so the first (cold) parse of thousands of files never holds the loop.
+ */
+export async function primeStatusCache(logDir: string, now = Date.now()): Promise<void> {
+  if (!existsSync(logDir)) return;
+  const { paths } = statusListing(logDir);
+  for (let i = 0; i < paths.length; i++) {
+    cachedStatusAt(paths[i]!, now);
+    if (i % PRIME_SLICE === PRIME_SLICE - 1) await new Promise<void>((r) => setImmediate(r));
+  }
+}
+
 /**
  * loadStatuses for the daemon's periodic tasks: a status file is parsed again only when its ns mtime/ctime or
  * inode changed, so a tick over thousands of historical workers costs one readdir and one stat each, not a parse.
@@ -698,33 +740,9 @@ export function loadStatusesCached(logDir: string, now = Date.now()): WorkerStat
   if (!existsSync(logDir)) return [];
   const out: WorkerStatus[] = [];
   const listing = statusListing(logDir);
-  // the recheck window is a trust bound, not a duty: a cached terminal entry stays fresh until its file changes (the stat below catches that), and loadLiveStatusesCached skips its stat entirely for sweeps that only want live entries.
   for (const path of listing.paths) {
-    try {
-      let hit = statusCache.get(path);
-      if (hit?.status && isTerminal(hit.status.state)) {
-        // a terminal file the cache holds needs no stat to be believed again within its trust window; past it, one stat decides
-        if (now - hit.checked < TERMINAL_RECHECK_MS) {
-          out.push(hit.status);
-          continue;
-        }
-      }
-      const id = statusFileIdentity(path);
-      if (!hit || !statusEntryFresh(hit, id)) {
-        let status: WorkerStatus | null = null;
-        try {
-          status = JSON.parse(readFileSync(path, "utf8")) as WorkerStatus;
-        } catch {
-          // a half-written or damaged status file is not worth a crash
-        }
-        hit = { ...id, status, checked: now };
-        statusCache.set(path, hit);
-      }
-      hit.checked = now;
-      if (hit.status) out.push(hit.status);
-    } catch {
-      statusCache.delete(path);
-    }
+    const status = cachedStatusAt(path, now);
+    if (status) out.push(status);
   }
   if (!listing.pruned) {
     const seen = new Set(listing.paths);
