@@ -34,6 +34,7 @@ import { enqueue, enqueueDedupedPerSession, getStats as getQueueStats } from "..
 import { notifyNewWork } from "../../daemon/work-queue-worker.js";
 import { getBackendOutage } from "../../storage/outage.js";
 import { loopLag } from "../event-loop-lag.js";
+import { bridge, forwardEnqueue } from "./roles.js";
 
 // ---------------------------------------------------------------------------
 // Helper
@@ -124,7 +125,7 @@ export async function handleRequest(
         vaultIndexInProgress,
         lastVaultIndexTime: lastVaultIndexTime ? new Date(lastVaultIndexTime).toISOString() : null,
         vaultPath: daemonConfig.vaultPath ?? null,
-        workQueue: getQueueStats(),
+        workQueue: bridge ? bridge.queueStats : getQueueStats(),
         passFailures: Object.fromEntries(
           [...passFailures].map(([k, v]) => [k, { ...v, at: new Date(v.at).toISOString() }])
         ),
@@ -145,7 +146,9 @@ export async function handleRequest(
   // Special: memory_dashboard — the sampled memory status for the cockpit's Memory section
   if (method === "memory_dashboard") {
     const backlog = await memoryBacklog(storageBackend);
-    sendResponse(socket, { id, ok: true, result: memoryDashboard(backlog) });
+    // the sampler runs in the scheduler child; the backlog count is this process's own
+    const result = bridge ? { status: null, ...bridge.memoryDashboard, embedBacklog: backlog } : memoryDashboard(backlog);
+    sendResponse(socket, { id, ok: true, result });
     socket.end();
     return;
   }
@@ -155,7 +158,8 @@ export async function handleRequest(
   // an embed rule, not an index one), and any refusal lands in the last-index record so the
   // cockpit shows WHY instead of a silent "started".
   if (method === "index_now") {
-    runIndex({ triggered: true }).catch((e) => {
+    if (bridge) void bridge.scheduler.call("index_now", {});
+    else runIndex({ triggered: true }).catch((e) => {
       process.stderr.write(`[pai-daemon] index_now error: ${e}\n`);
     });
     sendResponse(socket, { id, ok: true, result: { triggered: true } });
@@ -165,7 +169,8 @@ export async function handleRequest(
 
   // Special: embed_now — trigger immediate embed pass (non-blocking response), same operator rules.
   if (method === "embed_now") {
-    runEmbed({ triggered: true }).catch((e) => {
+    if (bridge) void bridge.scheduler.call("embed_now", {});
+    else runEmbed({ triggered: true }).catch((e) => {
       process.stderr.write(`[pai-daemon] embed_now error: ${e}\n`);
     });
     sendResponse(socket, { id, ok: true, result: { triggered: true } });
@@ -175,7 +180,8 @@ export async function handleRequest(
 
   // Special: vault_index_now — trigger immediate vault index (non-blocking response)
   if (method === "vault_index_now") {
-    runVaultIndex().catch((e) => {
+    if (bridge) void bridge.scheduler.call("vault_index_now", {});
+    else runVaultIndex().catch((e) => {
       process.stderr.write(`[pai-daemon] vault_index_now error: ${e}\n`);
     });
     sendResponse(socket, { id, ok: true, result: { triggered: true } });
@@ -213,6 +219,8 @@ export async function handleRequest(
         routing: p.routing as Parameters<typeof patchNotificationConfig>[0]["routing"],
       });
       setNotificationConfig(updated);
+      void bridge?.scheduler.call("notification_config", {});
+      void bridge?.queue.call("notification_config", {});
       sendResponse(socket, { id, ok: true, result: { config: updated } });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -494,6 +502,13 @@ export async function handleRequest(
         return;
       }
 
+      // the queue child holds the queue: this process must not write its file
+      if (bridge) {
+        sendResponse(socket, { id, ok: true, result: await forwardEnqueue(p) });
+        socket.end();
+        return;
+      }
+
       if (p.type === "registry-scan") {
         const queued = triggerRegistryScan(p.payload?.cwd);
         sendResponse(socket, { id, ok: true, result: queued ? { id: queued.id, status: queued.status } : { coalesced: true } });
@@ -525,7 +540,7 @@ export async function handleRequest(
 
   // work_queue_stats — return current queue statistics
   if (method === "work_queue_stats") {
-    sendResponse(socket, { id, ok: true, result: getQueueStats() });
+    sendResponse(socket, { id, ok: true, result: bridge ? bridge.queueStats : getQueueStats() });
     socket.end();
     return;
   }

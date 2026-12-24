@@ -1,6 +1,7 @@
 /**
  * IPC server and daemon entry point.
  * Owns: isSocketLive, startIpcServer, serve (exported).
+ * The process serving IPC runs no periodic work: see roles.ts.
  */
 
 import { chmodSync, existsSync, unlinkSync } from "node:fs";
@@ -22,36 +23,16 @@ import {
   setShutdownRequested,
   inflightRequests,
   trackRequest,
-  indexInProgress,
-  embedInProgress,
-  indexSchedulerTimer,
-  embedSchedulerTimer,
-  cacheKeepaliveTimer,
   storageBackend,
   notificationConfig,
 } from "./state.js";
-import { registerQuietRunner, startQuietWatcher } from "../quiet.js";
-import { triggerRegistryScan } from "../registry-scan-trigger.js";
-import { backfillKgFromNotes } from "../../memory/kg-backfill.js";
-import { runObsidianSyncIfDue, startObsidianSyncScheduler } from "../obsidian-sync.js";
-import { interruptStaleJobs } from "../../router/cockpit-job-recovery.js";
-import { paiHomeDir } from "../../config/pai-home.js";
-import { startOrphanCheck } from "../orphan-check.js";
-import { startLogRotation } from "../log-rotate.js";
-import { quietRunners, startIndexScheduler, startEmbedScheduler, startRegistryScanScheduler, startWorkerSupervisor, startCacheKeepalive, startSessionKeepalive, startRouterSupervisor, startDistWatch, startConfigGuard, startRuntimeAutostartSupervision, startLowPriorityKeeperSupervision } from "./scheduler.js";
-import { startLocalStatusRefresh } from "../../workers/local-provider.js";
-import { startInventoryRefresh } from "../../workers/model-inventory.js";
 import { handleRequest, sendResponse } from "./handler.js";
 import { startLoopLag } from "../event-loop-lag.js";
 import { startLoopWatchdog } from "../loop-watchdog.js";
 import { readWorkersSection } from "../../workers/config.js";
 import { ledgerPath, workersLogDir } from "../../workers/paths.js";
-import { loadQueue } from "../../daemon/work-queue.js";
-import { startWorker, stopWorker } from "../../daemon/work-queue-worker.js";
-import { startMemoryStatus, stopMemoryStatus } from "./dashboard-live.js";
-import { batteryGuardTimer, loadWatchTimer, registryBackend } from "./state.js";
-import { startLoadWatch, startBatteryGuard, startDeepfreezeResume, startMemoryRecorder } from "./scheduler.js";
-import { migrateFtsConfig } from "../../storage/postgres/fts-migration.js";
+import { superviseChild, ROLE_ENV, PARENT_PID_ENV, type ChildRole } from "./children.js";
+import { serveChild, setBridge, applyChildState, clearRunningPasses, bridge, CHILD_STOP_TIMEOUT_MS } from "./roles.js";
 
 // ---------------------------------------------------------------------------
 // IPC helpers
@@ -151,6 +132,14 @@ async function startIpcServer(socketPath: string): Promise<Server> {
 // ---------------------------------------------------------------------------
 
 export async function serve(config: PaiDaemonConfig): Promise<void> {
+  // A role child runs this same entry; the env is dropped so nothing it spawns inherits the role.
+  const role = process.env[ROLE_ENV] as ChildRole | undefined;
+  if (role) {
+    delete process.env[ROLE_ENV];
+    await serveChild(role, config);
+    return;
+  }
+
   setDaemonConfig(config);
   setStartTime(Date.now());
 
@@ -198,114 +187,14 @@ export async function serve(config: PaiDaemonConfig): Promise<void> {
   // after a reboot). The status handler tolerates a not-yet-ready backend.
   const server = await startIpcServer(config.socketPath);
 
-  // Quiet mode: what runs, once per deferred kind, when quiet ends.
-  for (const [kind, run] of Object.entries(quietRunners())) registerQuietRunner(kind as keyof ReturnType<typeof quietRunners>, run);
-  registerQuietRunner("registry-scan", () => void triggerRegistryScan());
-  registerQuietRunner("triple-extraction", async () => void (await backfillKgFromNotes()));
-  registerQuietRunner("obsidian-sync", async () => void (await runObsidianSyncIfDue()));
-  startObsidianSyncScheduler(config.obsidianSyncIntervalSecs);
-  startQuietWatcher();
-
-  // Registry scan scheduler only needs the registry DB — safe to start now.
-  startRegistryScanScheduler();
-  startOrphanCheck(() => registryBackend.countOrphanedChunks(true));
-
-  // Worker supervision reads the workers ledger off disk and pushes events to
-  // owning sessions — no backend dependency, so it starts with the IPC server.
-  startWorkerSupervisor();
-  // The one answer to "which local model is running" (sessions read it, never probe).
-  startLocalStatusRefresh();
-  // Every local model runtime, its models and users (`pai models`, cockpit LOCAL).
-  startInventoryRefresh();
-
-  // Cache keepalive spawns trivial workers on the workers config — also no
-  // backend dependency (observations store opportunistically when Postgres
-  // is up), so it starts with the IPC server too.
-  startCacheKeepalive();
-
-  // Interactive-session cache keepalive: also no backend dependency (reads
-  // AIBroker + transcript files, writes the workers ledger + its own state
-  // file), so it starts with the IPC server too.
-  startSessionKeepalive();
-
-  // Battery guard: pmset readings drive the local-work pause/stop (macOS only).
-  startBatteryGuard();
-
-  // Load watchdog: sustained runaway load freezes the workers and alerts the operator directly.
-  startLoadWatch();
-
-  // Memory flight recorder: one JSONL sample a minute (load, vm_stat, swap, GPU wired), 7 days;
-  // on start it prints the samples before the previous boot's kernel panic, if any (2026-11-29).
-  startMemoryRecorder();
-
-  // Model router: restart it whenever its port stops answering (opt-in).
-  startRouterSupervisor();
-
-  // Local model runtimes marked models.runtimes.<name>.autostart: start them when down,
-  // at boot and after a crash — the router never routes to a provider that is down, so
-  // nothing else ever starts them (2026-11-18: after a reboot gyro-l stayed down all day).
-  startRuntimeAutostartSupervision();
-
-  // workers.lowPriority.processes: keep listed background apps (seaf-daemon) at background CPU
-  // priority — taskpolicy -b survives nothing, the client loses it on every restart of its own.
-  startLowPriorityKeeperSupervision();
-
-  // `pai stop` left a deep-freeze record: this boot restores the recorded workers (waits for router + models, 5 min at most).
-  void startDeepfreezeResume();
-
-  // Cockpit jobs the previous daemon (or its router) was running died with it: say so, never resume.
-  try {
-    const cut = interruptStaleJobs(paiHomeDir(), Date.now());
-    if (cut.length) process.stderr.write(`[pai-daemon] Cockpit jobs interrupted by the restart: ${cut.join(", ")}\n`);
-  } catch (e) {
-    process.stderr.write(`[pai-daemon] Cockpit job recovery failed: ${e instanceof Error ? e.message : String(e)}\n`);
-  }
-
-  // Restart onto a new build when dist changes under us.
-  startDistWatch();
-
-  // A config change armed with `pai config arm` that nobody confirmed by its deadline is restored here.
-  startConfigGuard();
-
-  // The process logs are fd-owned (launchd / router spawn): copytruncate hourly once over logs.maxMB.
-  startLogRotation(() => config.logs ?? {}, (l) => process.stderr.write(`[pai-daemon] log ${l}\n`));
-
-  // Connect the federation backend in the background. When storageBackend is
-  // "postgres" this retries forever (never silently falls back to SQLite), so
-  // the boot race with Docker/Postgres resolves itself once Postgres is up.
-  // Only then do we start the federation-dependent schedulers and work queue —
-  // this also keeps the first index run from firing against an unready backend.
+  // The federation backend for IPC requests; "postgres" retries forever (never
+  // silently falls back to SQLite). Each child connects its own.
   void createStorageBackend(config, { waitForPostgres: true })
     .then((backend) => {
       setStorageBackend(backend);
       process.stderr.write(
         `[pai-daemon] Federation backend: ${backend.backendType}\n`
       );
-
-      startIndexScheduler();
-
-      void startMemoryStatus(config);
-
-      if (backend.supportsPostgresFeatures) {
-        startEmbedScheduler();
-
-        // Repair fts_vector rows written under the old ('english') trigger.
-        // Async, non-blocking: real tables hold millions of rows, and a
-        // rebuild must never delay daemon startup. Idempotent — safe to
-        // resume from scratch if interrupted (see fts-migration.ts).
-        void migrateFtsConfig(backend).catch((e) => {
-          const msg = e instanceof Error ? e.message : String(e);
-          process.stderr.write(`[pai-daemon] FTS config migration failed: ${msg}\n`);
-        });
-      } else {
-        process.stderr.write(
-          "[pai-daemon] Embed scheduler: disabled (SQLite backend)\n"
-        );
-      }
-
-      // Work queue — load persisted items and start worker loop
-      loadQueue();
-      startWorker();
     })
     .catch((e) => {
       const msg = e instanceof Error ? e.message : String(e);
@@ -315,20 +204,23 @@ export async function serve(config: PaiDaemonConfig): Promise<void> {
       process.exit(1);
     });
 
+  // Periodic work and the work queue run in their own processes, so nothing they
+  // do can stall the IPC loop. A child asks for a daemon restart (new dist) by message.
+  const restart = (): void => void process.kill(process.pid, "SIGTERM");
+  const scheduler = superviseChild("scheduler", { onState: applyChildState, onExit: clearRunningPasses, onRestartRequest: restart });
+  const queue = superviseChild("queue", { onState: applyChildState, onExit: () => {}, onRestartRequest: restart });
+  setBridge({ scheduler, queue, queueStats: { pending: 0, processing: 0, completed: 0, failed: 0, total: 0 }, memoryDashboard: null });
+
+  let stopping = false;
   const shutdown = async (signal: string): Promise<void> => {
+    if (stopping) return;
+    stopping = true;
     process.stderr.write(`\n[pai-daemon] ${signal} received. Stopping.\n`);
 
     setShutdownRequested(true);
 
-    if (indexSchedulerTimer) clearInterval(indexSchedulerTimer);
-    if (embedSchedulerTimer) clearInterval(embedSchedulerTimer);
-    if (cacheKeepaliveTimer) clearInterval(cacheKeepaliveTimer);
-    if (batteryGuardTimer) clearInterval(batteryGuardTimer);
-    if (loadWatchTimer) clearInterval(loadWatchTimer);
+    const childrenStopped = Promise.all([bridge!.scheduler.stop(CHILD_STOP_TIMEOUT_MS), bridge!.queue.stop(CHILD_STOP_TIMEOUT_MS)]);
 
-    stopWorker();
-
-    stopMemoryStatus();
     server.close();
     // Stop advertising the socket now: new clients get a refusal they can
     // retry against the next daemon, not a half-closed backend.
@@ -338,25 +230,19 @@ export async function serve(config: PaiDaemonConfig): Promise<void> {
     const POLL_INTERVAL_MS = 100;
     const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS;
 
-    if (indexInProgress || embedInProgress || inflightRequests > 0) {
-      process.stderr.write(
-        `[pai-daemon] Waiting for in-progress operations to finish ` +
-          `(index=${indexInProgress}, embed=${embedInProgress}, requests=${inflightRequests})...\n`
-      );
-
-      while ((indexInProgress || embedInProgress || inflightRequests > 0) && Date.now() < deadline) {
+    if (inflightRequests > 0) {
+      process.stderr.write(`[pai-daemon] Waiting for in-progress requests to finish (requests=${inflightRequests})...\n`);
+      while (inflightRequests > 0 && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
       }
-
-      if (indexInProgress || embedInProgress || inflightRequests > 0) {
+      if (inflightRequests > 0) {
         process.stderr.write("[pai-daemon] Shutdown timeout reached — forcing exit.\n");
-      } else {
-        process.stderr.write("[pai-daemon] In-progress operations finished.\n");
       }
     }
+    await childrenStopped;
 
     try {
-      await storageBackend.close();
+      await storageBackend?.close();
     } catch {
       // ignore
     }
