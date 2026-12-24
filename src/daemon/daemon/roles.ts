@@ -281,6 +281,9 @@ export async function serveChild(role: ChildRole, config: PaiDaemonConfig): Prom
     process.exit(0);
   };
   const exit = (): void => { stop().catch(() => process.exit(0)); };
+  // under `pai daemon serve` the CLI entry installed handlers that exit at once
+  process.removeAllListeners("SIGTERM");
+  process.removeAllListeners("SIGINT");
   process.on("SIGTERM", exit);
   process.on("SIGINT", exit);
   // The parent is gone (however it died): no orphans.

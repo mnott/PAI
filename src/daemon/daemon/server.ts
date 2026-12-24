@@ -258,6 +258,9 @@ export async function serve(config: PaiDaemonConfig): Promise<void> {
   };
 
   writeDaemonPidfile();
+  // `pai daemon serve` comes in through the CLI entry, whose handlers exit at once: the shutdown here replaces them.
+  process.removeAllListeners("SIGINT");
+  process.removeAllListeners("SIGTERM");
   process.on("SIGINT", () => { shutdown("SIGINT").catch(() => process.exit(0)); });
   process.on("SIGTERM", () => { shutdown("SIGTERM").catch(() => process.exit(0)); });
 
