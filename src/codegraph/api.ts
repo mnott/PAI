@@ -156,7 +156,8 @@ async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<I
     if (!fullIndexDelegate) return indexRepo(backend, start);
     await fullIndexDelegate(start);
     forgetStamps(); // another process wrote: what this request read before is stale
-    return finishStats(backend, store, rootAbs, { changed: 0, deleted: 0 }, t0);
+    scheduleEmbeddingSync(store, rootAbs);
+    return null; // no query reads the stats, and counting every ref here holds the loop for ~0.5 s
   }
   // files the Edit/Write hook marked dirty are re-read first (no parse happened in the hook)
   const dirty = consumeDirty(rootAbs);

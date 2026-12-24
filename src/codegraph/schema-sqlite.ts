@@ -85,6 +85,10 @@ CREATE INDEX IF NOT EXISTS idx_kg_scope ON kg_triples(source_session);
 CREATE INDEX IF NOT EXISTS idx_code_files_root ON code_files(repo_root);
 CREATE INDEX IF NOT EXISTS idx_code_symbols_file ON code_symbols(file_id);
 CREATE INDEX IF NOT EXISTS idx_code_symbols_name ON code_symbols(repo_root, name);
+-- symbolsByName ORs name and qualified_name: without this one it scans every symbol of the repo
+CREATE INDEX IF NOT EXISTS idx_code_symbols_qname ON code_symbols(repo_root, qualified_name);
+-- stats() counts resolved refs from the index alone instead of fetching each row
+CREATE INDEX IF NOT EXISTS idx_code_refs_resolved ON code_refs(repo_root, to_symbol_id);
 CREATE INDEX IF NOT EXISTS idx_code_refs_from ON code_refs(from_file_id);
 CREATE INDEX IF NOT EXISTS idx_code_refs_toname ON code_refs(repo_root, to_name);
 CREATE INDEX IF NOT EXISTS idx_code_refs_tosym ON code_refs(to_symbol_id);

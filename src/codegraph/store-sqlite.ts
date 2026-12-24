@@ -624,10 +624,10 @@ export class SqliteCodeGraphStore implements CodeGraphStore {
       .prepare(
         `SELECT s.*, cf.path AS file FROM code_symbols s
          JOIN code_files cf ON cf.id = s.file_id
-         WHERE s.repo_root = ? AND (s.name = ? OR s.qualified_name = ?)
+         WHERE ((s.repo_root = ? AND s.name = ?) OR (s.repo_root = ? AND s.qualified_name = ?))
          ORDER BY s.exported DESC, s.start_line LIMIT ?`
       )
-      .all(repoRoot, name, name, limit) as Array<SymDbRow & { file: string }>;
+      .all(repoRoot, name, repoRoot, name, limit) as Array<SymDbRow & { file: string }>;
     return rows.map(mapSymbol);
   }
 
