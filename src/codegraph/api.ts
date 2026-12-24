@@ -7,9 +7,9 @@
  */
 
 import { scheduleEmbeddingSync } from "./semantic.js";
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
 import type { StorageBackend } from "../storage/interface.js";
 import type { ActivityRecord, CodeGraphStore, SymbolRow, WithdrawnRef } from "./store.js";
 import { findSummary } from "./summaries.js";
@@ -20,6 +20,9 @@ import { exactNameTokens, pathWords, questionTerms, rankCandidates } from "./ran
 import type { RelateProject } from "./relate.js";
 import { relatedElsewhere } from "./graph.js";
 import { sanitize } from "./sanitize.js";
+import { cloneBaseOf, git, graphRoot, mainCheckoutOf } from "./git-root.js";
+
+export { cloneBaseOf, graphRoot, mainCheckoutOf, resolveRoot } from "./git-root.js";
 
 export interface IndexStats {
   root: string;
@@ -66,122 +69,16 @@ function toHit(s: SymbolRow): SymbolHit {
 }
 
 /**
- * The path the graph keys everything by for `cwd`'s repo: the plain resolved
- * toplevel — NOT realpath'd. macOS hands out /var → /private/var and /tmp →
- * /private/tmp, and a key that moves with symlink resolution leaves rows no
- * query can find again (the worktree slowness was exactly this: every call
- * re-indexed from scratch because the lookup key never matched the stored one).
- * For a linked worktree this is its main checkout. `--path-format=relative`
- * (git ≥ 2.31) keeps --git-common-dir symlink-free; on older git we resolve the
- * printed path against cwd, which does not resolve symlinks either.
- */
-/** git identity of a directory, remembered briefly: one grep result asks for it per symbol (a git spawn each time) */
-const TOP_TTL_MS = 5000;
-const topMemo = new Map<string, { at: number; top: string }>();
-
-function toplevelOf(start: string): string {
-  const hit = topMemo.get(start);
-  if (hit && Date.now() - hit.at < TOP_TTL_MS) return hit.top;
-  const top = toplevelNow(start);
-  // only a repo is remembered: a plain directory may become one (git init / clone) at any moment
-  if (top !== start || existsSync(join(start, ".git"))) topMemo.set(start, { at: Date.now(), top });
-  return top;
-}
-
-function toplevelNow(start: string): string {
-  let common = "";
-  try {
-    common = execFileSync("git", ["rev-parse", "--path-format=relative", "--git-common-dir"], { cwd: start, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    try {
-      common = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: start, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    } catch {
-      return start; // not a git repo
-    }
-  }
-  if (!common) return start; // bare repo: no checkout of its own
-  const abs = isAbsolute(common) ? common : resolve(start, common);
-  return basename(abs) === ".git" ? dirname(abs) : abs;
-}
-
-/** index root of cwd (default process.cwd()): the repo's toplevel, else cwd itself */
-export function resolveRoot(cwd?: string): string {
-  return graphRoot(cwd);
-}
-
-/**
- * The main checkout of the repo `cwd` is in — a linked worktree's is its parent
- * repo. The code graph keys every row by repo root, and only the main checkout
- * is a registered project: querying from a worker worktree must use the main
- * checkout's index (a worktree was re-indexed from scratch there, > 120 s per
- * explore call), never a second copy. Not a git repo: cwd itself.
- */
-export function mainCheckoutOf(cwd?: string): string {
-  return toplevelOf(resolve(cwd ?? process.cwd()));
-}
-
-/**
- * Index root for queries: the main checkout when `root` is a linked worktree of
- * it, else the repo's git toplevel (the row key everywhere), else the path itself.
- * A plain repo resolves to its toplevel so a query from a subdirectory finds the
- * same rows as one from the root; a *linked* worktree moves to its parent repo
- * (git identity: --git-common-dir, which never resolves path symlinks) — that is
- * the worker-worktree fix. A non-repo stays at its plain resolved path.
- */
-export function graphRoot(root?: string): string {
-  const r = resolve(root ?? process.cwd());
-  const main = toplevelOf(r); // the common dir's checkout: the parent repo for a linked worktree
-  if (main !== r && existsSync(main)) return main;
-  return cloneBaseOf(r) ?? r;
-}
-
-const CLONE_TTL_MS = 5000;
-const cloneMemo = new Map<string, { at: number; base: string | null }>();
-
-function git1(cwd: string, args: string[]): string | null {
-  try { return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim(); } catch { return null; }
-}
-
-/**
- * The locally indexed repo a plain `git clone` at `tree` came from: a remote (origin
- * first) whose URL is a local git checkout that has the clone's HEAD commit. Such a
- * clone shares that repo's rows like a linked worktree (base index + its changed
- * files re-read). null = not a clone of a local repo, or the base lacks the commit.
- */
-export function cloneBaseOf(tree: string): string | null {
-  const hit = cloneMemo.get(tree);
-  const now = Date.now();
-  if (hit && now - hit.at < CLONE_TTL_MS) return hit.base;
-  let base: string | null = null;
-  if (toplevelOf(tree) === tree && existsSync(join(tree, ".git"))) {
-    const head = git1(tree, ["rev-parse", "--verify", "HEAD"]);
-    const remotes = (git1(tree, ["remote"]) ?? "").split("\n").filter(Boolean).sort((a, b) => (a === "origin" ? -1 : b === "origin" ? 1 : 0));
-    for (const name of remotes) {
-      let url = git1(tree, ["remote", "get-url", name]) ?? "";
-      if (url.startsWith("file://")) url = url.slice(7);
-      if (!url || /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^[^/]+@[^/]+:/.test(url)) continue; // remote host
-      const cand = resolve(tree, url);
-      if (cand === tree || !existsSync(cand)) continue;
-      const top = toplevelOf(cand);
-      if (top !== cand || !existsSync(join(cand, ".git"))) continue; // must be a main checkout
-      if (head && git1(cand, ["cat-file", "-e", `${head}^{commit}`]) !== null) { base = cand; break; }
-    }
-  }
-  cloneMemo.set(tree, { at: now, base });
-  return base;
-}
-
-/**
  * Where a symbol's source is read from: the worktree when the query started in
  * one (the worker's own edits are fresher there), else the index root.
  */
-function readRoot(indexRootAbs: string, cwd?: string): string {
+async function readRoot(indexRootAbs: string, cwd?: string): Promise<string> {
   if (!cwd) return indexRootAbs;
   const start = resolve(cwd);
   // only a linked worktree (or a clone of the indexed repo) reads from its own tree
   // (identity via git, not path text)
   if (start === indexRootAbs) return indexRootAbs;
-  return mainCheckoutOf(start) === indexRootAbs || cloneBaseOf(start) === indexRootAbs ? start : indexRootAbs;
+  return (await mainCheckoutOf(start)) === indexRootAbs || (await cloneBaseOf(start)) === indexRootAbs ? start : indexRootAbs;
 }
 
 /** Full (incremental) index of a repo. A linked worktree indexes into its main checkout's rows. */
@@ -190,7 +87,7 @@ export async function indexRepo(backend: StorageBackend, root: string, opts?: { 
   const store = backend.codeGraph();
   // rows live under the index root (a linked worktree moves to its parent repo);
   // files are read from `root` itself, so indexing a worktree indexes that tree.
-  const rootAbs = graphRoot(resolve(root));
+  const rootAbs = await graphRoot(resolve(root));
   const readFrom = resolve(root);
   const counts = await indexRoot(store, rootAbs, opts, readFrom === rootAbs ? undefined : readFrom);
   scheduleEmbeddingSync(store, rootAbs);
@@ -223,11 +120,11 @@ const overlayLast = new Map<string, OverlayState>();
  * the main checkout, and the worktree's own changed files are re-read from the
  * worktree for freshness (never a second index).
  */
-export function ensureFresh(backend: StorageBackend, root?: string): Promise<IndexStats | null> {
+export async function ensureFresh(backend: StorageBackend, root?: string): Promise<IndexStats | null> {
   // one reconcile at a time per index root: parallel greps of one tree (or of two trees over
   // the same rows) used to write the same files at once (duplicate key / foreign key errors);
   // the queued call finds the work done and returns through the TTL / signature check
-  const rows = graphRoot(resolve(root ?? process.cwd()));
+  const rows = await graphRoot(resolve(root ?? process.cwd()));
   const run = (freshChain.get(rows) ?? Promise.resolve()).then(() => ensureFreshNow(backend, root));
   const tail = run.then(() => undefined, () => undefined);
   freshChain.set(rows, tail);
@@ -243,13 +140,13 @@ async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<I
   // changed files are re-read from the caller's own tree — for a worker that is
   // the worktree, whose edits are fresher than the main checkout's.
   const start = resolve(root ?? process.cwd());
-  const rootAbs = graphRoot(start);
-  const readFrom = readRoot(rootAbs, start);
+  const rootAbs = await graphRoot(start);
+  const readFrom = await readRoot(rootAbs, start);
   const t0 = Date.now();
   const key = `${rootAbs}\0${readFrom}`;
   if (!(await store.hasFiles(rootAbs))) {
     // a clone refers to its origin's index and never builds one of its own
-    if (readFrom !== rootAbs && cloneBaseOf(start) === rootAbs) return null;
+    if (readFrom !== rootAbs && (await cloneBaseOf(start)) === rootAbs) return null;
     return indexRepo(backend, start); // the caller's tree: a worktree indexes its own files into the parent's rows
   }
   // files the Edit/Write hook marked dirty are re-read first (no parse happened in the hook)
@@ -258,7 +155,7 @@ async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<I
   // hot path: a long-lived process (daemon) does the file-system change check at most
   // once per RECONCILE_TTL_MS per tree; edits in between arrive through the dirty list.
   const last = lastReconcile.get(key);
-  if (last !== undefined && t0 - last < (readFrom !== rootAbs && mainCheckoutOf(readFrom) !== rootAbs ? OVERLAY_TTL_MS : RECONCILE_TTL_MS)) {
+  if (last !== undefined && t0 - last < (readFrom !== rootAbs && (await mainCheckoutOf(readFrom)) !== rootAbs ? OVERLAY_TTL_MS : RECONCILE_TTL_MS)) {
     return changed ? finishStats(backend, store, rootAbs, { changed, deleted: 0 }, t0) : null;
   }
   // a clone/worktree overlay is cached per (root, tree): the same base+tree commits and the
@@ -266,7 +163,7 @@ async function ensureFreshNow(backend: StorageBackend, root?: string): Promise<I
   let sig: string | null = null;
   let state: OverlayState | null = null;
   if (readFrom !== rootAbs) {
-    state = overlayState(readFrom, rootAbs);
+    state = await overlayState(readFrom, rootAbs);
     sig = state ? overlaySignatureOf(state) : null;
     if (sig !== null && overlayDone.get(key) === sig) {
       lastReconcile.set(key, Date.now());
@@ -317,7 +214,7 @@ export async function status(backend: StorageBackend, root: string): Promise<{
   dirty: number; indexing: { pid: number; root: string; startedAt: string } | null;
 }> {
   const store = backend.codeGraph();
-  const rootAbs = graphRoot(root);
+  const rootAbs = await graphRoot(root);
   const s = await store.stats(rootAbs);
   return {
     root: rootAbs,
@@ -336,7 +233,7 @@ export async function status(backend: StorageBackend, root: string): Promise<{
 
 export async function searchSymbols(backend: StorageBackend, root: string, query: string, limit?: number): Promise<SymbolHit[]> {
   await ensureFresh(backend, root);
-  const rows = await backend.codeGraph().searchSymbols(graphRoot(root), query, limit ?? 20);
+  const rows = await backend.codeGraph().searchSymbols(await graphRoot(root), query, limit ?? 20);
   return rows.map(toHit);
 }
 
@@ -348,8 +245,8 @@ export async function callers(backend: StorageBackend, root: string, name: strin
 /** callers() on rows the caller has already made fresh (symbolsAt asks for every symbol of a result). */
 async function callersOf(backend: StorageBackend, root: string, name: string, limit?: number): Promise<RefHit[]> {
   const store = backend.codeGraph();
-  const rootAbs = graphRoot(root);
-  const readFrom = readRoot(rootAbs, resolve(root));
+  const rootAbs = await graphRoot(root);
+  const readFrom = await readRoot(rootAbs, resolve(root));
   // refs pointing at the symbol(s) with this name — resolved ones by id, bare-name ones too
   const targets = await store.symbolsByName(rootAbs, name, 20);
   const seen = new Set<string>();
@@ -380,8 +277,8 @@ async function callersOf(backend: StorageBackend, root: string, name: string, li
 export async function callees(backend: StorageBackend, root: string, name: string, limit?: number): Promise<RefHit[]> {
   await ensureFresh(backend, root);
   const store = backend.codeGraph();
-  const rootAbs = graphRoot(root);
-  const readFrom = readRoot(rootAbs, resolve(root));
+  const rootAbs = await graphRoot(root);
+  const readFrom = await readRoot(rootAbs, resolve(root));
   const targets = await store.symbolsByName(rootAbs, name, 20);
   const seen = new Set<string>();
   const out: RefHit[] = [];
@@ -413,7 +310,7 @@ async function localNamesOf(rootAbs: string, s: SymbolRow): Promise<Set<string>>
   const out = new Set<string>();
   let content: string;
   try {
-    const lines = readFileSync(join(rootAbs, s.file), "utf8").split("\n");
+    const lines = (await readFile(join(rootAbs, s.file), "utf8")).split("\n");
     if (lines.length < s.startLine) return out;
     content = lines.slice(s.startLine - 1, Math.max(s.endLine, s.startLine)).join("\n");
   } catch {
@@ -436,7 +333,7 @@ const IMPACT_MAX_SYMBOLS = 100;
 export async function impact(backend: StorageBackend, root: string, name: string, depth = 2): Promise<{ files: string[]; symbols: SymbolHit[] }> {
   await ensureFresh(backend, root);
   const store = backend.codeGraph();
-  const rootAbs = graphRoot(root);
+  const rootAbs = await graphRoot(root);
 
   const seeds = await store.symbolsByName(rootAbs, name, 20);
   if (seeds.length === 0) return { files: [], symbols: [] };
@@ -472,9 +369,9 @@ export interface ExploreResult {
 }
 
 /** verbatim source of a symbol, read from disk by line range */
-function sourceOf(rootAbs: string, s: SymbolHit): string {
+async function sourceOf(rootAbs: string, s: SymbolHit): Promise<string> {
   try {
-    const lines = readFileSync(join(rootAbs, s.file), "utf8").split("\n");
+    const lines = (await readFile(join(rootAbs, s.file), "utf8")).split("\n");
     return lines.slice(s.startLine - 1, Math.min(s.endLine, s.startLine + 40)).join("\n");
   } catch {
     return s.signature;
@@ -495,10 +392,10 @@ export async function explore(
 ): Promise<ExploreResult> {
   await ensureFresh(backend, root);
   const store = backend.codeGraph();
-  const rootAbs = graphRoot(root);
+  const rootAbs = await graphRoot(root);
   // when the query runs from a linked worktree of this repo, read source there:
   // the worker's own edits are fresher than the main checkout
-  const srcRoot = readRoot(rootAbs, resolve(root));
+  const srcRoot = await readRoot(rootAbs, resolve(root));
   const budgetChars = (opts?.budgetTokens ?? 4000) * 4;
   const depth = opts?.depth ?? 1;
 
@@ -555,7 +452,7 @@ export async function explore(
   for (const [file, syms] of byFile) {
     if (!push(`\n## ${file}\n`)) break;
     for (const s of syms) {
-      const body = sourceOf(srcRoot, s);
+      const body = await sourceOf(srcRoot, s);
       if (!push(`### ${s.qualifiedName} (${s.kind}${s.exported ? ", exported" : ""}) L${s.startLine}-${s.endLine}\n\`\`\`\n${body}\n\`\`\`\n`)) break;
     }
   }
@@ -682,14 +579,14 @@ export function fileExists(rootAbs: string, rel: string): boolean {
 export async function activityFor(
   backend: StorageBackend, root: string, opts: { file?: string; symbol?: string; limit?: number } = {},
 ): Promise<ActivityRecord[]> {
-  return backend.codeGraph().activityFor(graphRoot(root), opts);
+  return backend.codeGraph().activityFor(await graphRoot(root), opts);
 }
 
 /** Edges that left the graph (kept 30 days) with the commit at which they disappeared. */
 export async function withdrawnRefs(
   backend: StorageBackend, root: string, opts: { file?: string; limit?: number } = {},
 ): Promise<WithdrawnRef[]> {
-  return backend.codeGraph().listWithdrawn(graphRoot(root), opts);
+  return backend.codeGraph().listWithdrawn(await graphRoot(root), opts);
 }
 
 export interface SymbolAtHit {
@@ -701,8 +598,8 @@ export interface SymbolAtHit {
   callers: Array<{ file: string; line: number }>;
 }
 
-function treeTopOf(cwd: string): string {
-  return git1(cwd, ["rev-parse", "--show-toplevel"]) ?? cwd;
+async function treeTopOf(cwd: string): Promise<string> {
+  return (await git(cwd, ["rev-parse", "--show-toplevel"])) ?? cwd;
 }
 
 /**
@@ -719,8 +616,8 @@ export async function symbolsAt(
   await ensureFresh(backend, cwd);
   const store = backend.codeGraph();
   const start = resolve(cwd);
-  const rootAbs = graphRoot(start);
-  const top = treeTopOf(start);
+  const rootAbs = await graphRoot(start);
+  const top = await treeTopOf(start);
   const byKey = new Map<string, { symbol: SymbolHit; lines: Set<number>; code: boolean }>();
   let curImports = new Set<number>();
   const add = (s: SymbolRow, line: number): void => {

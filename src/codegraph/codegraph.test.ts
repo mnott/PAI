@@ -356,7 +356,7 @@ describe("worker worktrees share the main checkout's index", () => {
     git(root, "clone", "-q", root, clone);
     git(clone, "checkout", "-q", oldHead); // clone at an old base commit
     writeFileSync(join(clone, "src/f2.ts"), "export function fn2Local(){}\n");
-    expect(graphRoot(clone)).toBe(root); // same rows as the origin
+    expect(await graphRoot(clone)).toBe(root); // same rows as the origin
     const t0 = Date.now();
     const r = await ensureFresh(backend, clone);
     expect(r?.changed).toBe(2); // f1 (differs from indexed origin) + f2 (uncommitted); not the other 29
@@ -365,18 +365,18 @@ describe("worker worktrees share the main checkout's index", () => {
     console.log(`first clone query at old base: ${ms} ms`);
     expect((await backend.codeGraph().stats(clone)).files).toBe(0); // no second index
     // the overlay is cached: same base+tree+changed set = same signature, an edit changes it
-    const sig = overlaySignature(clone, root);
-    expect(sig).toBe(overlaySignature(clone, root));
+    const sig = await overlaySignature(clone, root);
+    expect(sig).toBe(await overlaySignature(clone, root));
     expect(await ensureFresh(backend, clone)).toBeNull();
     // parallel greps of one tree queue behind one reconcile (2026-12-21: duplicate key / foreign key errors)
     // (the main checkout's own query may re-read the files the clone overlaid: it resolves, it never throws)
     expect((await Promise.all([ensureFresh(backend, clone), ensureFresh(backend, clone), ensureFresh(backend, root)])).slice(0, 2)).toEqual([null, null]);
     writeFileSync(join(clone, "src/f2.ts"), "export function fn2Local2(){}\n");
-    expect(overlaySignature(clone, root)).not.toBe(sig);
+    expect(await overlaySignature(clone, root)).not.toBe(sig);
     // an edit re-reads only the edited file: the delta names it, the dirty list lands in the base's rows (never a second index)
-    const st0 = overlayState(clone, root)!;
+    const st0 = (await overlayState(clone, root))!;
     writeFileSync(join(clone, "src/f2.ts"), "export function fn2Local3(){}\nexport const pad = 1;\n");
-    expect(overlayDelta(st0, overlayState(clone, root)!)).toEqual(["src/f2.ts"]);
+    expect(overlayDelta(st0, (await overlayState(clone, root))!)).toEqual(["src/f2.ts"]);
     markDirty(root, join(clone, "src/f2.ts"), clone);
     expect((await ensureFresh(backend, clone))?.changed).toBe(1);
     expect((await searchSymbols(backend, clone, "fn2Local3")).length).toBe(1);
@@ -390,18 +390,18 @@ describe("worker worktrees share the main checkout's index", () => {
     // a remote that is not a local repo is not a base
     const lone = mkTmpRepo();
     git(lone, "remote", "add", "origin", "https://example.invalid/x.git");
-    expect(cloneBaseOf(lone)).toBeNull();
+    expect(await cloneBaseOf(lone)).toBeNull();
   }, 30000);
 
-  it("mainCheckoutOf: worktree → parent repo, plain repo → itself, non-repo → cwd", () => {
+  it("mainCheckoutOf: worktree → parent repo, plain repo → itself, non-repo → cwd", async () => {
     const root = mkTmpRepo();
     const wt = join(root, "wt");
     git(root, "worktree", "add", "-q", "-b", "wb2", wt);
-    expect(mainCheckoutOf(wt)).toBe(rp(root));
-    expect(mainCheckoutOf(root)).toBe(rp(root));
+    expect(await mainCheckoutOf(wt)).toBe(rp(root));
+    expect(await mainCheckoutOf(root)).toBe(rp(root));
     // not a git repo: the plain path, no toplevel to resolve to
     const plain = tmp();
-    expect(mainCheckoutOf(plain)).toBe(resolve(plain));
+    expect(await mainCheckoutOf(plain)).toBe(resolve(plain));
   }, 30000);
 });
 
@@ -767,8 +767,8 @@ describe("root guard (daemon hang 2026-12-20)", () => {
   it("refuses / , home and ancestors of home without walking", async () => {
     const { assertIndexableRoot, listFiles } = await import("./indexer.js");
     const { homedir } = await import("node:os");
-    expect(() => listFiles("/")).toThrow(/refusing/);
-    expect(() => listFiles(homedir())).toThrow(/refusing/);
+    await expect(listFiles("/")).rejects.toThrow(/refusing/);
+    await expect(listFiles(homedir())).rejects.toThrow(/refusing/);
     expect(() => assertIndexableRoot("/Users", "/Users/x")).toThrow(/refusing/);
     expect(() => assertIndexableRoot("/Users/x/proj", "/Users/x")).not.toThrow();
   });
@@ -785,7 +785,6 @@ describe("root guard (daemon hang 2026-12-20)", () => {
   });
 
   it("the non-git walk does not cross into another device", async () => {
-    const fs = await import("node:fs");
     const root = tmp();
     mkdirSync(join(root, "mnt"));
     mkdirSync(join(root, "src"));
@@ -793,18 +792,17 @@ describe("root guard (daemon hang 2026-12-20)", () => {
     writeFileSync(join(root, "src", "a.ts"), "export const a = 1;");
     const { vi } = await import("vitest");
     vi.resetModules();
-    vi.doMock("node:fs", async () => {
-      const real = await vi.importActual<typeof import("node:fs")>("node:fs");
-      return { ...real, statSync: (p: string, ...r: unknown[]) => {
-        const st = (real.statSync as (...a: unknown[]) => import("node:fs").Stats)(p, ...r);
+    vi.doMock("node:fs/promises", async () => {
+      const real = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      return { ...real, stat: async (p: string) => {
+        const st = await real.stat(p);
         return String(p).endsWith(`${join(root, "mnt")}`) ? Object.assign(Object.create(st), { dev: st.dev + 1 }) : st;
       } };
     });
     const { listFiles } = await import("./indexer.js");
-    expect(listFiles(root)).toEqual(["src/a.ts"]);
-    vi.doUnmock("node:fs");
+    expect(await listFiles(root)).toEqual(["src/a.ts"]);
+    vi.doUnmock("node:fs/promises");
     vi.resetModules();
-    void fs;
   });
 });
 
@@ -818,7 +816,7 @@ describe("slow-parse cap", () => {
 });
 
 describe("result sets (in memory)", () => {
-  it("group callers by file with sorted unique lines; expire when idle; drop by owner", () => {
+  it("group callers by file with sorted unique lines; expire when idle; drop by owner", async () => {
     clearResultSets();
     expect(groupByFile([{ file: "b.ts", line: 9 }, { file: "a.ts", line: 3 }, { file: "a.ts", line: 1 }, { file: "a.ts", line: 3 }])).toEqual(["a.ts: 1,3", "b.ts: 9"]);
     const s = putResultSet("w", "/r", [{ name: "f", kind: "function", file: "a.ts", line: 1, importOnly: false, callers: [{ file: "x/y.ts", line: 2 }, { file: "z.ts", line: 5 }] }], 1000);
@@ -862,7 +860,7 @@ describe("semantic embeddings + grep ranking (fake embedder)", () => {
     execFileSync("git", ["init", "-q"], { cwd: root });
     const backend = new SQLiteBackend(openFederation(join(tmp(), "db.sqlite")));
     await indexRepo(backend, root);
-    return { root, backend, store: backend.codeGraph(), rootAbs: graphRoot(root) };
+    return { root, backend, store: backend.codeGraph(), rootAbs: await graphRoot(root) };
   }
 
   it("embeds incrementally: unchanged symbols are not re-embedded, deleted ones are removed", async () => {
@@ -963,7 +961,7 @@ describe("graph cache (SQLite)", () => {
     const db = join(tmp(), "db.sqlite");
     const backend = new SQLiteBackend(openFederation(db));
     await indexRepo(backend, root);
-    return { root: graphRoot(root), db, inner: backend.codeGraph() };
+    return { root: await graphRoot(root), db, inner: backend.codeGraph() };
   }
 
   it("answers the second identical query from memory, symbol-id reads included", async () => {
@@ -998,8 +996,8 @@ describe("graph cache (SQLite)", () => {
     const backend = { codeGraph: () => inner, backendType: "sqlite" } as unknown as SQLiteBackend;
     await indexRepo(backend, other);
     await cache.store().allSymbols(root);
-    await cache.store().allSymbols(graphRoot(other));
-    expect(cache.stats().repos).toEqual([graphRoot(other)]);
+    await cache.store().allSymbols(await graphRoot(other));
+    expect(cache.stats().repos).toEqual([await graphRoot(other)]);
     expect(cache.stats().bytes).toBeLessThanOrEqual(Math.ceil(probe.stats().bytes * 1.5));
   });
 });

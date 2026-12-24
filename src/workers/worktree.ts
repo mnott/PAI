@@ -2582,7 +2582,7 @@ async function recordActivityAfterMerge(id: string, st: WorkerStatus | null | un
       import("../codegraph/activity.js"), import("../storage/factory.js"), import("../codegraph/api.js"),
     ]);
     const store = (await getStorageBackend()).codeGraph();
-    await recordWorkerRunDiff(store, graphRoot(st.cwd), id, d);
+    await recordWorkerRunDiff(store, await graphRoot(st.cwd), id, d);
   } catch (e) {
     console.error(`code activity for ${id} not recorded: ${e instanceof Error ? e.message : String(e)}`);
   }

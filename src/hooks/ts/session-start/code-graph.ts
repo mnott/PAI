@@ -19,7 +19,7 @@ async function main() {
   if (isWorkerSession()) return; // workers get the line in their system prompt
   const input = await readHookInput<{ cwd?: string }>();
   // a worker worktree resolves to the parent repo's index (never its own)
-  const line = await sessionGraphLine(await getStorageBackend(), graphRoot(input?.cwd ?? process.cwd()));
+  const line = await sessionGraphLine(await getStorageBackend(), await graphRoot(input?.cwd ?? process.cwd()));
   if (line) console.log(line);
 }
 

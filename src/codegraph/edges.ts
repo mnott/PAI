@@ -4,7 +4,6 @@
  * Identity = (from symbol, to name, kind) + occurrence order, so a line shift
  * from an edit above does not make every edge look new.
  */
-import { execFileSync } from "node:child_process";
 import type { RefSource } from "./store.js";
 
 export interface OldEdge {
@@ -38,11 +37,4 @@ export class EdgeCarry {
   leftover(): OldEdge[] {
     return [...this.q.values()].flat();
   }
-}
-
-/** git HEAD of `root`, '' when it is not a git repo (or has no commit). */
-export function gitHead(root: string): string {
-  try {
-    return execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim();
-  } catch { return ""; }
 }
