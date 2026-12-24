@@ -81,7 +81,7 @@ describe("KEPT.md merges with the union driver", () => {
   const git = (args: string[]) => execFileSync("git", ["-C", base, ...args], { encoding: "utf8" });
 
   it("two branches appending different rows merge cleanly with both rows present", () => {
-    git(["init", "-q"]);
+    git(["init", "-q", "-b", "master"]);
     git(["config", "user.email", "t@t.t"]);
     git(["config", "user.name", "t"]);
     mkdirSync(join(base, "tests"), { recursive: true });
