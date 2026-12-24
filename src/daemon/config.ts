@@ -231,6 +231,9 @@ export interface PaiDaemonConfig {
     incrementalEvery?: number;
   };
 
+  /** Memory budget of the daemon's in-memory code-graph cache in MB (default 256; 0 = off). */
+  codeGraphCacheMb?: number;
+
   /** Embedding schedule interval in seconds (default: 600 = 10 minutes) */
   embedIntervalSecs: number;
   /** Obsidian vault sync interval in seconds (default: 1800 = 30 minutes); syncs only if a hook flagged a change. */

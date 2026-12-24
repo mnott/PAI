@@ -9,6 +9,7 @@ import { SQLiteBackend } from "../storage/sqlite.js";
 import { summarizeRepo, findSummary, MAX_PROMPT_CHARS } from "./summaries.js";
 import { overlayDelta, overlaySignature, overlayState } from "./indexer.js";
 import { indexRepo, ensureFresh, callers, searchSymbols, explore, callees, impact, mainCheckoutOf, graphRoot, cloneBaseOf, symbolsAt } from "./api.js";
+import { GraphCache, withGraphRequest } from "./cache.js";
 import { syncSymbolEmbeddings, semanticSearch, rankGrepSymbols, setEmbedder, type Embedder } from "./semantic.js";
 import { toolCodeSearch, toolCodeImpact, toolCodeCallees, toolCodeGrepResult, toolCodeResult } from "../mcp/tools/code.js";
 import { putResultSet, getResultSet, dropOwner, groupByFile, renderResult, clearResultSets, IDLE_MS } from "./result-sets.js";
@@ -952,5 +953,53 @@ describe("semantic embeddings + grep ranking (fake embedder)", () => {
     const t0 = Date.now();
     await rankGrepSymbols(store, rootAbs, items, "tunnel host", { embedder: f.embedder });
     expect(Date.now() - t0).toBeLessThan(200);
+  });
+});
+
+describe("graph cache (SQLite)", () => {
+  async function setup() {
+    const root = tmp();
+    writeFileSync(join(root, "a.ts"), "export function alpha(){}\n");
+    const db = join(tmp(), "db.sqlite");
+    const backend = new SQLiteBackend(openFederation(db));
+    await indexRepo(backend, root);
+    return { root: graphRoot(root), db, inner: backend.codeGraph() };
+  }
+
+  it("answers the second identical query from memory, symbol-id reads included", async () => {
+    const { root, inner } = await setup();
+    const cache = new GraphCache(inner, 1 << 20);
+    const store = cache.store();
+    const [first] = await store.symbolsByName(root, "alpha");
+    await store.callers(first.id);
+    expect(cache.stats()).toMatchObject({ hits: 0, misses: 2 });
+    expect(await store.symbolsByName(root, "alpha")).toEqual([first]);
+    await store.callers(first.id);
+    expect(cache.stats()).toMatchObject({ hits: 2, misses: 2 });
+  });
+
+  it("serves no stale rows after another connection updates the index", async () => {
+    const { root, db, inner } = await setup();
+    const store = new GraphCache(inner, 1 << 20).store();
+    const names = () => withGraphRequest(async () => (await store.allSymbols(root)).map((s) => s.name));
+    expect(await names()).toEqual(["alpha"]);
+    writeFileSync(join(root, "a.ts"), "export function beta(){}\n");
+    await indexRepo(new SQLiteBackend(openFederation(db)), root, { force: true });
+    expect(await names()).toEqual(["beta"]);
+  });
+
+  it("evicts the least recently used repo over the memory budget", async () => {
+    const { root, inner } = await setup();
+    const other = tmp();
+    writeFileSync(join(other, "b.ts"), "export function gamma(){}\n");
+    const probe = new GraphCache(inner, 1 << 20);
+    await probe.store().allSymbols(root);
+    const cache = new GraphCache(inner, Math.ceil(probe.stats().bytes * 1.5));
+    const backend = { codeGraph: () => inner, backendType: "sqlite" } as unknown as SQLiteBackend;
+    await indexRepo(backend, other);
+    await cache.store().allSymbols(root);
+    await cache.store().allSymbols(graphRoot(other));
+    expect(cache.stats().repos).toEqual([graphRoot(other)]);
+    expect(cache.stats().bytes).toBeLessThanOrEqual(Math.ceil(probe.stats().bytes * 1.5));
   });
 });

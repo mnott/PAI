@@ -168,6 +168,9 @@ export interface EmbeddingState { symbolId: number; hash: string; backendId: str
 export interface EmbeddingRow extends EmbeddingState { vec: Uint8Array }
 
 export interface CodeGraphStore extends CodeSummaryStore {
+  /** Version of a repo's rows: changes after every write, from any process (see cache.ts). */
+  repoStamp(repoRoot: string): Promise<string>;
+
   /** (symbol id, text hash, backend id) of every stored symbol embedding of a repo (no vectors). */
   embeddingStates(repoRoot: string): Promise<EmbeddingState[]>;
   /** Stored vectors of a repo: all, or only the given symbol ids. */

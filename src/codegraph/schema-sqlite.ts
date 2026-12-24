@@ -89,6 +89,12 @@ CREATE INDEX IF NOT EXISTS idx_code_refs_from ON code_refs(from_file_id);
 CREATE INDEX IF NOT EXISTS idx_code_refs_toname ON code_refs(repo_root, to_name);
 CREATE INDEX IF NOT EXISTS idx_code_refs_tosym ON code_refs(to_symbol_id);
 
+-- Per-repo write counter: what a long-lived reader checks its cache against (cache.ts).
+CREATE TABLE IF NOT EXISTS code_repo_version (
+  repo_root TEXT PRIMARY KEY,
+  version   BIGINT NOT NULL
+);
+
 -- Edges that left the graph (retracted facts move here, pruned after 30 days).
 CREATE TABLE IF NOT EXISTS code_refs_withdrawn (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
