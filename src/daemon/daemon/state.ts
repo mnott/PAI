@@ -16,6 +16,8 @@ export let registryBackend: RegistryBackend;
 export let storageBackend: StorageBackend;
 export let daemonConfig: PaiDaemonConfig;
 export let startTime = Date.now();
+/** The daemon's pid as its clients know it; a role child reports its parent's. */
+export let daemonPid = process.pid;
 
 // ---------------------------------------------------------------------------
 // Scheduler state
@@ -84,6 +86,7 @@ export function trackRequest<T>(work: Promise<T>): Promise<T> {
 export function setRegistryBackend(b: RegistryBackend): void { registryBackend = b; }
 export function setStorageBackend(b: StorageBackend): void { storageBackend = b; }
 export function setDaemonConfig(c: PaiDaemonConfig): void { daemonConfig = c; }
+export function setDaemonPid(p: number): void { daemonPid = p; }
 export function setStartTime(t: number): void { startTime = t; }
 export function setNotificationConfig(c: NotificationConfig): void { notificationConfig = c; }
 export function setShutdownRequested(v: boolean): void { shutdownRequested = v; }

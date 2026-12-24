@@ -34,6 +34,8 @@ embedResumeMinutes: 10
 # Load average above which an embed pass yields. Also yields while a
 # local-model worker runs.
 embedMaxLoad: 8
+# Memory budget (MB) of the daemon's in-memory code-graph cache; 0 = off.
+codeGraphCacheMb: 256
 # Priority of scheduled index/embed passes: "background" (low-priority child
 # process) or "normal" (in-process).
 passPriority: background
