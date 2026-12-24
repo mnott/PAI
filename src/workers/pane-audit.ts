@@ -22,7 +22,7 @@ import { itermUuid, scopeKey } from "./scope.js";
 import { appendLedger } from "./ledger.js";
 import { ledgerPath } from "./paths.js";
 import { appendStopEvent, requestKill } from "./endreason.js";
-import { loadRecentStatusesCached, loadLiveStatusesCached, loadStatus, refreshCachedStatus, isLive, isLiveAsync, isChatPane, ownsPid, ownsPidCached, ownsPidCachedAsync, spawnTimeOf } from "./status.js";
+import { loadRecentStatusesCached, loadLiveStatusesCached, loadStatus, refreshCachedStatus, isLive, isLiveAsync, isChatPane, ownsPid, ownsPidCached, ownsPidCachedAsync, primeStatusCache, spawnTimeOf } from "./status.js";
 import { loadPlanStatuses } from "./plan-status.js";
 import { isPaneRunId, loadPaneRunStatus, loadPaneRunStatuses, paneRunStatusFile } from "./pane-run.js";
 import { isPaiContinuation } from "./run/pane-handles.js";
@@ -159,6 +159,7 @@ export const AUDIT_RECENT_MS = 24 * 3600_000;
 /** Everything running now that must own a pane. A run that was refused/allowed hidden (pane.opened false) is exempt. */
 /** runningProcs without blocking the daemon loop: ownership checks are awaited, one at a time. */
 export async function runningProcsAsync(logDir: string, nowMs = Date.now()): Promise<AuditProc[]> {
+  await primeStatusCache(logDir); // a cold cache is filled in slices, not in one blocking parse
   const procs: AuditProc[] = [];
   // read per recent worker, not the whole record dir: every record ever written was parsed each tick (~95 ms at 7k records)
   const waitingIds = paneOpenWaitingIds(logDir);
