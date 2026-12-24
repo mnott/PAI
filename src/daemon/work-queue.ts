@@ -21,6 +21,7 @@ import {
 import { join, dirname } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { encodeDir } from "../cli/lib/utils.js";
 import { paiHomePath, resolvePaiFile, migratePaiFile, type MigrateFileResult } from "../config/pai-home.js";
 
 // ---------------------------------------------------------------------------
@@ -446,6 +447,7 @@ export function enqueueCoalesced(
 export function resetQueueForTests(): void {
   _queue = [];
   _dirty = false;
+  lastAccepted.clear();
 }
 
 /**
@@ -460,16 +462,67 @@ export function sessionJobKey(payload: Record<string, unknown>): string {
   return "";
 }
 
+/** A session gets at most one non-final session-end / session-summary run per this window. */
+export const SESSION_DEBOUNCE_MS = 5 * 60_000;
+
+/** The last accepted item per type + session, with the transcript size it was queued at. */
+const lastAccepted = new Map<string, { item: WorkItem; at: number; size: number | null; final: boolean }>();
+
+/** Transcript bytes of a session payload; null when no transcript can be named or read. */
+function transcriptSize(payload: Record<string, unknown>): number | null {
+  const { transcriptPath, cwd, sessionId } = payload as { transcriptPath?: string; cwd?: string; sessionId?: string };
+  const path = transcriptPath
+    || (cwd && sessionId ? join(homedir(), ".claude", "projects", encodeDir(cwd), `${sessionId}.jsonl`) : "");
+  if (!path) return null;
+  try {
+    return statSync(path).size;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Enqueue unless a pending (not yet started) item of the same type and session
- * key exists. A processing item does not block: it may already have read the
- * transcript, so one follow-up stays queued. Returns the existing item on dedupe.
+ * Coalesce session-end / session-summary enqueues (a Stop fires every turn):
+ *  - a pending item of the same type and session takes the newer payload (a
+ *    `final` flag is never lost, and a final releases the debounce delay);
+ *  - an unchanged transcript enqueues nothing (except the first `final`);
+ *  - otherwise a follow-up within SESSION_DEBOUNCE_MS of the last one is queued
+ *    delayed to the end of that window, so later Stops fold into it.
+ * A processing item does not block: it may already have read the transcript.
+ * Returns the existing item on dedupe.
  */
-export function enqueueDedupedPerSession(params: Parameters<typeof enqueue>[0]): { item: WorkItem; deduped: boolean } {
+export function enqueueDedupedPerSession(
+  params: Parameters<typeof enqueue>[0],
+  now = Date.now()
+): { item: WorkItem; deduped: boolean } {
   const key = sessionJobKey(params.payload);
+  const mapKey = `${params.type}\0${key}`;
+  const final = params.payload.final === true;
+  const size = transcriptSize(params.payload);
+  const last = lastAccepted.get(mapKey);
   const existing = _queue.find(
     (i) => i.type === params.type && i.status === "pending" && sessionJobKey(i.payload) === key
   );
-  if (existing) return { item: existing, deduped: true };
-  return { item: enqueue(params), deduped: false };
+  if (existing) {
+    existing.payload = { ...existing.payload, ...params.payload };
+    if (final) delete existing.nextRetryAt;
+    if (last) lastAccepted.set(mapKey, { ...last, size, final: last.final || final });
+    _dirty = true;
+    saveIfDirty();
+    return { item: existing, deduped: true };
+  }
+  const unchanged = !!last && size !== null && size === last.size && (!final || last.final) && last.item.status !== "failed";
+  if (unchanged) return { item: last.item, deduped: true };
+  const item = enqueue(params);
+  let at = now;
+  if (last && !final && now - last.at < SESSION_DEBOUNCE_MS) {
+    at = last.at + SESSION_DEBOUNCE_MS;
+    item.nextRetryAt = new Date(at).toISOString();
+    _dirty = true;
+    saveIfDirty();
+  }
+  lastAccepted.delete(mapKey);
+  lastAccepted.set(mapKey, { item, at, size, final });
+  if (lastAccepted.size > MAX_QUEUE_SIZE) lastAccepted.delete(lastAccepted.keys().next().value!);
+  return { item, deduped: false };
 }
