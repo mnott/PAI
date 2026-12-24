@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { lastProgressMs, workerBlocker } from "./blocker.js";
+import { lastProgressMs, realPulseDeps, workerBlocker } from "./blocker.js";
 import { saveStatus, type WorkerStatus } from "./status.js";
 
 const T0 = new Date("2026-12-21T10:00:00");
@@ -90,5 +90,19 @@ describe("workerBlocker", () => {
     expect(workerBlocker(dir, "b", min(60), 300_000, dead)).toMatchObject({ kind: "lost" });
     mk("bh", { label: "gyro bench", state: "queued", capacity: { provider: "g", cap: 1, total: 1, position: 1, elapsedSec: 1, held: "x" } });
     expect(workerBlocker(dir, "bh", min(60))).toMatchObject({ kind: "held" });
+  });
+});
+
+describe("realPulseDeps", () => {
+  it("answers like the one-off readers, and sees a change on the next pass", () => {
+    // a child counts only while it owns its pid: give both this process's
+    const me = { pid: process.pid, procStart: Date.now() - process.uptime() * 1000 };
+    mk("a");
+    mk("b", { ...me, parent: "a", progressAt: "2026-12-21 10:04:00" });
+    const deps = realPulseDeps(dir);
+    expect(deps.lastProgress("a", min(5))).toBe(lastProgressMs(dir, "a", min(5)));
+    expect(deps.lastProgress("a", min(5))).toBe(min(4));
+    mk("c", { ...me, parent: "a", progressAt: "2026-12-21 10:08:00" });
+    expect(deps.lastProgress("a", min(9))).toBe(min(8));
   });
 });
