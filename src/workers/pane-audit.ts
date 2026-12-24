@@ -287,6 +287,7 @@ export async function auditTick(
     launcherAlive?: (pid: number | undefined) => boolean;
   } = {}
 ): Promise<PaneVerdict[]> {
+  await primeStatusCache(logDir);
   // the tick's own clock; every verdict, stop and ledger stamp re-clocks through freshNowMs — a `now`
   // older than CLOCK_MAX_AGE_MS may not decide anything (2026-11-17: one tick acted ~90 s late on a
   // `now` captured before its victim was even spawned, and stopped a 2-second-old run)

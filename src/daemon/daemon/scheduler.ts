@@ -15,7 +15,7 @@ import { closeEndedPanes, loadRegistry, paneMayClose, workerEnded } from "../../
 import { isPaneRunId } from "../../workers/pane-run.js";
 import { isFrozen, readFreeze } from "../../workers/freeze.js";
 import { realReaperDeps, reapOrphansOnce, REAP_TICK_MS, type ReaperState } from "../../workers/reaper.js";
-import { alive, loadStatus, loadStatusCached, type WorkerStatus } from "../../workers/status.js";
+import { alive, loadStatus, loadStatusCached, primeStatusCache, type WorkerStatus } from "../../workers/status.js";
 import { runPulseTick, runSupervisionTick, stallMinutesFromEnv, thrashFailsFromEnv, type TickResult } from "../../workers/supervision.js";
 import { originTarget, sweepRuns } from "../../workers/run-events.js";
 import { panePolicy } from "../../workers/pane-policy.js";
@@ -782,6 +782,15 @@ export function supervisionPass(
   });
 }
 
+/** Undo preemptions whose --now run is gone and admit resumed waiters. */
+export async function preemptSweep(dir: string): Promise<void> {
+  await primeStatusCache(dir); // the sweeps below read every status: cold, that is one long blocking parse
+  endExpiredWindowNow(dir);
+  abortStuckPreemptions(dir);
+  resumeOrphaned(dir);
+  for (const id of admitResumedWaiters(dir)) process.stderr.write(`[pai-daemon] Queue: resumed ${id} (slot free)\n`);
+}
+
 /**
  * Start the worker supervisor: one tick every 30 s over the workers ledger
  * (src/workers/supervision.ts) that pushes finished/failed/stalled events to
@@ -835,7 +844,7 @@ export function startWorkerSupervisor(): void {
     // out-of-pane processes of an interactive session: adopted into a pane once, one alert, never killed
     void once("orphan-audit", async () => (await import("../../workers/orphan-audit.js")).runOrphanAudit(dir)).catch(() => undefined);
     // workers paused by a --now run that is gone (killed, crashed) go on again; a --now run still queued 60 s after pausing them never took their slots — the watchdog gives them back (PREEMPT-ABORT) so the queue cannot deadlock
-    void once("preempt-sweep", async () => { endExpiredWindowNow(dir); abortStuckPreemptions(dir); resumeOrphaned(dir); for (const id of admitResumedWaiters(dir)) process.stderr.write(`[pai-daemon] Queue: resumed ${id} (slot free)\n`); }).catch(() => undefined);
+    void once("preempt-sweep", () => preemptSweep(dir)).catch(() => undefined);
   }, 30_000);
   paneAudit.unref();
 
